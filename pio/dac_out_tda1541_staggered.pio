@@ -1,0 +1,68 @@
+; =============================================================================
+; DSPMax - Sony CXD1244S / Bram Jacobse Overlap-Staggered 8Fs I2S (2x TDA1541A)
+;
+; Architektur (Sony DAS-R1 / CXD1244S 8Fs-I2S-Modus, 4 DACs = 2x TDA1541A):
+;   - TDA1541A #1 (Links):  DATA <- DATAL (GPIO 6), BCK (GPIO 14), WS (GPIO 15)
+;       WS=0 -> interner DAC A wandelt L[2n]   (gerade OSR-Samples, 4x Fs)
+;       WS=1 -> interner DAC B wandelt L[2n+1] (ungerade OSR-Samples, 180 deg)
+;       Analogausgaenge AOL + AOR von Chip 1 werden zum linken Kanal summiert.
+;   - TDA1541A #2 (Rechts): DATA <- DATAR (GPIO 7), BCK (GPIO 14), WS (GPIO 15)
+;       Analogausgaenge AOL + AOR von Chip 2 werden zum rechten Kanal summiert.
+;
+; Takte & Format (exakt wie Sony CXD1244S Datenblatt):
+;   - Standard Philips I2S (Two's Complement, 16 Bit, MSB first, 1-BCK-Delay)
+;   - BCK = 128x Fs (5,6448 MHz @ 44,1 kHz | 6,144 MHz @ 48 kHz -> div 25.0 exakt!)
+;   - WS  = 4x Fs (176,4 / 192 kHz, 50 % Duty-Cycle: 16 BCK LOW, 16 BCK HIGH)
+;   - 64 PIO-Takte fuer 2 OSR-Samples = 32 PIO-Takte pro OSR-Sample.
+;
+; TX-FIFO: 1 x 32-Bit-Wort pro OSR-Sample (16 Bit L/R interleaved, Two's Compl.)
+; =============================================================================
+
+.program dac_out_tda1541_staggered
+.side_set 2
+
+public entry_point:
+    set x, 14            side 0b01      ; Start-Sync (einmalig)
+.wrap_target
+even_bits:                              ; Gerade OSR-Samples L[2n]/R[2n], Bit 15..1, WS=0
+    out pins, 2          side 0b00      ; BCK=0, WS=0, Bitpaar an DATAL/DATAR anlegen
+    jmp x-- even_bits    side 0b01      ; BCK=1, WS=0 (15 steigende Flanken)
+    out pins, 2          side 0b10      ; BCK=0, WS=1 (1 BCK vor odd MSB!), LSB anlegen
+    set x, 14            side 0b11      ; BCK=1, WS=1, LSB uebernehmen & x=14 laden
+odd_bits:                               ; Ungerade OSR-Samples L[2n+1]/R[2n+1], Bit 15..1, WS=1
+    out pins, 2          side 0b10      ; BCK=0, WS=1, Bitpaar an DATAL/DATAR anlegen
+    jmp x-- odd_bits     side 0b11      ; BCK=1, WS=1 (15 steigende Flanken)
+    out pins, 2          side 0b00      ; BCK=0, WS=0 (1 BCK vor even MSB!), LSB anlegen
+    set x, 14            side 0b01      ; BCK=1, WS=0, LSB uebernehmen & x=14 laden
+.wrap
+
+% c-sdk {
+#include "hardware/pio.h"
+#include "hardware/clocks.h"
+
+#define DAC_OUT_TDA1541_STAGGERED_CYCLES_PER_SAMPLE 32u
+
+static inline void dac_out_tda1541_staggered_program_init(PIO pio, uint sm, uint offset,
+                                                          uint dol_pin, uint bcko_pin,
+                                                          uint32_t osr_fs_hz) {
+    pio_sm_config c = dac_out_tda1541_staggered_program_get_default_config(offset);
+
+    sm_config_set_out_pins(&c, dol_pin, 2);           /* DATAL (Chip 1), DATAR (Chip 2) */
+    sm_config_set_sideset_pins(&c, bcko_pin);         /* BCK (128x Fs), WS (4x Fs) */
+    sm_config_set_out_shift(&c, false, true, 32);     /* MSB first, Autopull */
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
+
+    pio_gpio_init(pio, dol_pin);
+    pio_gpio_init(pio, dol_pin + 1u);
+    pio_gpio_init(pio, bcko_pin);
+    pio_gpio_init(pio, bcko_pin + 1u);
+    pio_sm_set_consecutive_pindirs(pio, sm, dol_pin, 2, true);
+    pio_sm_set_consecutive_pindirs(pio, sm, bcko_pin, 2, true);
+
+    float div = (float)clock_get_hz(clk_sys) /
+                ((float)DAC_OUT_TDA1541_STAGGERED_CYCLES_PER_SAMPLE * (float)osr_fs_hz);
+    sm_config_set_clkdiv(&c, div);
+
+    pio_sm_init(pio, sm, offset + dac_out_tda1541_staggered_offset_entry_point, &c);
+}
+%}

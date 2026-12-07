@@ -1,0 +1,47 @@
+; =============================================================================
+; DSPMax - Hardware I2S-LRCLK Perioden- & Samplerate-Detektor (PIO2 SM1)
+;
+; Misst die exakte Periodendauer von I2S_IN_LRCLK (GPIO 3) in Einheiten von
+; 2 x clk_sys-Takten (0,01 % Aufloesung bei 307,2 MHz ueber 44,1..192 kHz!),
+; ohne CPU-Interrupts und ohne GPIO-FUNCSEL von PIO0 SM0 zu beeinflussen.
+;
+; Berechnung auf Core 0 (nicht-zeitkritisch):
+;   ticks = ~raw_fifo_word
+;   fs_hz = clk_sys_hz / (2 * ticks + 3)
+; =============================================================================
+
+.program lrclk_measure
+
+.wrap_target
+    mov x, ~null        ; 1 Takt: X = 0xFFFFFFFF (Abwaertszaehler)
+    wait 0 pin 0        ; Auf LRCLK LOW synchronisieren
+    wait 1 pin 0        ; Steigende LRCLK-Flanke -> Messung beginnt
+hi_loop:
+    jmp pin hi_dec      ; 1 Takt: LRCLK noch HIGH?
+    jmp lo_loop         ; 1 Takt: Fallende Flanke -> LOW-Halbperiode
+hi_dec:
+    jmp x-- hi_loop     ; 1 Takt: 2 Takte pro HIGH-Schleifendurchlauf
+lo_loop:
+    jmp pin done        ; 1 Takt: Steigende Flanke -> volle Periode fertig
+    jmp x-- lo_loop     ; 1 Takt: 2 Takte pro LOW-Schleifendurchlauf
+done:
+    mov isr, x          ; 1 Takt: Zaehlerstand ins ISR
+    push noblock        ; 1 Takt: In RX-FIFO schieben (blockiert niemals)
+.wrap
+
+% c-sdk {
+#include "hardware/pio.h"
+
+static inline void lrclk_measure_program_init(PIO pio, uint sm, uint offset, uint lrclk_pin) {
+    pio_sm_config c = lrclk_measure_program_get_default_config(offset);
+
+    /* Liest ausschliesslich das Pad-Eingangssignal von lrclk_pin (kein pio_gpio_init,
+     * damit die Pin-Funktion von PIO0 SM0 I2S-RX unangetastet bleibt!) */
+    sm_config_set_in_pins(&c, lrclk_pin);
+    sm_config_set_jmp_pin(&c, lrclk_pin);
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
+    sm_config_set_clkdiv(&c, 1.0f);
+
+    pio_sm_init(pio, sm, offset, &c);
+}
+%}

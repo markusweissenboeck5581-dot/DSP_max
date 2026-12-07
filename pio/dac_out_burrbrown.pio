@@ -1,0 +1,72 @@
+; =============================================================================
+; DSPMax - Simultaner Burr-Brown Right-Justified Ausgang (24 / 20 / 18 / 16 Bit)
+;
+; Ganzzahlige PIO-Taktteiler bei 307,2 MHz (384 kHz = 800 Takte/Sample -> 0 Fractional-Jitter!):
+;   - BurrBrown_24 (PCM1704):          24 Bit (48 +  2 Latch) = 50 Takte -> div 16,000 exakt
+;   - BurrBrown_20 (PCM1702 / PCM63):  20 Bit (40 + 10 Latch) = 50 Takte -> div 16,000 exakt
+;   - BurrBrown_18 (AD1865 / PCM1701): 18 Bit (36 +  4 Latch) = 40 Takte -> div 20,000 exakt
+;   - BurrBrown_16 (PCM56 / PCM58):    16 Bit (32 +  8 Latch) = 40 Takte -> div 20,000 exakt
+;
+; Format: Two's Complement, MSB first, BCKO steigende Flanke uebernimmt Daten,
+;         WCKO fallende Flanke uebernimmt das Wort in den DAC-Latch.
+;         ISR = (bits - 2), Y = (latch_cycles - 2).
+;
+; Pins:
+;   OUT  pin 0 : DOL  (GPIO 6)      SIDE pin 0 : BCKO (GPIO 14)
+;   OUT  pin 1 : DOR  (GPIO 7)      SIDE pin 1 : WCKO (GPIO 15)
+; =============================================================================
+
+.program dac_out_burrbrown
+.side_set 2
+
+.wrap_target
+latch_loop:
+    jmp x-- latch_loop   side 0b00      ; (Y + 1) Takte: WCKO=0, BCKO=0 (Latch-Phase)
+    mov x, isr           side 0b00      ; 1 Takt:  WCKO=0, BCKO=0 -> Latch = Y + 2 Takte
+bitloop:
+    out pins, 2          side 0b10      ; Bitpaar (DOL/DOR) anlegen, WCKO=1, BCKO=0
+    jmp x-- bitloop      side 0b11      ; steigende BCKO-Flanke uebernimmt Bit
+    out pins, 2          side 0b10      ; letztes Bit (LSB)
+    mov x, y             side 0b11      ; steigende BCKO-Flanke fuer LSB + X=Y fuer Latch
+.wrap
+
+% c-sdk {
+#include "hardware/pio.h"
+#include "hardware/clocks.h"
+
+static inline uint32_t dac_out_burrbrown_cycles_per_sample(uint8_t bits) {
+    /* 50 Takte (24/20 Bit) bzw. 40 Takte (18/16 Bit) -> exakte Teiler von 800 @ 384 kHz */
+    return (bits >= 20u) ? 50u : 40u;
+}
+
+static inline void dac_out_burrbrown_program_init(PIO pio, uint sm, uint offset,
+                                                  uint dol_pin, uint bcko_pin,
+                                                  uint8_t bits, uint32_t osr_fs_hz) {
+    pio_sm_config c = dac_out_burrbrown_program_get_default_config(offset);
+
+    sm_config_set_out_pins(&c, dol_pin, 2);           /* DOL, DOR */
+    sm_config_set_sideset_pins(&c, bcko_pin);         /* BCKO, WCKO */
+    sm_config_set_out_shift(&c, false, true, 32);     /* MSB first, Autopull */
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
+
+    pio_gpio_init(pio, dol_pin);
+    pio_gpio_init(pio, dol_pin + 1u);
+    pio_gpio_init(pio, bcko_pin);
+    pio_gpio_init(pio, bcko_pin + 1u);
+    pio_sm_set_consecutive_pindirs(pio, sm, dol_pin, 2, true);
+    pio_sm_set_consecutive_pindirs(pio, sm, bcko_pin, 2, true);
+
+    const uint32_t total_cycles = dac_out_burrbrown_cycles_per_sample(bits);
+    const uint32_t latch_cycles = total_cycles - (2u * (uint32_t)bits);
+    float div = (float)clock_get_hz(clk_sys) / ((float)total_cycles * (float)osr_fs_hz);
+    sm_config_set_clkdiv(&c, div);
+
+    pio_sm_init(pio, sm, offset, &c);
+
+    /* ISR = (bits - 2), Y = (latch_cycles - 2), X = Y (OSR bleibt leer fuer Autopull) */
+    pio_sm_exec(pio, sm, pio_encode_set(pio_x, (uint)(bits - 2u)));
+    pio_sm_exec(pio, sm, pio_encode_mov(pio_isr, pio_x));
+    pio_sm_exec(pio, sm, pio_encode_set(pio_y, (uint)(latch_cycles - 2u)));
+    pio_sm_exec(pio, sm, pio_encode_mov(pio_x, pio_y));
+}
+%}

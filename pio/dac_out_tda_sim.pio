@@ -1,0 +1,72 @@
+; =============================================================================
+; DSPMax - Philips Simultaneous Offset-Binary Ausgang (TDA1541A SIM & TDA1540)
+;
+; Ganzzahlige PIO-Taktteiler bei 307,2 MHz (384 kHz = 800 Takte/Sample -> 0 Fractional-Jitter!):
+;   - TDA1541_SIM / BAL (16 Bit): 32 Bit- + 8 LE-Takte = 40 Takte -> div 20,000 exakt
+;   - TDA1540           (14 Bit): 28 Bit- + 4 LE-Takte = 32 Takte -> div 25,000 exakt (BCK=6,144 MHz)
+;
+; Format: Offset Binary (MSB invertiert!), MSB first.
+;   - Waehrend LE=0 werden alle Bits simultan auf DATA_L/DATA_R mit steigender
+;     BCK/CL-Flanke in die Schieberegister getaktet.
+;   - Nach dem LSB uebernimmt die steigende Flanke von LE die Daten simultan
+;     in die Ausgangs-Latches. ISR = (bits - 2), Y = (latch_cycles - 2).
+;
+; Pins:
+;   OUT  pin 0 : DATA_L / DL (GPIO 6)    SIDE pin 0 : BCK / CL (GPIO 14)
+;   OUT  pin 1 : DATA_R / DR (GPIO 7)    SIDE pin 1 : LE       (GPIO 15)
+; =============================================================================
+
+.program dac_out_tda_sim
+.side_set 2
+
+.wrap_target
+latch_loop:
+    jmp x-- latch_loop   side 0b10      ; (Y + 1) Takte: LE=1 (steigende Flanke latcht!), BCK=0
+    mov x, isr           side 0b10      ; 1 Takt:  LE=1, BCK=0 -> LE HIGH gesamt = Y + 2 Takte
+bitloop:
+    out pins, 2          side 0b00      ; LE=0, BCK=0, Bitpaar anlegen
+    jmp x-- bitloop      side 0b01      ; LE=0, BCK=1 (steigende Flanke schiebt)
+    out pins, 2          side 0b00      ; letztes Bit (LSB)
+    mov x, y             side 0b01      ; BCK=1 (LSB einschieben) + X=Y fuer naechsten Latch
+.wrap
+
+% c-sdk {
+#include "hardware/pio.h"
+#include "hardware/clocks.h"
+
+static inline uint32_t dac_out_tda_sim_cycles_per_sample(uint8_t bits) {
+    /* 40 Takte (16 Bit) bzw. 32 Takte (14 Bit) -> exakte Teiler von 800 @ 384 kHz */
+    return (bits >= 16u) ? 40u : 32u;
+}
+
+static inline void dac_out_tda_sim_program_init(PIO pio, uint sm, uint offset,
+                                                uint dol_pin, uint bcko_pin,
+                                                uint8_t bits, uint32_t osr_fs_hz) {
+    pio_sm_config c = dac_out_tda_sim_program_get_default_config(offset);
+
+    sm_config_set_out_pins(&c, dol_pin, 2);           /* DATA_L, DATA_R */
+    sm_config_set_sideset_pins(&c, bcko_pin);         /* BCK/CL, LE */
+    sm_config_set_out_shift(&c, false, true, 32);     /* MSB first, Autopull */
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
+
+    pio_gpio_init(pio, dol_pin);
+    pio_gpio_init(pio, dol_pin + 1u);
+    pio_gpio_init(pio, bcko_pin);
+    pio_gpio_init(pio, bcko_pin + 1u);
+    pio_sm_set_consecutive_pindirs(pio, sm, dol_pin, 2, true);
+    pio_sm_set_consecutive_pindirs(pio, sm, bcko_pin, 2, true);
+
+    const uint32_t total_cycles = dac_out_tda_sim_cycles_per_sample(bits);
+    const uint32_t latch_cycles = total_cycles - (2u * (uint32_t)bits);
+    float div = (float)clock_get_hz(clk_sys) / ((float)total_cycles * (float)osr_fs_hz);
+    sm_config_set_clkdiv(&c, div);
+
+    pio_sm_init(pio, sm, offset, &c);
+
+    /* ISR = (bits - 2), Y = (latch_cycles - 2), X = Y (OSR bleibt leer fuer Autopull) */
+    pio_sm_exec(pio, sm, pio_encode_set(pio_x, (uint)(bits - 2u)));
+    pio_sm_exec(pio, sm, pio_encode_mov(pio_isr, pio_x));
+    pio_sm_exec(pio, sm, pio_encode_set(pio_y, (uint)(latch_cycles - 2u)));
+    pio_sm_exec(pio, sm, pio_encode_mov(pio_x, pio_y));
+}
+%}

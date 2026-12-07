@@ -1,0 +1,450 @@
+/* ============================================================================
+ * DSPMax - Nicht-blockierender USART-Zeilenempfaenger & Befehls-Parser
+ *
+ * Befehlsarchitektur (Case-Insensitive, Leerzeichen-getrennt):
+ *   menu | back | exit | help | status
+ *   input  <i2s | spdif | siggen>
+ *   filter <sharp | slow | apodizing | min_sharp | min_slow | low_disp | super_slow | nos>
+ *   osr    <1 | 2 | 4 | 8>
+ *   dac    <bb24 | bb20 | bb18 | bb16 | tda1541_i2s | tda1541_sim | tda1541_bal | tda1540 | tda1541_staggered>
+ *   bits   <14 | 16 | 18 | 20 | 24>
+ *   dither <on | off>
+ *   shaper <0 | 1 | 2>
+ *   slew   <off | lim>
+ *   dem    <off | 1/8 | 1/4 | 1/2 | 1x | 2x | 3x> | dem spread <off | sin | cos>
+ *   fs     <44100 | 48000 | 88200 | 96000 | 176400 | 192000> | fs auto <on | off>
+ *   clk    <async | sync>
+ *   vol    <0..100 | -80..0dB | max | dim | mute>
+ *   mute   <on | off>
+ *   diag   <on | off>
+ *   gen    <off | sine | sweep | white | impulse | square | imd | jtest>
+ *   gen    freq <Hz> | gen level <dBFS> | gen ch <both | left | right | invert>
+ *   0..9   (Kurz-Auswahl innerhalb der Bedienmenue-Statemachine)
+ * ============================================================================ */
+
+#include "uart_parser.h"
+#include <stdio.h>
+#include <string.h>
+#include <ctype.h>
+#include <stdlib.h>
+#include <math.h>
+#include "pico/stdlib.h"
+
+typedef struct {
+    const char *key;
+    int         val;
+} cmd_map_entry_t;
+
+static void str_to_lower(char *s) {
+    while (*s) {
+        *s = (char)tolower((unsigned char)*s);
+        ++s;
+    }
+}
+
+static bool lookup_map(const cmd_map_entry_t *tbl, size_t count, const char *tok, int *out_val) {
+    for (size_t i = 0u; i < count; ++i) {
+        if (strcmp(tok, tbl[i].key) == 0) {
+            *out_val = tbl[i].val;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool parse_on_off(const char *arg, bool *out_flag) {
+    static const cmd_map_entry_t k_bool_map[] = {
+        { "on", 1 }, { "1", 1 }, { "true",  1 },
+        { "off", 0 }, { "0", 0 }, { "false", 0 }
+    };
+    int v = 0;
+    if (!lookup_map(k_bool_map, sizeof(k_bool_map) / sizeof(k_bool_map[0]), arg, &v)) {
+        return false;
+    }
+    *out_flag = (v != 0);
+    return true;
+}
+
+/* Striktes Float-Parsing: weist NaN/Inf und unerlaubte Suffixe ab */
+static bool parse_strict_float(const char *s, const char *opt_suffix, float *out_val) {
+    char *endp = NULL;
+    float v = strtof(s, &endp);
+    if (endp == s || !isfinite(v)) {
+        return false;
+    }
+    if (*endp != '\0' && (opt_suffix == NULL || strcmp(endp, opt_suffix) != 0)) {
+        return false;
+    }
+    *out_val = v;
+    return true;
+}
+
+/* Striktes Ganzzahl-Parsing: weist leere oder unerlaubt angehaengte Strings ab */
+static bool parse_strict_long(const char *s, const char *opt_suffix, long *out_val) {
+    char *endp = NULL;
+    long v = strtol(s, &endp, 10);
+    if (endp == s) {
+        return false;
+    }
+    if (*endp != '\0' && (opt_suffix == NULL || strcmp(endp, opt_suffix) != 0)) {
+        return false;
+    }
+    *out_val = v;
+    return true;
+}
+
+static bool parse_vol_cmd(const char *tok2, uart_cmd_t *cmd) {
+    if (strcmp(tok2, "max") == 0 || strcmp(tok2, "bypass") == 0 || strcmp(tok2, "0db") == 0) {
+        cmd->id           = UART_CMD_SET_VOL_STEP;
+        cmd->arg.vol_step = DSPMAX_VOL_STEPS_MAX;
+        return true;
+    }
+    if (strcmp(tok2, "dim") == 0) {
+        cmd->id           = UART_CMD_SET_VOL_STEP;
+        cmd->arg.vol_step = DSPMAX_VOL_DIM_STEP;
+        return true;
+    }
+    if (strcmp(tok2, "mute") == 0 || strcmp(tok2, "min") == 0) {
+        cmd->id           = UART_CMD_SET_VOL_STEP;
+        cmd->arg.vol_step = 0u;
+        return true;
+    }
+    if (tok2[0] == '-') {
+        float db = 0.0f;
+        if (parse_strict_float(tok2, "db", &db) && db <= 0.0f && db >= DSPMAX_VOL_MIN_DB) {
+            cmd->id       = UART_CMD_SET_VOL_DB;
+            cmd->arg.fval = db;
+            return true;
+        }
+        return false;
+    }
+    long step = 0;
+    if (parse_strict_long(tok2, "%", &step) && step >= 0 && step <= (long)DSPMAX_VOL_STEPS_MAX) {
+        cmd->id           = UART_CMD_SET_VOL_STEP;
+        cmd->arg.vol_step = (uint8_t)step;
+        return true;
+    }
+    return false;
+}
+
+static bool parse_dem_cmd(const char *tok2, const char *tok3, uart_cmd_t *cmd) {
+    static const cmd_map_entry_t k_dem_map[] = {
+        { "off",  DSPMAX_DEM_OFF  }, { "0",    DSPMAX_DEM_OFF  },
+        { "1/8",  DSPMAX_DEM_DIV8 }, { "div8", DSPMAX_DEM_DIV8 },
+        { "1/4",  DSPMAX_DEM_DIV4 }, { "div4", DSPMAX_DEM_DIV4 },
+        { "1/2",  DSPMAX_DEM_DIV2 }, { "div2", DSPMAX_DEM_DIV2 },
+        { "1x",   DSPMAX_DEM_1X   }, { "1",    DSPMAX_DEM_1X   },
+        { "2x",   DSPMAX_DEM_2X   }, { "2",    DSPMAX_DEM_2X   },
+        { "3x",   DSPMAX_DEM_3X   }, { "3",    DSPMAX_DEM_3X   }
+    };
+    static const cmd_map_entry_t k_spread_map[] = {
+        { "off",     DSPMAX_DEM_SPREAD_OFF }, { "0",  DSPMAX_DEM_SPREAD_OFF },
+        { "sin",     DSPMAX_DEM_SPREAD_SIN }, { "sinus",   DSPMAX_DEM_SPREAD_SIN },
+        { "on",      DSPMAX_DEM_SPREAD_SIN }, { "1",       DSPMAX_DEM_SPREAD_SIN },
+        { "cos",     DSPMAX_DEM_SPREAD_COS }, { "cosinus", DSPMAX_DEM_SPREAD_COS },
+        { "2",       DSPMAX_DEM_SPREAD_COS }
+    };
+
+    int v = 0;
+    if (lookup_map(k_dem_map, sizeof(k_dem_map) / sizeof(k_dem_map[0]), tok2, &v)) {
+        cmd->id           = UART_CMD_SET_DEM;
+        cmd->arg.dem_mode = (dspmax_dem_mode_t)v;
+        return true;
+    }
+    if (strcmp(tok2, "spread") == 0 && tok3 != NULL &&
+        lookup_map(k_spread_map, sizeof(k_spread_map) / sizeof(k_spread_map[0]), tok3, &v)) {
+        cmd->id             = UART_CMD_SET_DEM_SPREAD;
+        cmd->arg.dem_spread = (dspmax_dem_spread_t)v;
+        return true;
+    }
+    return false;
+}
+
+static bool parse_gen_cmd(const char *tok2, const char *tok3, uart_cmd_t *cmd) {
+    static const cmd_map_entry_t k_wave_map[] = {
+        { "off",     SIGGEN_WAVE_OFF     }, { "0",     SIGGEN_WAVE_OFF     },
+        { "sine",    SIGGEN_WAVE_SINE    }, { "sinus", SIGGEN_WAVE_SINE    },
+        { "sweep",   SIGGEN_WAVE_SWEEP   },
+        { "white",   SIGGEN_WAVE_WHITE   }, { "noise", SIGGEN_WAVE_WHITE   },
+        { "impulse", SIGGEN_WAVE_IMPULSE }, { "dirac", SIGGEN_WAVE_IMPULSE },
+        { "square",  SIGGEN_WAVE_SQUARE  }, { "rect",  SIGGEN_WAVE_SQUARE  },
+        { "imd",     SIGGEN_WAVE_IMD     },
+        { "jtest",   SIGGEN_WAVE_JTEST   }
+    };
+    static const cmd_map_entry_t k_ch_map[] = {
+        { "both",   SIGGEN_CH_BOTH   }, { "lr",  SIGGEN_CH_BOTH   },
+        { "left",   SIGGEN_CH_LEFT   }, { "l",   SIGGEN_CH_LEFT   },
+        { "right",  SIGGEN_CH_RIGHT  }, { "r",   SIGGEN_CH_RIGHT  },
+        { "invert", SIGGEN_CH_INVERT }, { "inv", SIGGEN_CH_INVERT }
+    };
+
+    int v = 0;
+    if (lookup_map(k_wave_map, sizeof(k_wave_map) / sizeof(k_wave_map[0]), tok2, &v)) {
+        cmd->id           = UART_CMD_GEN_WAVE;
+        cmd->arg.gen_wave = (siggen_wave_t)v;
+        return true;
+    }
+    if ((strcmp(tok2, "freq") == 0 || strcmp(tok2, "f") == 0) && tok3 != NULL) {
+        float f = 0.0f;
+        if (parse_strict_float(tok3, "hz", &f) && f >= 10.0f) {
+            cmd->id       = UART_CMD_GEN_FREQ;
+            cmd->arg.fval = f;
+            return true;
+        }
+        return false;
+    }
+    if ((strcmp(tok2, "level") == 0 || strcmp(tok2, "db") == 0) && tok3 != NULL) {
+        float db = 0.0f;
+        if (parse_strict_float(tok3, "db", &db) && db <= 0.0f && db >= -120.0f) {
+            cmd->id       = UART_CMD_GEN_LEVEL;
+            cmd->arg.fval = db;
+            return true;
+        }
+        return false;
+    }
+    if ((strcmp(tok2, "ch") == 0 || strcmp(tok2, "channel") == 0) && tok3 != NULL &&
+        lookup_map(k_ch_map, sizeof(k_ch_map) / sizeof(k_ch_map[0]), tok3, &v)) {
+        cmd->id         = UART_CMD_GEN_CH;
+        cmd->arg.gen_ch = (siggen_channel_t)v;
+        return true;
+    }
+    return false;
+}
+
+/* Zerlegt eine abgeschlossene Eingabezeile in Befehl + Argument */
+static void parse_line(const char *line, uart_cmd_t *cmd) {
+    static const cmd_map_entry_t k_nav_map[] = {
+        { "help", UART_CMD_HELP   }, { "?", UART_CMD_HELP   },
+        { "menu", UART_CMD_MENU   }, { "m", UART_CMD_MENU   },
+        { "back", UART_CMD_BACK   }, { "b", UART_CMD_BACK   },
+        { "exit", UART_CMD_EXIT   }, { "q", UART_CMD_EXIT   },
+        { "status", UART_CMD_STATUS }, { "s", UART_CMD_STATUS }
+    };
+    static const cmd_map_entry_t k_input_map[] = {
+        { "i2s",    DSPMAX_INPUT_I2S_SLAVE },
+        { "spdif",  DSPMAX_INPUT_SPDIF     },
+        { "siggen", DSPMAX_INPUT_SIGGEN    }, { "gen", DSPMAX_INPUT_SIGGEN }
+    };
+    static const cmd_map_entry_t k_filter_map[] = {
+        { "sharp",      DSPMAX_FILTER_SHARP      },
+        { "slow",       DSPMAX_FILTER_SLOW       },
+        { "apodizing",  DSPMAX_FILTER_APODIZING  }, { "apod",     DSPMAX_FILTER_APODIZING  },
+        { "min_sharp",  DSPMAX_FILTER_MIN_SHARP  }, { "sd_sharp", DSPMAX_FILTER_MIN_SHARP  }, { "mp_fast", DSPMAX_FILTER_MIN_SHARP },
+        { "min_slow",   DSPMAX_FILTER_MIN_SLOW   }, { "sd_slow",  DSPMAX_FILTER_MIN_SLOW   }, { "mp_slow", DSPMAX_FILTER_MIN_SLOW  },
+        { "low_disp",   DSPMAX_FILTER_LOW_DISP   }, { "ld",       DSPMAX_FILTER_LOW_DISP   },
+        { "super_slow", DSPMAX_FILTER_SUPER_SLOW }, { "sslow",    DSPMAX_FILTER_SUPER_SLOW },
+        { "nos",        DSPMAX_FILTER_NOS        }
+    };
+    static const cmd_map_entry_t k_osr_map[] = {
+        { "1", DSPMAX_OSR_1X }, { "1x", DSPMAX_OSR_1X }, { "nos", DSPMAX_OSR_1X },
+        { "2", DSPMAX_OSR_2X }, { "2x", DSPMAX_OSR_2X },
+        { "4", DSPMAX_OSR_4X }, { "4x", DSPMAX_OSR_4X },
+        { "8", DSPMAX_OSR_8X }, { "8x", DSPMAX_OSR_8X }
+    };
+    static const cmd_map_entry_t k_dac_map[] = {
+        { "burrbrown_24",      DSPMAX_DAC_BURRBROWN_24    }, { "bb24",           DSPMAX_DAC_BURRBROWN_24    }, { "pcm1704",   DSPMAX_DAC_BURRBROWN_24 },
+        { "burrbrown_20",      DSPMAX_DAC_BURRBROWN_20    }, { "bb20",           DSPMAX_DAC_BURRBROWN_20    }, { "pcm1702",   DSPMAX_DAC_BURRBROWN_20 },
+        { "burrbrown_18",      DSPMAX_DAC_BURRBROWN_18    }, { "bb18",           DSPMAX_DAC_BURRBROWN_18    }, { "ad1865",    DSPMAX_DAC_BURRBROWN_18 },
+        { "burrbrown_16",      DSPMAX_DAC_BURRBROWN_16    }, { "bb16",           DSPMAX_DAC_BURRBROWN_16    }, { "pcm58",     DSPMAX_DAC_BURRBROWN_16 },
+        { "tda1541_i2s",       DSPMAX_DAC_TDA1541_I2S     }, { "tda1541",        DSPMAX_DAC_TDA1541_I2S     },
+        { "tda1541_sim",       DSPMAX_DAC_TDA1541_SIM     },
+        { "tda1541_sim_bal",   DSPMAX_DAC_TDA1541_SIM_BAL }, { "tda1541_bal",    DSPMAX_DAC_TDA1541_SIM_BAL }, { "balanced",  DSPMAX_DAC_TDA1541_SIM_BAL },
+        { "tda1540",           DSPMAX_DAC_TDA1540         },
+        { "tda1541_staggered", DSPMAX_DAC_TDA1541_STAG    }, { "sony_staggered", DSPMAX_DAC_TDA1541_STAG    }, { "staggered", DSPMAX_DAC_TDA1541_STAG }
+    };
+    static const cmd_map_entry_t k_shaper_map[] = {
+        { "0", DSPMAX_SHAPER_OFF }, { "off", DSPMAX_SHAPER_OFF },
+        { "1", DSPMAX_SHAPER_1ST }, { "1st", DSPMAX_SHAPER_1ST },
+        { "2", DSPMAX_SHAPER_2ND }, { "2nd", DSPMAX_SHAPER_2ND }
+    };
+    static const cmd_map_entry_t k_slew_map[] = {
+        { "off", 0 }, { "max", 0 }, { "0", 0 },
+        { "lim", 1 }, { "on",  1 }, { "1", 1 }
+    };
+
+    memset(cmd, 0, sizeof(*cmd));
+    snprintf(cmd->raw_line, sizeof(cmd->raw_line), "%s", line);
+
+    char work[UART_LINE_BUF_SIZE];
+    snprintf(work, sizeof(work), "%s", line);
+    str_to_lower(work);
+
+    char *tok1 = strtok(work, " \t");
+    if (!tok1) {
+        cmd->id = UART_CMD_NONE;
+        return;
+    }
+    char *tok2 = strtok(NULL, " \t");
+    char *tok3 = strtok(NULL, " \t");
+
+    /* Einzelne Ziffer ('0'..'9') fuer Menue-Navigation */
+    if (tok2 == NULL && strlen(tok1) == 1u && tok1[0] >= '0' && tok1[0] <= '9') {
+        cmd->id        = UART_CMD_MENU_DIGIT;
+        cmd->arg.digit = (uint8_t)(tok1[0] - '0');
+        return;
+    }
+
+    int val = 0;
+    if (lookup_map(k_nav_map, sizeof(k_nav_map) / sizeof(k_nav_map[0]), tok1, &val)) {
+        cmd->id = (uart_cmd_id_t)val;
+        return;
+    }
+    if (!tok2) {
+        cmd->id = UART_CMD_UNKNOWN;
+        return;
+    }
+
+    if (strcmp(tok1, "input") == 0 &&
+        lookup_map(k_input_map, sizeof(k_input_map) / sizeof(k_input_map[0]), tok2, &val)) {
+        cmd->id            = UART_CMD_SET_INPUT;
+        cmd->arg.input_src = (dspmax_input_source_t)val;
+        return;
+    }
+    if (strcmp(tok1, "filter") == 0 &&
+        lookup_map(k_filter_map, sizeof(k_filter_map) / sizeof(k_filter_map[0]), tok2, &val)) {
+        cmd->id              = UART_CMD_SET_FILTER;
+        cmd->arg.filter_mode = (dspmax_filter_mode_t)val;
+        return;
+    }
+    if (strcmp(tok1, "osr") == 0 &&
+        lookup_map(k_osr_map, sizeof(k_osr_map) / sizeof(k_osr_map[0]), tok2, &val)) {
+        cmd->id      = UART_CMD_SET_OSR;
+        cmd->arg.osr = (uint8_t)val;
+        return;
+    }
+    if (strcmp(tok1, "dac") == 0 &&
+        lookup_map(k_dac_map, sizeof(k_dac_map) / sizeof(k_dac_map[0]), tok2, &val)) {
+        cmd->id           = UART_CMD_SET_DAC;
+        cmd->arg.dac_mode = (dspmax_dac_mode_t)val;
+        return;
+    }
+    if (strcmp(tok1, "bits") == 0) {
+        long b = 0;
+        if (parse_strict_long(tok2, NULL, &b) &&
+            (b == 14 || b == 16 || b == 18 || b == 20 || b == 24)) {
+            cmd->id       = UART_CMD_SET_BITS;
+            cmd->arg.bits = (uint8_t)b;
+            return;
+        }
+    } else if (strcmp(tok1, "fs") == 0) {
+        if (strcmp(tok2, "auto") == 0 && tok3 != NULL && parse_on_off(tok3, &cmd->arg.flag)) {
+            cmd->id = UART_CMD_SET_AUTO_FS;
+            return;
+        }
+        long fs = 0;
+        if (parse_strict_long(tok2, "hz", &fs) &&
+            (fs == 44100 || fs == 48000 || fs == 88200 ||
+             fs == 96000 || fs == 176400 || fs == 192000)) {
+            cmd->id        = UART_CMD_SET_FS;
+            cmd->arg.fs_hz = (uint32_t)fs;
+            return;
+        }
+    } else if (strcmp(tok1, "clk") == 0 || strcmp(tok1, "clock") == 0) {
+        if (strcmp(tok2, "async") == 0 || strcmp(tok2, "vcxo") == 0) {
+            cmd->id           = UART_CMD_SET_CLK_MODE;
+            cmd->arg.clk_mode = DSPMAX_CLK_ASYNC_VCXO;
+            return;
+        }
+        if (strcmp(tok2, "sync") == 0 || strcmp(tok2, "slave") == 0 || strcmp(tok2, "int") == 0) {
+            cmd->id           = UART_CMD_SET_CLK_MODE;
+            cmd->arg.clk_mode = DSPMAX_CLK_SYNC_SLAVE;
+            return;
+        }
+    } else if (strcmp(tok1, "dither") == 0 && parse_on_off(tok2, &cmd->arg.flag)) {
+        cmd->id = UART_CMD_SET_DITHER;
+        return;
+    } else if ((strcmp(tok1, "shaper") == 0 || strcmp(tok1, "ns") == 0) &&
+               lookup_map(k_shaper_map, sizeof(k_shaper_map) / sizeof(k_shaper_map[0]), tok2, &val)) {
+        cmd->id         = UART_CMD_SET_SHAPER;
+        cmd->arg.shaper = (uint8_t)val;
+        return;
+    } else if (strcmp(tok1, "slew") == 0 &&
+               lookup_map(k_slew_map, sizeof(k_slew_map) / sizeof(k_slew_map[0]), tok2, &val)) {
+        cmd->id       = UART_CMD_SET_SLEW;
+        cmd->arg.flag = (val != 0);
+        return;
+    } else if (strcmp(tok1, "dem") == 0 && parse_dem_cmd(tok2, tok3, cmd)) {
+        return;
+    } else if ((strcmp(tok1, "vol") == 0 || strcmp(tok1, "volume") == 0) &&
+               parse_vol_cmd(tok2, cmd)) {
+        return;
+    } else if (strcmp(tok1, "mute") == 0 && parse_on_off(tok2, &cmd->arg.flag)) {
+        cmd->id = UART_CMD_SET_MUTE;
+        return;
+    } else if (strcmp(tok1, "diag") == 0 && parse_on_off(tok2, &cmd->arg.flag)) {
+        cmd->id = UART_CMD_SET_DIAG;
+        return;
+    } else if ((strcmp(tok1, "gen") == 0 || strcmp(tok1, "siggen") == 0) &&
+               parse_gen_cmd(tok2, tok3, cmd)) {
+        return;
+    }
+
+    cmd->id = UART_CMD_UNKNOWN;
+}
+
+void uart_parser_init(uart_parser_t *parser) {
+    memset(parser, 0, sizeof(*parser));
+}
+
+bool uart_parser_poll(uart_parser_t *parser, uart_cmd_t *out_cmd) {
+    /* Alle aktuell anstehenden Zeichen nicht-blockierend aus dem UART holen */
+    int ch;
+    while ((ch = getchar_timeout_us(0)) != PICO_ERROR_TIMEOUT) {
+        if (ch == '\r' || ch == '\n') {
+            if (parser->line_len > 0u) {
+                parser->line_buf[parser->line_len] = '\0';
+                putchar('\n');
+                parse_line(parser->line_buf, out_cmd);
+                parser->line_len = 0u;
+                return (out_cmd->id != UART_CMD_NONE);
+            }
+            continue;
+        }
+
+        /* Backspace / Delete unterstuetzen */
+        if (ch == '\b' || ch == 127) {
+            if (parser->line_len > 0u) {
+                parser->line_len--;
+                printf("\b \b");
+            }
+            continue;
+        }
+
+        /* Druckbare ASCII-Zeichen puffern und lokal zurueck-echoen */
+        if (ch >= 32 && ch < 127 && parser->line_len < (UART_LINE_BUF_SIZE - 1u)) {
+            parser->line_buf[parser->line_len++] = (char)ch;
+            putchar(ch);
+        }
+    }
+    return false;
+}
+
+void uart_parser_print_help(void) {
+    printf("\n--- DSPMax USART Befehlsreferenz ---\n");
+    printf("  menu                         : Interaktives Bedienmenue oeffnen\n");
+    printf("  status                       : Aktuelle Parameter & Diagnose anzeigen\n");
+    printf("  input  <i2s|spdif|siggen>    : Eingangsquelle waehlen\n");
+    printf("  filter <sharp|slow|apodizing|min_sharp|min_slow|low_disp|super_slow|nos>\n");
+    printf("                               : Digitalfilter-Profil waehlen\n");
+    printf("  osr    <8|4|2|1>             : Oversampling-Faktor (8x, 4x, 2x, 1x NOS)\n");
+    printf("  dac    <bb24|bb20|bb18|bb16|tda1541_i2s|tda1541_sim|tda1541_bal|tda1540|tda1541_staggered>\n");
+    printf("                               : Ziel-DAC-Format live umschalten\n");
+    printf("  bits   <14|16|18|20|24>      : Ausgangs-Wortbreite setzen\n");
+    printf("  dither <on|off>              : TPDF-Dithering ein/aus\n");
+    printf("  shaper <0|1|2>               : Noise-Shaper (0=OFF, 1=1st, 2=2nd-Order)\n");
+    printf("  slew   <off|lim>             : PIO Slew/Drive (off=FAST/12mA, lim=SLOW 2/4mA)\n");
+    printf("  dem    <off|1/8|1/4|1/2|1x|2x|3x> | dem spread <off|sin|cos>\n");
+    printf("                               : Dual DEM-Takt (bezogen auf Fs) & +/-10 Hz Spread\n");
+    printf("  fs     <44100|48000|88200|96000|176400|192000> | fs auto <on|off>\n");
+    printf("                               : Abtastrate + Dual-TCXO-Familie (22,58/24,58 MHz)\n");
+    printf("  clk    <async|sync>          : Taktkopplung (async=VCXO, sync=Ganzzahl-Teiler)\n");
+    printf("  vol    <0..100|-80..0dB|max|dim|mute>\n");
+    printf("                               : 64-Bit Lautstaerke (max = -4 dB ISO-Headroom @ OSR)\n");
+    printf("  mute   <on|off>              : Ausgang stummschalten\n");
+    printf("  diag   <on|off>              : Periodische 2s-Diagnose ein/aus\n");
+    printf("  gen    <off|sine|sweep|white|impulse|square|imd|jtest>\n");
+    printf("                               : Signalgenerator ein-/umschalten\n");
+    printf("  gen freq <Hz> | gen level <dBFS> | gen ch <both|left|right|invert>\n");
+    printf("                               : Generator-Frequenz, Pegel (-120..0), Kanal\n");
+    printf("  back | exit | help           : Menue-Navigation / Hilfe\n\n");
+}

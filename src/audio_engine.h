@@ -1,0 +1,74 @@
+#ifndef DSPMAX_AUDIO_ENGINE_H
+#define DSPMAX_AUDIO_ENGINE_H
+
+#include <stdint.h>
+#include <stdbool.h>
+#include "dspmax_config.h"
+#include "siggen.h"
+#include "tcxo_ctrl.h"
+
+/* Laufzeit-Diagnosedaten der Audio-Engine */
+typedef struct {
+    uint32_t            dma_rx_level;
+    uint32_t            dma_rx_capacity;
+    uint32_t            dma_rx_underruns;
+    uint32_t            dma_rx_overruns;
+    float               vcxo_trim_ppm;
+    float               latency_ms;
+    uint32_t            detected_fs_hz;
+    dspmax_clk_family_t clk_family;
+    bool                ext_tcxo_detected;
+    bool                hw_mclk_active;
+    bool                rx_locked;
+    bool                muted;
+} audio_engine_status_t;
+
+/* Initialisiert FIR-Koeffizienten, Core 1, PIO0 (I2S-RX, MCLK), PIO1 (DAC-TX),
+ * Soft-VCXO und DMA-Ring/Ping-Pong-Interrupts. */
+void audio_engine_init(const dspmax_runtime_config_t *initial_cfg);
+
+/* Laufzeit-Konfiguration lesen / aendern (Interrupt-sicher) */
+void    audio_engine_get_config(dspmax_runtime_config_t *out_cfg);
+void    audio_engine_set_input(dspmax_input_source_t src);
+void    audio_engine_set_filter(dspmax_filter_mode_t mode);
+void    audio_engine_set_dac_mode(dspmax_dac_mode_t mode);
+bool    audio_engine_set_osr(uint8_t osr_factor);
+bool    audio_engine_set_output_bits(uint8_t bits);
+void    audio_engine_set_dither(bool enabled);
+void    audio_engine_set_shaper_order(uint8_t order);
+void    audio_engine_set_slew_limit(bool limited);
+void    audio_engine_set_dem_mode(dspmax_dem_mode_t mode);
+void    audio_engine_set_dem_spread(dspmax_dem_spread_t spread);
+float   audio_engine_get_dem_hz(void);
+void    audio_engine_set_sample_rate(uint32_t fs_hz);
+void    audio_engine_set_clk_mode(dspmax_clk_mode_t mode);
+void    audio_engine_set_auto_fs(bool enabled);
+void    audio_engine_set_mute(bool muted);
+
+/* Nicht-zeitkritischer Steuer-Task (aus main() pollen: Auto-Fs-Erkennung & TCXO-Wechsel).
+ * Gibt true zurueck, falls automatisch eine neue Abtastrate uebernommen wurde. */
+bool    audio_engine_poll_control(void);
+
+/* 64-Bit Psychoakustische Lautstaerkeregelung + Hard-Wired -4 dB ISO-Headroom */
+void    audio_engine_set_volume_step(uint8_t step);
+void    audio_engine_adjust_volume(int8_t delta);
+void    audio_engine_set_volume_db(float db);
+uint8_t audio_engine_get_volume_step(void);
+float   audio_engine_get_volume_db(void);
+bool    audio_engine_is_iso_headroom_active(void);
+
+/* Integrierter Signalgenerator (simuliert Quelle direkt nach I2S/SPDIF) */
+void    audio_engine_get_siggen_config(siggen_config_t *out_cfg);
+void    audio_engine_set_siggen_wave(siggen_wave_t wave);
+void    audio_engine_set_siggen_freq(float freq_hz);
+void    audio_engine_set_siggen_level_db(float level_dbfs);
+void    audio_engine_set_siggen_channel(siggen_channel_t ch);
+
+/* Maximal zulaessiges OSR & maximale Hardware-Wortbreite fuer den DAC-Modus */
+uint8_t audio_engine_max_osr_for(dspmax_dac_mode_t mode, uint32_t fs_hz);
+uint8_t audio_engine_max_bits_for(dspmax_dac_mode_t mode);
+
+/* Aktuelle Diagnosewerte fuer Status-Ausgabe / UART-Parser abfragen */
+void    audio_engine_get_status(audio_engine_status_t *out_status);
+
+#endif /* DSPMAX_AUDIO_ENGINE_H */

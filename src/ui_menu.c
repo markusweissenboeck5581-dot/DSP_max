@@ -1,0 +1,1087 @@
+/* ============================================================================
+ * DSPMax - Vereinheitlichte Bedienmenue-Statemachine (SSD1309 + Encoder + USART)
+ *
+ * Bedienung ueber Drehencoder + Pushbutton:
+ *   - Home/Status: Drehen -> Status-Seite 1/2 | Kurzdruck -> Hauptmenue
+ *                  Langdruck (>= 700 ms) -> Soft-Mute umschalten
+ *   - Im Menue:    Drehen -> Cursor + Auto-Scroll | Kurzdruck -> Auswaehlen
+ *                  Langdruck -> Eine Ebene zurueck
+ * Bedienung ueber USART:
+ *   - Alle Direktbefehle ('filter ...', 'dac ...', 'gen ...', 'status', ...)
+ *     und Ziffern-Navigation ('menu', '1'..'9', '0') jederzeit synchron aktiv.
+ * ============================================================================ */
+
+#include "ui_menu.h"
+#include <stdio.h>
+#include <string.h>
+#include "pico/time.h"
+#include "dspmax_config.h"
+#include "audio_engine.h"
+
+#define OLED_VISIBLE_ROWS   5u
+#define OLED_ROW_START_Y    13u
+#define OLED_ROW_PITCH_Y    10u
+
+static ssd1309_t        *g_oled           = NULL;
+static rotary_encoder_t *g_enc            = NULL;
+static volume_pot_t     *g_vol_pot        = NULL;
+static uart_parser_t    *g_uart           = NULL;
+static bool              g_ui_initialized = false;
+
+static menu_state_t      g_state        = MENU_STATE_IDLE;
+static uint8_t           g_cursor       = 0u;
+static uint8_t           g_scroll       = 0u;
+static uint8_t           g_home_page    = 0u;
+static bool              g_oled_dirty   = true;
+static bool              g_diag_enabled = false;
+static absolute_time_t   g_next_oled_refresh;
+static absolute_time_t   g_next_uart_diag;
+
+/* ============================================================================
+ * Klartext-Namen (Kurz fuer 128px OLED, Lang fuer USART)
+ * ============================================================================ */
+static const char *input_name(dspmax_input_source_t s) {
+    if (s == DSPMAX_INPUT_SPDIF)  return "S/PDIF";
+    if (s == DSPMAX_INPUT_SIGGEN) return "SigGen (int)";
+    return "I2S-Slave";
+}
+
+static const char *filter_short(dspmax_filter_mode_t f) {
+    switch (f) {
+        case DSPMAX_FILTER_SLOW:       return "Lin Slow 63T";
+        case DSPMAX_FILTER_APODIZING:  return "Apodizing 127T";
+        case DSPMAX_FILTER_MIN_SHARP:  return "MinPh Sharp";
+        case DSPMAX_FILTER_MIN_SLOW:   return "MinPh Slow";
+        case DSPMAX_FILTER_LOW_DISP:   return "Low Disp SD";
+        case DSPMAX_FILTER_SUPER_SLOW: return "Super Slow";
+        case DSPMAX_FILTER_NOS:        return "NOS Bypass";
+        default:                       return "Lin Sharp 255T";
+    }
+}
+
+static const char *dac_short(dspmax_dac_mode_t d) {
+    switch (d) {
+        case DSPMAX_DAC_BURRBROWN_20:    return "BurrBrown 20b";
+        case DSPMAX_DAC_BURRBROWN_18:    return "BurrBrown 18b";
+        case DSPMAX_DAC_BURRBROWN_16:    return "BurrBrown 16b";
+        case DSPMAX_DAC_TDA1541_I2S:     return "TDA1541 I2S";
+        case DSPMAX_DAC_TDA1541_SIM:     return "TDA1541 SIM";
+        case DSPMAX_DAC_TDA1541_SIM_BAL: return "TDA1541 BAL";
+        case DSPMAX_DAC_TDA1540:         return "TDA1540 14b";
+        case DSPMAX_DAC_TDA1541_STAG:    return "TDA1541 Stag";
+        default:                         return "BurrBrown 24b";
+    }
+}
+
+static const char *shaper_short(uint8_t order) {
+    if (order == DSPMAX_SHAPER_2ND) return "2nd";
+    if (order == DSPMAX_SHAPER_1ST) return "1st";
+    return "OFF";
+}
+
+static const char *siggen_wave_short(siggen_wave_t w) {
+    switch (w) {
+        case SIGGEN_WAVE_SINE:    return "Sinus";
+        case SIGGEN_WAVE_SWEEP:   return "Log-Sweep";
+        case SIGGEN_WAVE_WHITE:   return "White Noise";
+        case SIGGEN_WAVE_IMPULSE: return "Dirac 50ms";
+        case SIGGEN_WAVE_SQUARE:  return "Rechteck";
+        case SIGGEN_WAVE_IMD:     return "CCIF 19+20k";
+        case SIGGEN_WAVE_JTEST:   return "J-Test";
+        default:                  return "OFF";
+    }
+}
+
+static const char *siggen_ch_short(siggen_channel_t ch) {
+    switch (ch) {
+        case SIGGEN_CH_LEFT:   return "L";
+        case SIGGEN_CH_RIGHT:  return "R";
+        case SIGGEN_CH_INVERT: return "L/-R";
+        default:               return "L+R";
+    }
+}
+
+static const char *dem_short(dspmax_dem_mode_t m) {
+    switch (m) {
+        case DSPMAX_DEM_DIV8: return "1/8 Fs";
+        case DSPMAX_DEM_DIV4: return "1/4 Fs";
+        case DSPMAX_DEM_DIV2: return "1/2 Fs";
+        case DSPMAX_DEM_1X:   return "1x Fs";
+        case DSPMAX_DEM_2X:   return "2x Fs";
+        case DSPMAX_DEM_3X:   return "3x Fs";
+        default:              return "OFF";
+    }
+}
+
+static const char *dem_spread_short(dspmax_dem_spread_t s) {
+    if (s == DSPMAX_DEM_SPREAD_SIN) return "SIN";
+    if (s == DSPMAX_DEM_SPREAD_COS) return "COS";
+    return "OFF";
+}
+
+/* ============================================================================
+ * Menue-Strukturdefinition (Anzahl & Beschriftung der Eintraege je Zustand)
+ * ============================================================================ */
+static const char *menu_title(menu_state_t s) {
+    switch (s) {
+        case MENU_STATE_MAIN:          return "DSPMax Menue";
+        case MENU_STATE_INPUT:         return "Eingang";
+        case MENU_STATE_FILTER:        return "Digitalfilter";
+        case MENU_STATE_DAC:           return "DAC-Ausgabe";
+        case MENU_STATE_AUDIO_OPTS:    return "Audio-Opt.";
+        case MENU_STATE_SAMPLERATE:    return "Abtastrate";
+        case MENU_STATE_OSR:           return "Oversampling";
+        case MENU_STATE_SIGGEN:        return "Signalgen.";
+        case MENU_STATE_SIGGEN_PARAMS: return "SigGen Param";
+        case MENU_STATE_DEM:           return "DEM-Takt";
+        case MENU_STATE_SLEW:          return "PIO Slew-Rate";
+        default:                       return "DSPMax";
+    }
+}
+
+static uint8_t menu_item_count(menu_state_t s) {
+    switch (s) {
+        case MENU_STATE_MAIN:          return 11u; /* 10 Eintraege + Schliessen */
+        case MENU_STATE_INPUT:         return 4u;  /* 3 Quellen + Zurueck */
+        case MENU_STATE_FILTER:        return 9u;  /* 8 Filter + Zurueck */
+        case MENU_STATE_DAC:           return 10u; /* 9 DACs + Zurueck */
+        case MENU_STATE_AUDIO_OPTS:    return 13u; /* 5 Bits + 2 Dither + 3 Shaper + Takt + Mute + Zurueck */
+        case MENU_STATE_SAMPLERATE:    return 8u;  /* 6 Raten + Auto-Fs + Zurueck */
+        case MENU_STATE_OSR:           return 5u;  /* 8x, 4x, 2x, 1x NOS + Zurueck */
+        case MENU_STATE_SIGGEN:        return 10u; /* 7 Waves + Presets + OFF + Zurueck */
+        case MENU_STATE_SIGGEN_PARAMS: return 10u; /* 9 Presets + Zurueck */
+        case MENU_STATE_DEM:           return 9u;  /* OFF, 1/8..3x, Spread-DEM + Zurueck */
+        case MENU_STATE_SLEW:          return 3u;  /* OFF, LIM + Zurueck */
+        default:                       return 0u;
+    }
+}
+
+static const uint32_t k_sample_rates[6] = {
+    44100u, 48000u, 88200u, 96000u, 176400u, 192000u
+};
+static const uint8_t k_osr_factors[4] = { 8u, 4u, 2u, 1u };
+
+typedef struct {
+    const char *label;
+    uint8_t     kind; /* 0 = Freq, 1 = Pegel, 2 = Kanal */
+    float       fval;
+    int         ch;
+} siggen_preset_t;
+
+static const siggen_preset_t k_siggen_presets[9] = {
+    { " Freq 997 Hz",    0u,   997.0f, 0 },
+    { " Freq 1000 Hz",   0u,  1000.0f, 0 },
+    { " Freq 10000 Hz",  0u, 10000.0f, 0 },
+    { " Pegel -3 dBFS",  1u,    -3.0f, 0 },
+    { " Pegel -20 dBFS", 1u,   -20.0f, 0 },
+    { " Pegel -60 dBFS", 1u,   -60.0f, 0 },
+    { " Pegel -90 dBFS", 1u,   -90.0f, 0 },
+    { " Kanal L+R",      2u,     0.0f, SIGGEN_CH_BOTH   },
+    { " Kanal L/-R Inv", 2u,     0.0f, SIGGEN_CH_INVERT }
+};
+
+static const uint8_t k_word_bits[5] = { 24u, 20u, 18u, 16u, 14u };
+
+/* Liefert Label + optionales Active-Flag '*' fuer Eintrag `idx` (0-basiert) */
+static void menu_item_label(menu_state_t s, uint8_t idx, char *buf, size_t len) {
+    dspmax_runtime_config_t cfg;
+    audio_engine_status_t   st;
+    siggen_config_t         sg;
+    audio_engine_get_config(&cfg);
+    audio_engine_get_status(&st);
+    audio_engine_get_siggen_config(&sg);
+
+    const uint8_t last = (uint8_t)(menu_item_count(s) - 1u);
+    if (idx == last) {
+        snprintf(buf, len, (s == MENU_STATE_MAIN) ? "< Schliessen" : "< Zurueck");
+        return;
+    }
+
+    switch (s) {
+        case MENU_STATE_MAIN: {
+            static const char *const k_main[10] = {
+                "1 Eingang", "2 Digitalfilter", "3 DAC-Modus", "4 Audio-Opt.",
+                "5 Abtastrate", "6 Oversampling", "7 Signalgen.", "8 DEM-Takt",
+                "9 PIO Slew", "  Status"
+            };
+            snprintf(buf, len, "%s", k_main[idx]);
+            break;
+        }
+        case MENU_STATE_INPUT: {
+            const bool act = ((idx == 0u && cfg.input_source == DSPMAX_INPUT_I2S_SLAVE) ||
+                              (idx == 1u && cfg.input_source == DSPMAX_INPUT_SPDIF) ||
+                              (idx == 2u && cfg.input_source == DSPMAX_INPUT_SIGGEN));
+            static const char *const k_in[3] = { "I2S-Slave", "S/PDIF", "SigGen (int)" };
+            snprintf(buf, len, "%c%s", act ? '*' : ' ', k_in[idx]);
+            break;
+        }
+        case MENU_STATE_FILTER: {
+            const bool act = ((uint8_t)cfg.filter_mode == idx);
+            snprintf(buf, len, "%c%s", act ? '*' : ' ', filter_short((dspmax_filter_mode_t)idx));
+            break;
+        }
+        case MENU_STATE_DAC: {
+            const bool act = ((uint8_t)cfg.dac_mode == idx);
+            snprintf(buf, len, "%c%s", act ? '*' : ' ', dac_short((dspmax_dac_mode_t)idx));
+            break;
+        }
+        case MENU_STATE_AUDIO_OPTS: {
+            if (idx < 5u) {
+                const uint8_t b = k_word_bits[idx];
+                snprintf(buf, len, "%cBits: %u Bit", (cfg.output_bits == b) ? '*' : ' ', (unsigned)b);
+                break;
+            }
+            switch (idx) {
+                case 5u: snprintf(buf, len, "%cDither: ON",    cfg.dither_enabled       ? '*' : ' '); break;
+                case 6u: snprintf(buf, len, "%cDither: OFF",   !cfg.dither_enabled      ? '*' : ' '); break;
+                case 7u: snprintf(buf, len, "%cShaper: OFF",   (cfg.shaper_order == 0u) ? '*' : ' '); break;
+                case 8u: snprintf(buf, len, "%cShaper: 1st",   (cfg.shaper_order == 1u) ? '*' : ' '); break;
+                case 9u: snprintf(buf, len, "%cShaper: 2nd",   (cfg.shaper_order == 2u) ? '*' : ' '); break;
+                case 10u: snprintf(buf, len, "%cTakt: %s",
+                                   (cfg.clk_mode == DSPMAX_CLK_SYNC_SLAVE) ? '*' : ' ',
+                                   (cfg.clk_mode == DSPMAX_CLK_SYNC_SLAVE) ? "SYNC Int" : "ASYNC VCXO");
+                          break;
+                default: snprintf(buf, len, "%cSoft-Mute: %s", st.muted ? '*' : ' ', st.muted ? "ON" : "OFF"); break;
+            }
+            break;
+        }
+        case MENU_STATE_SAMPLERATE: {
+            if (idx < 6u) {
+                snprintf(buf, len, "%c%lu Hz", (cfg.sample_rate_hz == k_sample_rates[idx]) ? '*' : ' ',
+                         (unsigned long)k_sample_rates[idx]);
+            } else {
+                snprintf(buf, len, "%cAuto-Fs: %s", cfg.auto_fs ? '*' : ' ', cfg.auto_fs ? "ON" : "OFF");
+            }
+            break;
+        }
+        case MENU_STATE_OSR: {
+            static const char *const k_lbl[4] = {
+                "8x Oversamp.", "4x Oversamp.", "2x Oversamp.", "1x NOS"
+            };
+            snprintf(buf, len, "%c%s", (cfg.osr_factor == k_osr_factors[idx]) ? '*' : ' ', k_lbl[idx]);
+            break;
+        }
+        case MENU_STATE_SIGGEN: {
+            if (idx < 7u) {
+                const siggen_wave_t w = (siggen_wave_t)(idx + 1u);
+                const bool act = (cfg.input_source == DSPMAX_INPUT_SIGGEN && sg.wave == w);
+                snprintf(buf, len, "%c%s", act ? '*' : ' ', siggen_wave_short(w));
+            } else if (idx == 7u) {
+                snprintf(buf, len, " > Presets (F/dB)");
+            } else {
+                const bool off = (cfg.input_source != DSPMAX_INPUT_SIGGEN || sg.wave == SIGGEN_WAVE_OFF);
+                snprintf(buf, len, "%cGenerator AUS", off ? '*' : ' ');
+            }
+            break;
+        }
+        case MENU_STATE_SIGGEN_PARAMS: {
+            snprintf(buf, len, "%s", k_siggen_presets[idx].label);
+            break;
+        }
+        case MENU_STATE_DEM: {
+            if (idx < 7u) {
+                const bool act = ((uint8_t)cfg.dem_mode == idx);
+                snprintf(buf, len, "%c%s", act ? '*' : ' ', dem_short((dspmax_dem_mode_t)idx));
+            } else {
+                snprintf(buf, len, "%cSpread-DEM: %s",
+                         (cfg.dem_spread != DSPMAX_DEM_SPREAD_OFF) ? '*' : ' ',
+                         dem_spread_short(cfg.dem_spread));
+            }
+            break;
+        }
+        case MENU_STATE_SLEW: {
+            if (idx == 0u) {
+                snprintf(buf, len, "%cOFF (FAST/12mA)", !cfg.slew_limit ? '*' : ' ');
+            } else {
+                snprintf(buf, len, "%cLIM (SLOW 2/4mA)", cfg.slew_limit ? '*' : ' ');
+            }
+            break;
+        }
+        default:
+            buf[0] = '\0';
+            break;
+    }
+}
+
+/* ============================================================================
+ * USART Status- & Menue-Ausgaben
+ * ============================================================================ */
+static void print_uart_status(void) {
+    dspmax_runtime_config_t cfg;
+    audio_engine_status_t   st;
+    siggen_config_t         sg;
+    audio_engine_get_config(&cfg);
+    audio_engine_get_status(&st);
+    audio_engine_get_siggen_config(&sg);
+
+    const uint32_t out_fs = cfg.sample_rate_hz * (uint32_t)cfg.osr_factor;
+    printf("\n=== DSPMax Status ===\n");
+    printf("  Eingang   : %s | Lock: %s\n",
+           input_name(cfg.input_source),
+           (cfg.input_source == DSPMAX_INPUT_SIGGEN) ? "INTERN (0 ppm)" :
+           (st.rx_locked ? "LOCKED" : "WAIT (Pre-Fill)"));
+    if (cfg.input_source == DSPMAX_INPUT_SIGGEN) {
+        printf("  SigGen    : %s | %.1f Hz | %.1f dBFS | Kanal: %s\n",
+               siggen_wave_short(sg.wave),
+               (double)sg.freq_hz,
+               (double)sg.level_dbfs,
+               siggen_ch_short(sg.channel));
+    }
+    printf("  Filter    : %s (64-Bit double) | OSR: %ux (%lu Hz)\n",
+           filter_short(cfg.filter_mode),
+           (unsigned)cfg.osr_factor,
+           (unsigned long)out_fs);
+    printf("  DAC-Modus : %s (%u Bit)\n", dac_short(cfg.dac_mode), (unsigned)cfg.output_bits);
+    if (cfg.dac_mode == DSPMAX_DAC_TDA1541_I2S) {
+        printf("  TDA-I2S   : 32-Bit-Frame -> BCK = %lu Hz (Limit: 6,4 MHz)\n",
+               (unsigned long)(out_fs * 32u));
+    }
+    printf("  Dither    : %s | Shaper: %s%s | Soft-Mute: %s\n",
+           cfg.dither_enabled ? "ON" : "OFF",
+           shaper_short(cfg.shaper_order),
+           (cfg.osr_factor <= DSPMAX_OSR_1X && cfg.shaper_order > 0u) ? " [1x-NOS Bypass]" : "",
+           st.muted ? "ON" : "OFF");
+    if (cfg.volume_step == 0u || st.muted) {
+        printf("  Volume    : %u%% (-inf dB, %s)\n",
+               (unsigned)cfg.volume_step, st.muted ? "MUTE" : "STUMM");
+    } else {
+        const bool iso_active = audio_engine_is_iso_headroom_active();
+        const char *mode_txt  = iso_active
+                                    ? "64-Bit, ISO -4dB Headroom"
+                                    : ((cfg.volume_step == DSPMAX_VOL_STEPS_MAX)
+                                           ? "64-Bit Bit-Perfect"
+                                           : "64-Bit Perceptual");
+        printf("  Volume    : %u%% (%.1f dB, %s)\n",
+               (unsigned)cfg.volume_step,
+               (double)audio_engine_get_volume_db(),
+               mode_txt);
+    }
+    printf("  PIO-Slew  : %s\n",
+           cfg.slew_limit ? "LIM (SLOW, 2mA Daten / 4mA Takt)" : "OFF (FAST, 12mA Max)");
+    printf("  DEM-Takt  : %s (%.2f kHz, GPIO%u/%u, SLOW/2mA) | Spread-DEM: %s\n",
+           dem_short(cfg.dem_mode),
+           (double)(audio_engine_get_dem_hz() / 1000.0f),
+           (unsigned)DSPMAX_DEM_OUT1_PIN,
+           (unsigned)DSPMAX_DEM_OUT2_PIN,
+           dem_spread_short(cfg.dem_spread));
+    const uint32_t mclk_hz = tcxo_nominal_hz_for_family(st.clk_family) / 2u;
+    printf("  Abtastrate: %lu Hz (Auto-Fs: %s, Erkannt: %lu Hz) | Takt: %s\n",
+           (unsigned long)cfg.sample_rate_hz,
+           cfg.auto_fs ? "ON" : "OFF",
+           (unsigned long)st.detected_fs_hz,
+           (cfg.clk_mode == DSPMAX_CLK_SYNC_SLAVE) ? "SYNC (Ganzzahl)" : "ASYNC (Soft-VCXO)");
+    printf("  Dual-TCXO : %s (%s, MCLK=%lu Hz via %s, OE=GPIO%u/%u)\n",
+           (st.clk_family == DSPMAX_CLK_FAMILY_44K) ? "22,5792 MHz (44,1k)" : "24,5760 MHz (48k)",
+           st.ext_tcxo_detected ? "GPIN0 OK" : "Int-PLL Fallback",
+           (unsigned long)mclk_hz,
+           st.hw_mclk_active ? "HW-GPOUT0/2" : "PIO0-SM1",
+           (unsigned)DSPMAX_TCXO_44K_OE_PIN,
+           (unsigned)DSPMAX_TCXO_48K_OE_PIN);
+    printf("  Latenz/DMA: %.2f ms (<4 ms) | FIFO %lu/%u Fr | UR=%lu OR=%lu | VCXO: %.2f ppm | OLED: %s\n\n",
+           (double)st.latency_ms,
+           (unsigned long)st.dma_rx_level,
+           (unsigned)st.dma_rx_capacity,
+           (unsigned long)st.dma_rx_underruns,
+           (unsigned long)st.dma_rx_overruns,
+           (double)st.vcxo_trim_ppm,
+           (g_oled && g_oled->present) ? "SSD1309 OK" : "nicht erkannt");
+}
+
+static void print_uart_menu(menu_state_t s) {
+    if (s == MENU_STATE_IDLE) {
+        printf("[Menue geschlossen - 'menu', 'help' oder Encoder nutzen]\n");
+        return;
+    }
+    const uint8_t count = menu_item_count(s);
+    printf("\n=== %s ===\n", menu_title(s));
+    for (uint8_t i = 0u; i < count; ++i) {
+        char lbl[28];
+        menu_item_label(s, i, lbl, sizeof(lbl));
+        if (i == (uint8_t)(count - 1u)) {
+            printf("  [0] %s\n> ", lbl);
+        } else {
+            printf("  [%u] %s\n", (unsigned)(i + 1u), lbl);
+        }
+    }
+}
+
+/* ============================================================================
+ * OLED-Rendering (128x64 SSD1309: 2-seitiger Live-Status & scrollbare Menues)
+ * ============================================================================ */
+/* Formatiert die aktuelle Lautstaerke kompakt rechtsbuendig (7 Zeichen) fuer die Kopfzeile */
+static void format_vol_header(char *buf, size_t len) {
+    dspmax_runtime_config_t cfg;
+    audio_engine_status_t   st;
+    audio_engine_get_config(&cfg);
+    audio_engine_get_status(&st);
+
+    if (st.muted || cfg.volume_step == 0u) {
+        snprintf(buf, len, "   MUTE");
+        return;
+    }
+    float db = audio_engine_get_volume_db();
+    if (db > -0.05f) {
+        snprintf(buf, len, "  0.0dB");
+        return;
+    }
+    if (db < -99.9f) db = -99.9f;
+    if (db > 0.0f)   db = 0.0f;
+    unsigned db10 = (unsigned)(-db * 10.0f + 0.5f);
+    if (db10 > 999u) db10 = 999u;
+    if (db10 >= 100u) {
+        snprintf(buf, len, "-%u.%udB", (db10 / 10u) & 0x7Fu, db10 % 10u);
+    } else {
+        snprintf(buf, len, " -%u.%udB", (db10 / 10u) & 0xFu, db10 % 10u);
+    }
+}
+
+static void oled_render_home(void) {
+    dspmax_runtime_config_t cfg;
+    audio_engine_status_t   st;
+    siggen_config_t         sg;
+    audio_engine_get_config(&cfg);
+    audio_engine_get_status(&st);
+    audio_engine_get_siggen_config(&sg);
+
+    char line[36];
+    char vol_str[16];
+    format_vol_header(vol_str, sizeof(vol_str));
+    ssd1309_clear(g_oled);
+
+    /* Invertierte Titelzeile: Seite + Status links, Lautstaerke immer rechts oben */
+    ssd1309_fill_rect(g_oled, 0u, 0u, SSD1309_WIDTH, 10u, true);
+    const char *badge = (cfg.input_source == DSPMAX_INPUT_SIGGEN) ? "GEN " :
+                        (st.rx_locked ? "LOCK" : "WAIT");
+    snprintf(line, sizeof(line), "DSP %u/2 %s %7s",
+             (unsigned)(g_home_page + 1u), badge, vol_str);
+    ssd1309_draw_str(g_oled, 1u, 1u, line, true);
+
+    if (g_home_page == 0u) {
+        if (cfg.input_source == DSPMAX_INPUT_SIGGEN) {
+            snprintf(line, sizeof(line), "GEN: %-16s", siggen_wave_short(sg.wave));
+        } else {
+            snprintf(line, sizeof(line), "IN : %-16s", input_name(cfg.input_source));
+        }
+        ssd1309_draw_str(g_oled, 0u, 12u, line, false);
+
+        snprintf(line, sizeof(line), "FLT: %-16s", filter_short(cfg.filter_mode));
+        ssd1309_draw_str(g_oled, 0u, 22u, line, false);
+
+        snprintf(line, sizeof(line), "DAC: %-16s", dac_short(cfg.dac_mode));
+        ssd1309_draw_str(g_oled, 0u, 32u, line, false);
+
+        snprintf(line, sizeof(line), "FS : %uk %ux %ub",
+                 (unsigned)((cfg.sample_rate_hz / 1000u) & 0xFFu),
+                 (unsigned)(cfg.osr_factor & 0xFu),
+                 (unsigned)(cfg.output_bits & 0x3Fu));
+        ssd1309_draw_str(g_oled, 0u, 42u, line, false);
+
+        snprintf(line, sizeof(line), "NS:%-3s D:%-2s SL:%s",
+                 shaper_short(cfg.shaper_order),
+                 cfg.dither_enabled ? "ON" : "OF",
+                 cfg.slew_limit ? "LIM" : "OFF");
+        ssd1309_draw_str(g_oled, 0u, 54u, line, false);
+    } else {
+        const char *tcxo_lbl = (st.clk_family == DSPMAX_CLK_FAMILY_44K) ? "22.58M" : "24.58M";
+        snprintf(line, sizeof(line), "TCXO:%s %s",
+                 tcxo_lbl, st.ext_tcxo_detected ? "EXT" : "PLL");
+        ssd1309_draw_str(g_oled, 0u, 12u, line, false);
+
+        snprintf(line, sizeof(line), "DMA:%lu/%u LAT:%.1fms",
+                 (unsigned long)st.dma_rx_level,
+                 (unsigned)st.dma_rx_capacity,
+                 (double)st.latency_ms);
+        ssd1309_draw_str(g_oled, 0u, 22u, line, false);
+
+        snprintf(line, sizeof(line), "%s:%+.1f ppm",
+                 (cfg.clk_mode == DSPMAX_CLK_SYNC_SLAVE) ? "SYNC" : "VCXO",
+                 (double)st.vcxo_trim_ppm);
+        ssd1309_draw_str(g_oled, 0u, 32u, line, false);
+
+        snprintf(line, sizeof(line), "UR:%lu OR:%lu A:%s",
+                 (unsigned long)st.dma_rx_underruns,
+                 (unsigned long)st.dma_rx_overruns,
+                 cfg.auto_fs ? "ON" : "OF");
+        ssd1309_draw_str(g_oled, 0u, 42u, line, false);
+
+        if (cfg.input_source == DSPMAX_INPUT_SIGGEN) {
+            snprintf(line, sizeof(line), "SG:%.0fHz %.0fdB %s",
+                     (double)sg.freq_hz, (double)sg.level_dbfs, siggen_ch_short(sg.channel));
+        } else if (cfg.dem_mode != DSPMAX_DEM_OFF) {
+            snprintf(line, sizeof(line), "DEM:%-6s %.1fk %s",
+                     dem_short(cfg.dem_mode),
+                     (double)(audio_engine_get_dem_hz() / 1000.0f),
+                     (cfg.dem_spread == DSPMAX_DEM_SPREAD_SIN) ? "SIN" :
+                     (cfg.dem_spread == DSPMAX_DEM_SPREAD_COS) ? "COS" : "");
+        } else {
+            snprintf(line, sizeof(line), "ExtMCLK:GPIO%u 3V3",
+                     (unsigned)DSPMAX_EXT_MCLK_GPIN0_PIN);
+        }
+        ssd1309_draw_str(g_oled, 0u, 54u, line, false);
+    }
+
+    ssd1309_flush(g_oled);
+}
+
+static void oled_render_menu(void) {
+    const uint8_t count = menu_item_count(g_state);
+    char line[36];
+    char vol_str[16];
+    format_vol_header(vol_str, sizeof(vol_str));
+
+    /* Scroll-Fenster nachfuehren, damit g_cursor immer sichtbar bleibt */
+    if (g_cursor < g_scroll) {
+        g_scroll = g_cursor;
+    } else if (g_cursor >= (uint8_t)(g_scroll + OLED_VISIBLE_ROWS)) {
+        g_scroll = (uint8_t)(g_cursor - OLED_VISIBLE_ROWS + 1u);
+    }
+
+    ssd1309_clear(g_oled);
+
+    /* Invertierte Kopfzeile: Menuetitel links, aktuelle Lautstaerke immer rechts oben */
+    ssd1309_fill_rect(g_oled, 0u, 0u, SSD1309_WIDTH, 10u, true);
+    snprintf(line, sizeof(line), "%-13.13s %7s", menu_title(g_state), vol_str);
+    ssd1309_draw_str(g_oled, 1u, 1u, line, true);
+
+    /* Bis zu 5 sichtbare Menuezeilen rendern */
+    for (uint8_t row = 0u; row < OLED_VISIBLE_ROWS; ++row) {
+        const uint8_t idx = (uint8_t)(g_scroll + row);
+        if (idx >= count) {
+            break;
+        }
+        const uint8_t y   = (uint8_t)(OLED_ROW_START_Y + (row * OLED_ROW_PITCH_Y));
+        const bool    sel = (idx == g_cursor);
+
+        char lbl[24];
+        menu_item_label(g_state, idx, lbl, sizeof(lbl));
+        if (sel) {
+            ssd1309_fill_rect(g_oled, 0u, (uint8_t)(y - 1u), SSD1309_WIDTH, 9u, true);
+        }
+        ssd1309_draw_str(g_oled, 2u, y, lbl, sel);
+    }
+
+    ssd1309_flush(g_oled);
+}
+
+static void oled_render_now(void) {
+    if (!g_oled || !g_oled->present) {
+        return;
+    }
+    if (g_state == MENU_STATE_IDLE) {
+        oled_render_home();
+    } else {
+        oled_render_menu();
+    }
+    g_oled_dirty = false;
+}
+
+/* ============================================================================
+ * Zustandsuebergaenge & Aktionsausfuehrung (gemeinsam fuer Encoder & USART)
+ * ============================================================================ */
+static void menu_transition(menu_state_t next, bool echo_uart) {
+    g_state      = next;
+    g_cursor     = 0u;
+    g_scroll     = 0u;
+    g_oled_dirty = true;
+    if (echo_uart) {
+        print_uart_menu(g_state);
+    }
+}
+
+static void menu_go_back(bool echo_uart) {
+    if (g_state == MENU_STATE_SIGGEN_PARAMS) {
+        menu_transition(MENU_STATE_SIGGEN, echo_uart);
+    } else if (g_state == MENU_STATE_MAIN || g_state == MENU_STATE_IDLE) {
+        menu_transition(MENU_STATE_IDLE, echo_uart);
+    } else {
+        menu_transition(MENU_STATE_MAIN, echo_uart);
+    }
+}
+
+static void apply_osr_with_feedback(uint8_t osr) {
+    if (audio_engine_set_osr(osr)) {
+        printf("OK: Oversampling = %ux\n", (unsigned)osr);
+    } else {
+        dspmax_runtime_config_t cfg;
+        audio_engine_get_config(&cfg);
+        printf("Abgelehnt: %ux OSR > Limit fuer %s @ %lu Hz (max. %ux)\n",
+               (unsigned)osr, dac_short(cfg.dac_mode), (unsigned long)cfg.sample_rate_hz,
+               (unsigned)audio_engine_max_osr_for(cfg.dac_mode, cfg.sample_rate_hz));
+    }
+    g_oled_dirty = true;
+}
+
+static void apply_dac_with_feedback(dspmax_dac_mode_t mode) {
+    dspmax_runtime_config_t before, after;
+    audio_engine_get_config(&before);
+    audio_engine_set_dac_mode(mode);
+    audio_engine_get_config(&after);
+    printf("OK: DAC = %s (%u Bit, %ux OSR)\n",
+           dac_short(after.dac_mode), (unsigned)after.output_bits, (unsigned)after.osr_factor);
+    if (after.osr_factor != before.osr_factor) {
+        printf("Hinweis: OSR automatisch von %ux auf %ux begrenzt (BCK-Limit).\n",
+               (unsigned)before.osr_factor, (unsigned)after.osr_factor);
+    }
+    g_oled_dirty = true;
+}
+
+static void apply_bits_with_feedback(uint8_t bits) {
+    if (audio_engine_set_output_bits(bits)) {
+        printf("OK: Wortbreite = %u Bit\n", (unsigned)bits);
+    } else {
+        dspmax_runtime_config_t cfg;
+        audio_engine_get_config(&cfg);
+        printf("Abgelehnt: %u Bit > DAC-Limit (%u Bit fuer %s)\n",
+               (unsigned)bits, (unsigned)audio_engine_max_bits_for(cfg.dac_mode), dac_short(cfg.dac_mode));
+    }
+    g_oled_dirty = true;
+}
+
+static void apply_dither_with_feedback(bool enabled) {
+    audio_engine_set_dither(enabled);
+    dspmax_runtime_config_t cfg;
+    audio_engine_get_config(&cfg);
+    printf("%s\n", (!enabled && cfg.dither_enabled)
+                       ? "Hinweis: TPDF-Dither bleibt bei 2nd-Order-Shaper ON."
+                       : (cfg.dither_enabled ? "OK: Dither = ON" : "OK: Dither = OFF"));
+    g_oled_dirty = true;
+}
+
+static void apply_shaper_with_feedback(uint8_t order) {
+    audio_engine_set_shaper_order(order);
+    printf("OK: Shaper = %s%s\n", shaper_short(order),
+           (order >= DSPMAX_SHAPER_2ND) ? " (TPDF ON)" : "");
+    g_oled_dirty = true;
+}
+
+static void apply_slew_with_feedback(bool limited) {
+    audio_engine_set_slew_limit(limited);
+    printf("OK: PIO Slew = %s\n",
+           limited ? "LIM (SLOW, 2mA Daten / 4mA Takt)" : "OFF (FAST, 12mA Max)");
+    g_oled_dirty = true;
+}
+
+static void apply_dem_with_feedback(dspmax_dem_mode_t mode) {
+    audio_engine_set_dem_mode(mode);
+    printf("OK: DEM-Takt = %s (%.2f kHz, GPIO%u/%u)\n",
+           dem_short(mode), (double)(audio_engine_get_dem_hz() / 1000.0f),
+           (unsigned)DSPMAX_DEM_OUT1_PIN, (unsigned)DSPMAX_DEM_OUT2_PIN);
+    g_oled_dirty = true;
+}
+
+static void apply_dem_spread_with_feedback(dspmax_dem_spread_t spread) {
+    audio_engine_set_dem_spread(spread);
+    printf("OK: Spread-DEM = %s (+/-10 Hz)\n", dem_spread_short(spread));
+    g_oled_dirty = true;
+}
+
+/* Fuehrt Auswahl von Eintrag `idx` (0-basiert) im aktuellen Menuezustand aus */
+static void menu_activate_item(uint8_t idx, bool echo_uart) {
+    const uint8_t last = (uint8_t)(menu_item_count(g_state) - 1u);
+    if (idx >= last) {
+        menu_go_back(echo_uart);
+        return;
+    }
+
+    switch (g_state) {
+        case MENU_STATE_MAIN: {
+            static const menu_state_t k_sub[9] = {
+                MENU_STATE_INPUT, MENU_STATE_FILTER, MENU_STATE_DAC, MENU_STATE_AUDIO_OPTS,
+                MENU_STATE_SAMPLERATE, MENU_STATE_OSR, MENU_STATE_SIGGEN, MENU_STATE_DEM, MENU_STATE_SLEW
+            };
+            if (idx < 9u) {
+                menu_transition(k_sub[idx], echo_uart);
+            } else {
+                print_uart_status();
+                menu_transition(MENU_STATE_IDLE, false);
+            }
+            break;
+        }
+
+        case MENU_STATE_INPUT:
+            audio_engine_set_input((dspmax_input_source_t)idx);
+            printf("OK: Eingang = %s\n", input_name((dspmax_input_source_t)idx));
+            menu_transition(MENU_STATE_MAIN, echo_uart);
+            break;
+
+        case MENU_STATE_FILTER:
+            audio_engine_set_filter((dspmax_filter_mode_t)idx);
+            printf("OK: Filter = %s\n", filter_short((dspmax_filter_mode_t)idx));
+            menu_transition(MENU_STATE_MAIN, echo_uart);
+            break;
+
+        case MENU_STATE_DAC:
+            apply_dac_with_feedback((dspmax_dac_mode_t)idx);
+            menu_transition(MENU_STATE_MAIN, echo_uart);
+            break;
+
+        case MENU_STATE_AUDIO_OPTS:
+            if (idx < 5u) {
+                apply_bits_with_feedback(k_word_bits[idx]);
+            } else if (idx == 5u || idx == 6u) {
+                apply_dither_with_feedback(idx == 5u);
+            } else if (idx >= 7u && idx <= 9u) {
+                apply_shaper_with_feedback((uint8_t)(idx - 7u));
+            } else if (idx == 10u) {
+                dspmax_runtime_config_t cfg;
+                audio_engine_get_config(&cfg);
+                const dspmax_clk_mode_t next = (cfg.clk_mode == DSPMAX_CLK_ASYNC_VCXO)
+                                                   ? DSPMAX_CLK_SYNC_SLAVE
+                                                   : DSPMAX_CLK_ASYNC_VCXO;
+                audio_engine_set_clk_mode(next);
+                printf("OK: Takt-Modus = %s\n",
+                       (next == DSPMAX_CLK_SYNC_SLAVE) ? "SYNC (Ganzzahl)" : "ASYNC (Soft-VCXO)");
+                g_oled_dirty = true;
+            } else {
+                audio_engine_status_t st;
+                audio_engine_get_status(&st);
+                audio_engine_set_mute(!st.muted);
+                printf("OK: Soft-Mute = %s\n", !st.muted ? "ON" : "OFF");
+                g_oled_dirty = true;
+            }
+            if (echo_uart) menu_transition(MENU_STATE_MAIN, true);
+            break;
+
+        case MENU_STATE_SAMPLERATE: {
+            if (idx < 6u) {
+                audio_engine_set_sample_rate(k_sample_rates[idx]);
+                dspmax_runtime_config_t after;
+                audio_engine_get_config(&after);
+                printf("OK: Fs = %lu Hz (OSR = %ux, TCXO = %s)\n",
+                       (unsigned long)after.sample_rate_hz,
+                       (unsigned)after.osr_factor,
+                       (tcxo_family_for_fs(after.sample_rate_hz) == DSPMAX_CLK_FAMILY_44K)
+                           ? "22,5792 MHz" : "24,5760 MHz");
+                menu_transition(MENU_STATE_MAIN, echo_uart);
+            } else {
+                dspmax_runtime_config_t cfg;
+                audio_engine_get_config(&cfg);
+                audio_engine_set_auto_fs(!cfg.auto_fs);
+                printf("OK: Auto-Fs = %s\n", !cfg.auto_fs ? "ON" : "OFF");
+                g_oled_dirty = true;
+                if (echo_uart) menu_transition(MENU_STATE_MAIN, true);
+            }
+            break;
+        }
+
+        case MENU_STATE_OSR: {
+            apply_osr_with_feedback(k_osr_factors[idx]);
+            menu_transition(MENU_STATE_MAIN, echo_uart);
+            break;
+        }
+
+        case MENU_STATE_SIGGEN:
+            if (idx < 7u) {
+                const siggen_wave_t w = (siggen_wave_t)(idx + 1u);
+                audio_engine_set_siggen_wave(w);
+                printf("OK: SigGen = %s\n", siggen_wave_short(w));
+                menu_transition(MENU_STATE_MAIN, echo_uart);
+            } else if (idx == 7u) {
+                menu_transition(MENU_STATE_SIGGEN_PARAMS, echo_uart);
+            } else {
+                audio_engine_set_siggen_wave(SIGGEN_WAVE_OFF);
+                printf("OK: SigGen = OFF (Eingang = I2S-Slave)\n");
+                menu_transition(MENU_STATE_MAIN, echo_uart);
+            }
+            break;
+
+        case MENU_STATE_SIGGEN_PARAMS: {
+            const siggen_preset_t *p = &k_siggen_presets[idx];
+            if (p->kind == 0u) {
+                audio_engine_set_siggen_freq(p->fval);
+                printf("OK: SigGen Freq = %.0f Hz\n", (double)p->fval);
+            } else if (p->kind == 1u) {
+                audio_engine_set_siggen_level_db(p->fval);
+                printf("OK: SigGen Pegel = %.0f dBFS\n", (double)p->fval);
+            } else {
+                audio_engine_set_siggen_channel((siggen_channel_t)p->ch);
+                printf("OK: SigGen Kanal = %s\n", siggen_ch_short((siggen_channel_t)p->ch));
+            }
+            menu_transition(MENU_STATE_SIGGEN, echo_uart);
+            break;
+        }
+
+        case MENU_STATE_DEM:
+            if (idx < 7u) {
+                apply_dem_with_feedback((dspmax_dem_mode_t)idx);
+                menu_transition(MENU_STATE_MAIN, echo_uart);
+            } else {
+                dspmax_runtime_config_t cfg;
+                audio_engine_get_config(&cfg);
+                apply_dem_spread_with_feedback((dspmax_dem_spread_t)(((uint8_t)cfg.dem_spread + 1u) % 3u));
+                if (echo_uart) menu_transition(MENU_STATE_MAIN, true);
+            }
+            break;
+
+        case MENU_STATE_SLEW:
+            apply_slew_with_feedback(idx != 0u);
+            menu_transition(MENU_STATE_MAIN, echo_uart);
+            break;
+
+        default:
+            break;
+    }
+}
+
+/* ============================================================================
+ * Verarbeitung von Drehencoder-Events (Menue-Navigation)
+ * ============================================================================ */
+static void handle_encoder_event(rotary_event_t ev) {
+    if (g_state == MENU_STATE_IDLE) {
+        if (ev == ENC_EVENT_CW || ev == ENC_EVENT_CCW) {
+            g_home_page ^= 1u;
+            g_oled_dirty = true;
+        } else if (ev == ENC_EVENT_PRESS_SHORT) {
+            menu_transition(MENU_STATE_MAIN, false);
+        } else if (ev == ENC_EVENT_PRESS_LONG) {
+            audio_engine_status_t st;
+            audio_engine_get_status(&st);
+            audio_engine_set_mute(!st.muted);
+            printf("OK: Soft-Mute = %s (Encoder)\n", !st.muted ? "ON" : "OFF");
+            g_oled_dirty = true;
+        }
+        return;
+    }
+
+    const uint8_t count = menu_item_count(g_state);
+    if (ev == ENC_EVENT_CW && count > 0u) {
+        g_cursor     = (uint8_t)((g_cursor + 1u) % count);
+        g_oled_dirty = true;
+    } else if (ev == ENC_EVENT_CCW && count > 0u) {
+        g_cursor     = (g_cursor == 0u) ? (uint8_t)(count - 1u) : (uint8_t)(g_cursor - 1u);
+        g_oled_dirty = true;
+    } else if (ev == ENC_EVENT_PRESS_SHORT) {
+        menu_activate_item(g_cursor, false);
+    } else if (ev == ENC_EVENT_PRESS_LONG) {
+        menu_go_back(false);
+    }
+}
+
+/* ============================================================================
+ * Verarbeitung von USART-Befehlen (synchron zur Encoder-Statemachine)
+ * ============================================================================ */
+static void handle_uart_cmd(const uart_cmd_t *cmd) {
+    switch (cmd->id) {
+        case UART_CMD_HELP:
+            uart_parser_print_help();
+            break;
+        case UART_CMD_MENU:
+            menu_transition(MENU_STATE_MAIN, true);
+            break;
+        case UART_CMD_BACK:
+            menu_go_back(true);
+            break;
+        case UART_CMD_EXIT:
+            menu_transition(MENU_STATE_IDLE, true);
+            break;
+        case UART_CMD_STATUS:
+            print_uart_status();
+            break;
+        case UART_CMD_MENU_DIGIT:
+            if (g_state == MENU_STATE_IDLE) {
+                printf("Hinweis: Erst 'menu' eingeben oder Direktbefehl nutzen ('help').\n");
+            } else if (cmd->arg.digit == 0u) {
+                menu_go_back(true);
+            } else {
+                const uint8_t idx = (uint8_t)(cmd->arg.digit - 1u);
+                if (idx < (uint8_t)(menu_item_count(g_state) - 1u)) {
+                    menu_activate_item(idx, true);
+                }
+            }
+            break;
+        case UART_CMD_SET_INPUT:
+            audio_engine_set_input(cmd->arg.input_src);
+            printf("OK: Eingang = %s\n", input_name(cmd->arg.input_src));
+            g_oled_dirty = true;
+            break;
+        case UART_CMD_SET_FILTER:
+            audio_engine_set_filter(cmd->arg.filter_mode);
+            printf("OK: Filter = %s\n", filter_short(cmd->arg.filter_mode));
+            g_oled_dirty = true;
+            break;
+        case UART_CMD_SET_OSR:
+            apply_osr_with_feedback(cmd->arg.osr);
+            break;
+        case UART_CMD_SET_DAC:
+            apply_dac_with_feedback(cmd->arg.dac_mode);
+            break;
+        case UART_CMD_SET_BITS:
+            apply_bits_with_feedback(cmd->arg.bits);
+            break;
+        case UART_CMD_SET_DITHER:
+            apply_dither_with_feedback(cmd->arg.flag);
+            break;
+        case UART_CMD_SET_SHAPER:
+            apply_shaper_with_feedback(cmd->arg.shaper);
+            break;
+        case UART_CMD_SET_SLEW:
+            apply_slew_with_feedback(cmd->arg.flag);
+            break;
+        case UART_CMD_SET_DEM:
+            apply_dem_with_feedback(cmd->arg.dem_mode);
+            break;
+        case UART_CMD_SET_DEM_SPREAD:
+            apply_dem_spread_with_feedback(cmd->arg.dem_spread);
+            break;
+        case UART_CMD_SET_FS: {
+            audio_engine_set_sample_rate(cmd->arg.fs_hz);
+            dspmax_runtime_config_t after;
+            audio_engine_get_config(&after);
+            printf("OK: Abtastrate = %lu Hz (OSR = %ux, TCXO = %s)\n",
+                   (unsigned long)after.sample_rate_hz,
+                   (unsigned)after.osr_factor,
+                   (tcxo_family_for_fs(after.sample_rate_hz) == DSPMAX_CLK_FAMILY_44K)
+                       ? "22,5792 MHz" : "24,5760 MHz");
+            g_oled_dirty = true;
+            break;
+        }
+        case UART_CMD_SET_AUTO_FS:
+            audio_engine_set_auto_fs(cmd->arg.flag);
+            printf("OK: Auto-Fs = %s\n", cmd->arg.flag ? "ON" : "OFF");
+            g_oled_dirty = true;
+            break;
+        case UART_CMD_SET_CLK_MODE:
+            audio_engine_set_clk_mode(cmd->arg.clk_mode);
+            printf("OK: Takt-Modus = %s\n",
+                   (cmd->arg.clk_mode == DSPMAX_CLK_SYNC_SLAVE)
+                       ? "SYNC (Ganzzahl-Teiler)" : "ASYNC (Soft-VCXO)");
+            g_oled_dirty = true;
+            break;
+        case UART_CMD_SET_VOL_STEP:
+            audio_engine_set_volume_step(cmd->arg.vol_step);
+            printf("OK: Volume = %u%% (%.1f dB)\n",
+                   (unsigned)audio_engine_get_volume_step(),
+                   (double)audio_engine_get_volume_db());
+            g_oled_dirty = true;
+            break;
+        case UART_CMD_SET_VOL_DB:
+            audio_engine_set_volume_db(cmd->arg.fval);
+            printf("OK: Volume = %u%% (%.1f dB)\n",
+                   (unsigned)audio_engine_get_volume_step(),
+                   (double)audio_engine_get_volume_db());
+            g_oled_dirty = true;
+            break;
+        case UART_CMD_SET_MUTE:
+            audio_engine_set_mute(cmd->arg.flag);
+            printf("OK: Soft-Mute = %s\n", cmd->arg.flag ? "ON" : "OFF");
+            g_oled_dirty = true;
+            break;
+        case UART_CMD_SET_DIAG:
+            g_diag_enabled = cmd->arg.flag;
+            printf("OK: Diagnose-Log = %s\n", g_diag_enabled ? "ON" : "OFF");
+            break;
+        case UART_CMD_GEN_WAVE:
+            audio_engine_set_siggen_wave(cmd->arg.gen_wave);
+            printf("OK: SigGen = %s\n", siggen_wave_short(cmd->arg.gen_wave));
+            g_oled_dirty = true;
+            break;
+        case UART_CMD_GEN_FREQ:
+            audio_engine_set_siggen_freq(cmd->arg.fval);
+            printf("OK: SigGen Freq = %.1f Hz\n", (double)cmd->arg.fval);
+            g_oled_dirty = true;
+            break;
+        case UART_CMD_GEN_LEVEL:
+            audio_engine_set_siggen_level_db(cmd->arg.fval);
+            printf("OK: SigGen Pegel = %.1f dBFS\n", (double)cmd->arg.fval);
+            g_oled_dirty = true;
+            break;
+        case UART_CMD_GEN_CH:
+            audio_engine_set_siggen_channel(cmd->arg.gen_ch);
+            printf("OK: SigGen Kanal = %s\n", siggen_ch_short(cmd->arg.gen_ch));
+            g_oled_dirty = true;
+            break;
+        case UART_CMD_UNKNOWN:
+            printf("Unbekannter Befehl: '%s' ('help' fuer Uebersicht)\n", cmd->raw_line);
+            break;
+        default:
+            break;
+    }
+}
+
+/* ============================================================================
+ * Oeffentliche API
+ * ============================================================================ */
+void ui_menu_init(ssd1309_t *oled, rotary_encoder_t *enc,
+                  volume_pot_t *vol_pot, uart_parser_t *uart) {
+    g_oled               = oled;
+    g_enc                = enc;
+    g_vol_pot            = vol_pot;
+    g_uart               = uart;
+    g_state              = MENU_STATE_IDLE;
+    g_cursor             = 0u;
+    g_scroll             = 0u;
+    g_home_page          = 0u;
+    g_oled_dirty         = true;
+    g_next_oled_refresh  = make_timeout_time_ms(250);
+    g_next_uart_diag     = make_timeout_time_ms(2000);
+    g_ui_initialized     = true;
+    oled_render_now();
+}
+
+void ui_menu_poll(void) {
+    if (!g_ui_initialized) {
+        return;
+    }
+
+    /* 0. Nicht-zeitkritischer Steuer-Task: Auto-Fs-Erkennung & TCXO-Familienwechsel */
+    if (audio_engine_poll_control()) {
+        dspmax_runtime_config_t cfg;
+        audio_engine_status_t   st;
+        audio_engine_get_config(&cfg);
+        audio_engine_get_status(&st);
+        printf("[Auto-Fs] %lu Hz | OSR=%ux | TCXO=%s (%s) | Latenz=%.2f ms\n",
+               (unsigned long)cfg.sample_rate_hz,
+               (unsigned)cfg.osr_factor,
+               (st.clk_family == DSPMAX_CLK_FAMILY_44K) ? "22,5792M" : "24,5760M",
+               st.ext_tcxo_detected ? "EXT" : "PLL",
+               (double)st.latency_ms);
+        g_oled_dirty = true;
+    }
+
+    /* 1a. Menue-Drehencoder + Pushbutton abfragen */
+    if (g_enc) {
+        rotary_event_t ev = rotary_encoder_poll(g_enc);
+        if (ev != ENC_EVENT_NONE) {
+            handle_encoder_event(ev);
+        }
+    }
+
+    /* 1b. 10k-Linear-Potentiometer (ADC2) abfragen (immer unabhaengig vom Menue) */
+    if (g_vol_pot) {
+        uint8_t step = 0u;
+        if (volume_pot_poll(g_vol_pot, &step)) {
+            audio_engine_set_volume_step(step);
+            g_oled_dirty = true;
+        }
+    }
+
+    /* 2. USART-Parser abfragen */
+    if (g_uart) {
+        uart_cmd_t cmd;
+        if (uart_parser_poll(g_uart, &cmd)) {
+            handle_uart_cmd(&cmd);
+        }
+    }
+
+    /* 3. SSD1309 OLED bei Aenderung sofort oder alle 250 ms im Status-Screen aktualisieren */
+    if (g_oled && g_oled->present) {
+        if (g_oled_dirty || (g_state == MENU_STATE_IDLE && time_reached(g_next_oled_refresh))) {
+            g_next_oled_refresh = make_timeout_time_ms(250);
+            oled_render_now();
+        }
+    }
+
+    /* 4. Optionales periodisches UART-Diagnose-Log */
+    if (g_diag_enabled && time_reached(g_next_uart_diag)) {
+        g_next_uart_diag = make_timeout_time_ms(2000);
+        audio_engine_status_t st;
+        audio_engine_get_status(&st);
+        printf("[DSPMax] %s | DMA_RX=%lu/%u | VCXO=%.2f ppm | UR=%lu OR=%lu\n",
+               st.rx_locked ? "LOCKED" : "WAIT",
+               (unsigned long)st.dma_rx_level,
+               (unsigned)st.dma_rx_capacity,
+               (double)st.vcxo_trim_ppm,
+               (unsigned long)st.dma_rx_underruns,
+               (unsigned long)st.dma_rx_overruns);
+    }
+}

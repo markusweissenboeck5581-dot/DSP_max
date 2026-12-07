@@ -1,0 +1,36 @@
+#ifndef DSPMAX_UI_MENU_H
+#define DSPMAX_UI_MENU_H
+
+#include <stdbool.h>
+#include "ssd1309.h"
+#include "rotary_encoder.h"
+#include "volume_pot.h"
+#include "uart_parser.h"
+
+/* ============================================================================
+ * DSPMax - Vereinheitlichte Bedienmenue-Statemachine (OLED + Encoder + USART)
+ * ============================================================================ */
+
+typedef enum {
+    MENU_STATE_IDLE = 0,        /* Start-/Statusbildschirm (2 Seiten via Drehencoder) */
+    MENU_STATE_MAIN,            /* Hauptmenue */
+    MENU_STATE_INPUT,           /* Eingangsquelle (I2S / S/PDIF / SigGen) */
+    MENU_STATE_FILTER,          /* Digitalfilter (alle 8 Profile) */
+    MENU_STATE_DAC,             /* DAC-Modus (alle 9 Formate) */
+    MENU_STATE_AUDIO_OPTS,      /* Wortbreite / Dither / Shaper / Soft-Mute */
+    MENU_STATE_SAMPLERATE,      /* Abtastrate (44.1 / 48 / 96 kHz) */
+    MENU_STATE_OSR,             /* Oversampling (8x / 4x / 1x NOS) */
+    MENU_STATE_SIGGEN,          /* Signalgenerator Wellenformen */
+    MENU_STATE_SIGGEN_PARAMS,   /* Signalgenerator Parameter-Presets */
+    MENU_STATE_DEM,             /* Dual DEM-Oszillator (OFF, 1/8 .. 3x Wordclock) */
+    MENU_STATE_SLEW             /* PIO Slew-Rate / Drive-Strength (OFF / LIM) */
+} menu_state_t;
+
+void ui_menu_init(ssd1309_t *oled, rotary_encoder_t *enc,
+                  volume_pot_t *vol_pot, uart_parser_t *uart);
+
+/* Nicht-blockierend in main()-Schleife aufrufen: verarbeitet Encoder, USART,
+ * OLED-Refresh und optionales periodisches UART-Diagnose-Log. */
+void ui_menu_poll(void);
+
+#endif /* DSPMAX_UI_MENU_H */

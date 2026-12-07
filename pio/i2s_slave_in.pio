@@ -1,0 +1,78 @@
+; =============================================================================
+; DSPMax - I2S Slave Receiver (Philips I2S, 64 BCK pro Frame, MSB first)
+;
+; Pins (RELATIV zur IN-Basis, damit die Pinbelegung nur in dspmax_config.h steht):
+;   in pin 0 : I2S_IN_DATA   (GPIO 1)
+;   in pin 1 : I2S_IN_BCK    (GPIO 2)
+;   in pin 2 : I2S_IN_LRCLK  (GPIO 3)  -> zusaetzlich als JMP-Pin konfiguriert
+;
+; Ablauf:
+;   - resync: Einmalige Synchronisation auf die fallende LRCLK-Flanke
+;     (= Beginn des linken Worts) und Ueberspringen des 1-BCK-I2S-Delays.
+;   - Danach werden pro Frame exakt 2 x 32 BCK-Flanken eingelesen. Nach jedem
+;     Wort wird LRCLK geprueft; stimmt der Pegel nicht, wird neu synchronisiert.
+;   - Links wird in Y zwischengespeichert und erst NACH erfolgreichem rechten
+;     Wort werden beide Worte als Paar gepusht -> L/R koennen nie vertauschen.
+;
+; RX-FIFO pro Frame: Wort 0 = Links, Wort 1 = Rechts (32 Bit, MSB-buendig).
+; Voraussetzung: Quelle liefert 64 x Fs BCK (32-Bit-Slots).
+; =============================================================================
+
+.program i2s_slave_in
+
+resync:
+    mov isr, null
+    wait 1 pin 2            ; LRCLK high (rechte Haelfte)
+    wait 0 pin 2            ; LRCLK faellt -> linkes Wort beginnt
+    wait 0 pin 1
+    wait 1 pin 1            ; 1-BCK-Delay (LSB des vorherigen Worts) verwerfen
+.wrap_target
+    set x, 31
+left_bits:
+    wait 0 pin 1
+    wait 1 pin 1            ; Daten auf steigender BCK-Flanke abtasten
+    in pins, 1
+    jmp x-- left_bits
+    jmp pin left_ok         ; LRCLK muss nach 32 Flanken high sein
+    jmp resync
+left_ok:
+    mov y, isr              ; linkes Wort zwischenspeichern
+    set x, 31
+right_bits:
+    wait 0 pin 1
+    wait 1 pin 1
+    in pins, 1
+    jmp x-- right_bits
+    jmp pin resync          ; LRCLK muss jetzt wieder low sein
+    mov x, isr              ; rechtes Wort sichern
+    mov isr, y
+    push noblock            ; Links
+    mov isr, x
+    push noblock            ; Rechts
+.wrap
+
+% c-sdk {
+#include "hardware/pio.h"
+#include "hardware/gpio.h"
+
+static inline void i2s_slave_in_program_init(PIO pio, uint sm, uint offset,
+                                             uint data_pin, uint bck_pin, uint lrclk_pin) {
+    /* Programm adressiert BCK und LRCLK relativ zur IN-Basis (data_pin) */
+    (void)bck_pin;
+
+    pio_sm_config c = i2s_slave_in_program_get_default_config(offset);
+
+    sm_config_set_in_pins(&c, data_pin);
+    sm_config_set_jmp_pin(&c, lrclk_pin);
+    sm_config_set_in_shift(&c, false, false, 32); /* MSB first, manuelles Push */
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
+    sm_config_set_clkdiv(&c, 1.0f);               /* Volle Abtastrate fuer Flankenerkennung */
+
+    pio_gpio_init(pio, data_pin);
+    pio_gpio_init(pio, data_pin + 1u);
+    pio_gpio_init(pio, data_pin + 2u);
+    pio_sm_set_consecutive_pindirs(pio, sm, data_pin, 3, false);
+
+    pio_sm_init(pio, sm, offset, &c);
+}
+%}

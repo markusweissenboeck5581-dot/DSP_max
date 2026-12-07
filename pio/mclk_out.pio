@@ -1,0 +1,33 @@
+; =============================================================================
+; DSPMax - Dedicated Master Clock (MCLK) Generator (256x Fs)
+;
+; Generates a 50% duty-cycle square wave on MCLK_OUT_PIN (GPIO 13).
+; Frequency = clk_sys / (2 * clkdiv)
+; =============================================================================
+
+.program mclk_out
+
+.wrap_target
+    set pins, 1
+    set pins, 0
+.wrap
+
+% c-sdk {
+#include "hardware/pio.h"
+#include "hardware/clocks.h"
+
+static inline void mclk_out_program_init(PIO pio, uint sm, uint offset,
+                                         uint mclk_pin, uint32_t mclk_hz) {
+    pio_sm_config c = mclk_out_program_get_default_config(offset);
+
+    sm_config_set_set_pins(&c, mclk_pin, 1);
+    pio_gpio_init(pio, mclk_pin);
+    pio_sm_set_consecutive_pindirs(pio, sm, mclk_pin, 1, true);
+
+    float clk_sys_hz = (float)clock_get_hz(clk_sys);
+    float div = clk_sys_hz / (2.0f * (float)mclk_hz);
+    sm_config_set_clkdiv(&c, div);
+
+    pio_sm_init(pio, sm, offset, &c);
+}
+%}

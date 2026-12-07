@@ -1,0 +1,104 @@
+/* ============================================================================
+ * DSPMax - Entprellter Quadratur-Drehencoder & Pushbutton-Treiber
+ *
+ * Nutzt eine 16-Eintraege-Gray-Code-Uebergangstabelle (immun gegen Prellen):
+ * 4 gueltige Viertelschritte ergeben exakt 1 Rastung (ENC_EVENT_CW / CCW).
+ * Pushbutton: 25 ms Entprellzeit, >= 700 ms = Langdruck (sofort), < 700 ms = Kurzdruck.
+ * ============================================================================ */
+
+#include "rotary_encoder.h"
+#include <string.h>
+#include "hardware/gpio.h"
+
+#define ENC_BTN_DEBOUNCE_US  25000LL
+#define ENC_BTN_LONG_US      700000LL
+
+/* Gray-Code-Uebergangstabelle: Index = (altes_AB << 2) | neues_AB */
+static const int8_t k_quad_table[16] = {
+     0, -1, +1,  0,
+    +1,  0,  0, -1,
+    -1,  0,  0, +1,
+     0, +1, -1,  0
+};
+
+static inline uint8_t read_ab(const rotary_encoder_t *enc) {
+    uint8_t a = gpio_get(enc->pin_a) ? 1u : 0u;
+    uint8_t b = gpio_get(enc->pin_b) ? 1u : 0u;
+    return (uint8_t)((a << 1) | b);
+}
+
+void rotary_encoder_init(rotary_encoder_t *enc, uint pin_a, uint pin_b, uint pin_btn) {
+    memset(enc, 0, sizeof(*enc));
+    enc->pin_a   = pin_a;
+    enc->pin_b   = pin_b;
+    enc->pin_btn = pin_btn;
+
+    gpio_init(pin_a);
+    gpio_init(pin_b);
+    gpio_init(pin_btn);
+    gpio_set_dir(pin_a, GPIO_IN);
+    gpio_set_dir(pin_b, GPIO_IN);
+    gpio_set_dir(pin_btn, GPIO_IN);
+    gpio_pull_up(pin_a);
+    gpio_pull_up(pin_b);
+    gpio_pull_up(pin_btn);
+
+    enc->ab_state        = read_ab(enc);
+    enc->btn_raw_last    = !gpio_get(pin_btn);
+    enc->btn_stable      = enc->btn_raw_last;
+    enc->btn_change_time = get_absolute_time();
+    enc->btn_press_time  = enc->btn_change_time;
+}
+
+rotary_event_t rotary_encoder_poll(rotary_encoder_t *enc) {
+    /* 1. Quadratur-Drehung auswerten */
+    const uint8_t ab = read_ab(enc);
+    if (ab != enc->ab_state) {
+        const uint8_t idx = (uint8_t)((enc->ab_state << 2) | ab);
+        enc->ab_state = ab;
+        enc->quarter_steps = (int8_t)(enc->quarter_steps + k_quad_table[idx]);
+
+        if (enc->quarter_steps >= 4) {
+            enc->quarter_steps = 0;
+            return ENC_EVENT_CW;
+        }
+        if (enc->quarter_steps <= -4) {
+            enc->quarter_steps = 0;
+            return ENC_EVENT_CCW;
+        }
+    }
+
+    /* 2. Pushbutton entprellen (aktiv LOW -> gedrueckt = true) */
+    const absolute_time_t now = get_absolute_time();
+    const bool raw_pressed    = !gpio_get(enc->pin_btn);
+
+    if (raw_pressed != enc->btn_raw_last) {
+        enc->btn_raw_last    = raw_pressed;
+        enc->btn_change_time = now;
+    }
+
+    if (absolute_time_diff_us(enc->btn_change_time, now) >= ENC_BTN_DEBOUNCE_US) {
+        if (raw_pressed != enc->btn_stable) {
+            enc->btn_stable = raw_pressed;
+            if (raw_pressed) {
+                enc->btn_press_time = now;
+                enc->long_fired     = false;
+            } else {
+                /* Beim Loslassen: Kurzdruck, sofern kein Langdruck ausgeloest wurde */
+                if (!enc->long_fired) {
+                    return ENC_EVENT_PRESS_SHORT;
+                }
+            }
+        }
+    }
+
+    /* Langdruck sofort melden, sobald Haltedauer >= 700 ms erreicht ist */
+    if (enc->btn_stable && !enc->long_fired) {
+        if (absolute_time_diff_us(enc->btn_press_time, now) >= ENC_BTN_LONG_US) {
+            enc->long_fired = true;
+            return ENC_EVENT_PRESS_LONG;
+        }
+    }
+
+    return ENC_EVENT_NONE;
+}

@@ -1,0 +1,51 @@
+; =============================================================================
+; DSPMax - Synchroner Dual-DEM-Oszillator (PIO2 SM0, fuer 1x oder 2x TDA1541A)
+;
+; Treibt 2 benachbarte Ausgaenge (GPIO 10 = DEM1, GPIO 11 = DEM2) exakt
+; synchron mit 50 % Tastverhaeltnis.
+;
+; Beide Pads werden fest auf langsamste Slew-Rate (GPIO_SLEW_RATE_SLOW) und
+; minimale Treiberstaerke (GPIO_DRIVE_STRENGTH_2MA) gesetzt, um DEM-Einkopplung
+; in die analogen Stromquellen der TDA1541A zu minimieren.
+;
+; Frequenz = clk_sys / (2 * clkdiv) -> synchron vom Soft-VCXO nachgefuehrt.
+; =============================================================================
+
+.program dem_clk_out
+
+.wrap_target
+    set pins, 0b11
+    set pins, 0b00
+.wrap
+
+% c-sdk {
+#include "hardware/pio.h"
+#include "hardware/gpio.h"
+#include "hardware/clocks.h"
+
+static inline void dem_clk_out_program_init(PIO pio, uint sm, uint offset,
+                                            uint dem1_pin, float dem_hz) {
+    pio_sm_config c = dem_clk_out_program_get_default_config(offset);
+
+    sm_config_set_set_pins(&c, dem1_pin, 2);
+    pio_gpio_init(pio, dem1_pin);
+    pio_gpio_init(pio, dem1_pin + 1u);
+
+    /* Zwingend langsamste Slew-Rate + 2 mA Drive auf beiden DEM-Ausgaengen */
+    gpio_set_slew_rate(dem1_pin,      GPIO_SLEW_RATE_SLOW);
+    gpio_set_slew_rate(dem1_pin + 1u, GPIO_SLEW_RATE_SLOW);
+    gpio_set_drive_strength(dem1_pin,      GPIO_DRIVE_STRENGTH_2MA);
+    gpio_set_drive_strength(dem1_pin + 1u, GPIO_DRIVE_STRENGTH_2MA);
+
+    pio_sm_set_consecutive_pindirs(pio, sm, dem1_pin, 2, true);
+
+    float div = (dem_hz > 1.0f)
+                    ? ((float)clock_get_hz(clk_sys) / (2.0f * dem_hz))
+                    : 65535.0f;
+    if (div < 1.0f)     div = 1.0f;
+    if (div > 65535.0f) div = 65535.0f;
+    sm_config_set_clkdiv(&c, div);
+
+    pio_sm_init(pio, sm, offset, &c);
+}
+%}

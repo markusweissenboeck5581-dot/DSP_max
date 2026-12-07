@@ -1,0 +1,54 @@
+; =============================================================================
+; DSPMax - Lock-Step Invertierter Daten-Ausgang (!DATA_L, !DATA_R) fuer PIO1 SM1
+;
+; Laeuft taktzyklus-synchron zu `dac_out_tda_sim` (PIO1 SM0) ueber
+; `pio_enable_sm_multi_mask_in_sync` -> exakt 40 PIO-Takte / Sample (16 Bit).
+;
+; Pins:
+;   OUT pin 0 : !DATA_L (GPIO 26 -> TDA1541A #1 Pin 4)
+;   OUT pin 1 : !DATA_R (GPIO 27 -> TDA1541A #2 Pin 4)
+; =============================================================================
+
+.program dac_out_tda_sim_bal_n
+
+.wrap_target
+latch_loop:
+    jmp x-- latch_loop                  ; (Y + 1) Takte (synchron zu LE=1 auf SM0)
+    mov x, isr                          ; 1 Takt  (synchron zu LE=1 auf SM0)
+bitloop:
+    out pins, 2                         ; 1 Takt: !DATA_L/!DATA_R anlegen
+    jmp x-- bitloop                     ; 1 Takt (synchron zu BCK=1 auf SM0)
+    out pins, 2                         ; 1 Takt: letztes Bit (LSB)
+    mov x, y                            ; 1 Takt (synchron zu BCK=1 fuer LSB)
+.wrap
+
+% c-sdk {
+#include "hardware/pio.h"
+#include "hardware/clocks.h"
+
+static inline void dac_out_tda_sim_bal_n_program_init(PIO pio, uint sm, uint offset,
+                                                      uint dol_n_pin, uint8_t bits,
+                                                      uint32_t osr_fs_hz) {
+    pio_sm_config c = dac_out_tda_sim_bal_n_program_get_default_config(offset);
+
+    sm_config_set_out_pins(&c, dol_n_pin, 2);         /* !DATA_L, !DATA_R */
+    sm_config_set_out_shift(&c, false, true, 32);     /* MSB first, Autopull */
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
+
+    pio_gpio_init(pio, dol_n_pin);
+    pio_gpio_init(pio, dol_n_pin + 1u);
+    pio_sm_set_consecutive_pindirs(pio, sm, dol_n_pin, 2, true);
+
+    const uint32_t total_cycles = (bits >= 16u) ? 40u : 32u;
+    const uint32_t latch_cycles = total_cycles - (2u * (uint32_t)bits);
+    float div = (float)clock_get_hz(clk_sys) / ((float)total_cycles * (float)osr_fs_hz);
+    sm_config_set_clkdiv(&c, div);
+
+    pio_sm_init(pio, sm, offset, &c);
+
+    pio_sm_exec(pio, sm, pio_encode_set(pio_x, (uint)(bits - 2u)));
+    pio_sm_exec(pio, sm, pio_encode_mov(pio_isr, pio_x));
+    pio_sm_exec(pio, sm, pio_encode_set(pio_y, (uint)(latch_cycles - 2u)));
+    pio_sm_exec(pio, sm, pio_encode_mov(pio_x, pio_y));
+}
+%}
