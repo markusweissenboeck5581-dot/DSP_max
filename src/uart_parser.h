@@ -23,7 +23,7 @@ typedef enum {
     UART_CMD_SET_INPUT,         /* input <i2s|spdif> */
     UART_CMD_SET_FILTER,        /* filter <sharp|slow|apodizing|min_sharp|min_slow|low_disp|super_slow|nos> */
     UART_CMD_SET_OSR,           /* osr <1|2|4|8> */
-    UART_CMD_SET_DAC,           /* dac <bb24|bb20|bb18|bb16|tda1541_i2s|tda1541_sim|tda1541_bal|tda1540|tda1541_staggered> */
+    UART_CMD_SET_DAC,           /* dac <bb24|bb20|bb18|bb16|tda1387|tda1541_sim|tda1541_bal|tda1540|tda1541_staggered> */
     UART_CMD_SET_BITS,          /* bits <14|16|18|20|24> */
     UART_CMD_SET_DITHER,        /* dither <on|off> */
     UART_CMD_SET_SHAPER,        /* shaper <0|1|2> */
@@ -35,6 +35,7 @@ typedef enum {
     UART_CMD_SET_CLK_MODE,      /* clk <async|sync> */
     UART_CMD_SET_VOL_STEP,      /* vol <0..100 | max | dim | mute> */
     UART_CMD_SET_VOL_DB,        /* vol <-XX.X[dB]> */
+    UART_CMD_POT_CAL,           /* pot <status | cal min|max|mid|reset> */
     UART_CMD_SET_MUTE,          /* mute <on|off> */
     UART_CMD_SET_DIAG,          /* diag <on|off> */
     UART_CMD_GEN_WAVE,          /* gen <off|sine|sweep|white|impulse|square|imd|jtest> */
@@ -58,6 +59,7 @@ typedef struct {
         uint8_t               osr;
         uint8_t               shaper;
         uint8_t               vol_step;
+        uint8_t               pot_op; /* 0=status, 1=min, 2=max, 3=mid, 4=reset */
         uint32_t              fs_hz;
         bool                  flag;
         siggen_wave_t         gen_wave;

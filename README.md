@@ -68,7 +68,7 @@ Internal 64-bit Signal Generator        ─┼─► 128-Frame SRAM De-Jitter Ri
 | 2 | `bb20` | Burr-Brown Right-Justified | 20-bit | 50 (`div = 16` @ 384k) | PCM1702 / PCM63 |
 | 3 | `bb18` | Burr-Brown Right-Justified | 18-bit | 40 (`div = 20` @ 384k) | AD1865 / PCM1701 |
 | 4 | `bb16` | Burr-Brown Right-Justified | 16-bit | 40 (`div = 20` @ 384k) | PCM56 / PCM58 |
-| 5 | `tda1541_i2s` | Philips Standard I²S | 16-bit | 64 (`div = 25` @ 192k) | 32-bit frame, auto-capped ≤ 6.4 MHz BCK |
+| 5 | `tda1387` | TDA1387 Dual-Mono Balanced I²S | 16-bit | 64 (`11.29/12.29 MHz` @ 8×) | 2× TDA1387 (`+L/!L` on GPIO 6, `+R/!R` on GPIO 7, ≤ 18.4 MHz) |
 | 6 | `tda1541_sim` | TDA1541A Simultaneous (OB) | 16-bit | 40 (`div = 20` @ 384k) | Offset Binary, `LE` latch |
 | 7 | `tda1541_bal` | TDA1541A Dual-Mono Balanced | 16-bit | 40 (`div = 20` @ 384k) | `DATA_L/R+` (SM0) + `!DATA_L/R` (SM1) lock-step |
 | 8 | `tda1540` | TDA1540 Simultaneous (OB) | 14-bit | 32 (`div = 25` @ 384k) | 2× Mono chips, 14-bit Offset Binary |
@@ -110,7 +110,7 @@ menu | back | exit | help | status
 input  <i2s | spdif | siggen>
 filter <sharp | slow | apodizing | min_sharp | min_slow | low_disp | super_slow | nos>
 osr    <8 | 4 | 2 | 1>
-dac    <bb24 | bb20 | bb18 | bb16 | tda1541_i2s | tda1541_sim | tda1541_bal | tda1540 | tda1541_staggered>
+dac    <bb24 | bb20 | bb18 | bb16 | tda1387 | tda1541_sim | tda1541_bal | tda1540 | tda1541_staggered>
 bits   <14 | 16 | 18 | 20 | 24>
 dither <on | off>
 shaper <0 | 1 | 2>
@@ -170,7 +170,7 @@ DSP_max/
 │   ├── i2s_slave_in.pio       # PIO0 SM0: Philips I2S 64-BCK slave receiver
 │   ├── mclk_out.pio           # PIO0 SM1: Fallback 256x Fs_base MCLK generator
 │   ├── dac_out_burrbrown.pio  # PIO1 SM0: 24/20/18/16-bit Right-Justified (50/40 cyc)
-│   ├── dac_out_tda1541_i2s.pio# PIO1 SM0: 16-bit Philips I2S (64 cyc)
+│   ├── dac_out_tda1387_bal.pio# PIO1 SM0: TDA1387 Dual-Mono Balanced I2S (64 cyc, 2-pin)
 │   ├── dac_out_tda_sim.pio    # PIO1 SM0: 16/14-bit Offset Binary Simultaneous (40/32 cyc)
 │   ├── dac_out_tda_sim_bal_n.pio # PIO1 SM1: Lock-step inverted !DATA_L/!DATA_R
 │   ├── dac_out_tda1541_staggered.pio # PIO1 SM0: Sony CXD1244S 8Fs Staggered I2S (32 cyc)

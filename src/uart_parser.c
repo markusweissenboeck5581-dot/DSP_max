@@ -6,7 +6,7 @@
  *   input  <i2s | spdif | siggen>
  *   filter <sharp | slow | apodizing | min_sharp | min_slow | low_disp | super_slow | nos>
  *   osr    <1 | 2 | 4 | 8>
- *   dac    <bb24 | bb20 | bb18 | bb16 | tda1541_i2s | tda1541_sim | tda1541_bal | tda1540 | tda1541_staggered>
+ *   dac    <bb24 | bb20 | bb18 | bb16 | tda1387 | tda1541_sim | tda1541_bal | tda1540 | tda1541_staggered>
  *   bits   <14 | 16 | 18 | 20 | 24>
  *   dither <on | off>
  *   shaper <0 | 1 | 2>
@@ -246,7 +246,7 @@ static void parse_line(const char *line, uart_cmd_t *cmd) {
         { "burrbrown_20",      DSPMAX_DAC_BURRBROWN_20    }, { "bb20",           DSPMAX_DAC_BURRBROWN_20    }, { "pcm1702",   DSPMAX_DAC_BURRBROWN_20 },
         { "burrbrown_18",      DSPMAX_DAC_BURRBROWN_18    }, { "bb18",           DSPMAX_DAC_BURRBROWN_18    }, { "ad1865",    DSPMAX_DAC_BURRBROWN_18 },
         { "burrbrown_16",      DSPMAX_DAC_BURRBROWN_16    }, { "bb16",           DSPMAX_DAC_BURRBROWN_16    }, { "pcm58",     DSPMAX_DAC_BURRBROWN_16 },
-        { "tda1541_i2s",       DSPMAX_DAC_TDA1541_I2S     }, { "tda1541",        DSPMAX_DAC_TDA1541_I2S     },
+        { "tda1387_bal",       DSPMAX_DAC_TDA1387_BAL     }, { "tda1387",        DSPMAX_DAC_TDA1387_BAL     }, { "i2s_bal",   DSPMAX_DAC_TDA1387_BAL },
         { "tda1541_sim",       DSPMAX_DAC_TDA1541_SIM     },
         { "tda1541_sim_bal",   DSPMAX_DAC_TDA1541_SIM_BAL }, { "tda1541_bal",    DSPMAX_DAC_TDA1541_SIM_BAL }, { "balanced",  DSPMAX_DAC_TDA1541_SIM_BAL },
         { "tda1540",           DSPMAX_DAC_TDA1540         },
@@ -368,6 +368,22 @@ static void parse_line(const char *line, uart_cmd_t *cmd) {
     } else if ((strcmp(tok1, "vol") == 0 || strcmp(tok1, "volume") == 0) &&
                parse_vol_cmd(tok2, cmd)) {
         return;
+    } else if (strcmp(tok1, "pot") == 0) {
+        if (strcmp(tok2, "status") == 0 || strcmp(tok2, "s") == 0) {
+            cmd->id         = UART_CMD_POT_CAL;
+            cmd->arg.pot_op = 0u;
+            return;
+        }
+        if (strcmp(tok2, "cal") == 0 && tok3 != NULL) {
+            static const cmd_map_entry_t k_pot_map[] = {
+                { "min", 1 }, { "max", 2 }, { "mid", 3 }, { "reset", 4 }
+            };
+            if (lookup_map(k_pot_map, sizeof(k_pot_map) / sizeof(k_pot_map[0]), tok3, &val)) {
+                cmd->id         = UART_CMD_POT_CAL;
+                cmd->arg.pot_op = (uint8_t)val;
+                return;
+            }
+        }
     } else if (strcmp(tok1, "mute") == 0 && parse_on_off(tok2, &cmd->arg.flag)) {
         cmd->id = UART_CMD_SET_MUTE;
         return;
@@ -427,7 +443,7 @@ void uart_parser_print_help(void) {
     printf("  filter <sharp|slow|apodizing|min_sharp|min_slow|low_disp|super_slow|nos>\n");
     printf("                               : Digitalfilter-Profil waehlen\n");
     printf("  osr    <8|4|2|1>             : Oversampling-Faktor (8x, 4x, 2x, 1x NOS)\n");
-    printf("  dac    <bb24|bb20|bb18|bb16|tda1541_i2s|tda1541_sim|tda1541_bal|tda1540|tda1541_staggered>\n");
+    printf("  dac    <bb24|bb20|bb18|bb16|tda1387|tda1541_sim|tda1541_bal|tda1540|tda1541_staggered>\n");
     printf("                               : Ziel-DAC-Format live umschalten\n");
     printf("  bits   <14|16|18|20|24>      : Ausgangs-Wortbreite setzen\n");
     printf("  dither <on|off>              : TPDF-Dithering ein/aus\n");
@@ -440,6 +456,8 @@ void uart_parser_print_help(void) {
     printf("  clk    <async|sync>          : Taktkopplung (async=VCXO, sync=Ganzzahl-Teiler)\n");
     printf("  vol    <0..100|-80..0dB|max|dim|mute>\n");
     printf("                               : 64-Bit Lautstaerke (max = -4 dB ISO-Headroom @ OSR)\n");
+    printf("  pot    <status|cal min|max|mid|reset>\n");
+    printf("                               : ADC2-Poti-Kalibrierung (Endpunkte & Kurven-Gamma)\n");
     printf("  mute   <on|off>              : Ausgang stummschalten\n");
     printf("  diag   <on|off>              : Periodische 2s-Diagnose ein/aus\n");
     printf("  gen    <off|sine|sweep|white|impulse|square|imd|jtest>\n");

@@ -64,7 +64,7 @@ static const char *dac_short(dspmax_dac_mode_t d) {
         case DSPMAX_DAC_BURRBROWN_20:    return "BurrBrown 20b";
         case DSPMAX_DAC_BURRBROWN_18:    return "BurrBrown 18b";
         case DSPMAX_DAC_BURRBROWN_16:    return "BurrBrown 16b";
-        case DSPMAX_DAC_TDA1541_I2S:     return "TDA1541 I2S";
+        case DSPMAX_DAC_TDA1387_BAL:     return "TDA1387 BAL";
         case DSPMAX_DAC_TDA1541_SIM:     return "TDA1541 SIM";
         case DSPMAX_DAC_TDA1541_SIM_BAL: return "TDA1541 BAL";
         case DSPMAX_DAC_TDA1540:         return "TDA1540 14b";
@@ -332,8 +332,8 @@ static void print_uart_status(void) {
            (unsigned)cfg.osr_factor,
            (unsigned long)out_fs);
     printf("  DAC-Modus : %s (%u Bit)\n", dac_short(cfg.dac_mode), (unsigned)cfg.output_bits);
-    if (cfg.dac_mode == DSPMAX_DAC_TDA1541_I2S) {
-        printf("  TDA-I2S   : 32-Bit-Frame -> BCK = %lu Hz (Limit: 6,4 MHz)\n",
+    if (cfg.dac_mode == DSPMAX_DAC_TDA1387_BAL) {
+        printf("  TDA1387   : Dual-Mono Balanced I2S -> BCK = %lu Hz (Limit: 18,4 MHz)\n",
                (unsigned long)(out_fs * 32u));
     }
     printf("  Dither    : %s | Shaper: %s%s | Soft-Mute: %s\n",
@@ -959,6 +959,36 @@ static void handle_uart_cmd(const uart_cmd_t *cmd) {
             printf("OK: Volume = %u%% (%.1f dB)\n",
                    (unsigned)audio_engine_get_volume_step(),
                    (double)audio_engine_get_volume_db());
+            g_oled_dirty = true;
+            break;
+        case UART_CMD_POT_CAL:
+            if (!g_vol_pot) {
+                printf("Kein ADC-Poti aktiv.\n");
+                break;
+            }
+            if (cmd->arg.pot_op == 1u) {
+                printf("%s (min=%.0f)\n",
+                       volume_pot_cal_min(g_vol_pot) ? "OK: Poti MIN kalibriert" : "Fehler: MIN zu nah an MAX",
+                       (double)g_vol_pot->cal_min_raw);
+            } else if (cmd->arg.pot_op == 2u) {
+                printf("%s (max=%.0f)\n",
+                       volume_pot_cal_max(g_vol_pot) ? "OK: Poti MAX kalibriert" : "Fehler: MAX zu nah an MIN",
+                       (double)g_vol_pot->cal_max_raw);
+            } else if (cmd->arg.pot_op == 3u) {
+                printf("%s (gamma=%.3f)\n",
+                       volume_pot_cal_mid(g_vol_pot) ? "OK: Poti MID kalibriert" : "Fehler: Poti nahe 50%% stellen",
+                       (double)g_vol_pot->curve_gamma);
+            } else if (cmd->arg.pot_op == 4u) {
+                volume_pot_cal_reset(g_vol_pot);
+                printf("OK: Poti-Kalibrierung auf Default zurueckgesetzt.\n");
+            }
+            printf("  Poti ADC2: raw=%.0f | min=%.0f | max=%.0f | gamma=%.3f | step=%u%%\n",
+                   (double)g_vol_pot->ema_raw,
+                   (double)g_vol_pot->cal_min_raw,
+                   (double)g_vol_pot->cal_max_raw,
+                   (double)g_vol_pot->curve_gamma,
+                   (unsigned)g_vol_pot->current_step);
+            audio_engine_set_volume_step(volume_pot_get_step(g_vol_pot));
             g_oled_dirty = true;
             break;
         case UART_CMD_SET_MUTE:

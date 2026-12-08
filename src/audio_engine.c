@@ -30,7 +30,7 @@
 #include "i2s_slave_in.pio.h"
 #include "mclk_out.pio.h"
 #include "dac_out_burrbrown.pio.h"
-#include "dac_out_tda1541_i2s.pio.h"
+#include "dac_out_tda1387_bal.pio.h"
 #include "dac_out_tda_sim.pio.h"
 #include "dac_out_tda_sim_bal_n.pio.h"
 #include "dac_out_tda1541_staggered.pio.h"
@@ -128,7 +128,7 @@ static uint8_t dac_mode_default_bits(dspmax_dac_mode_t mode) {
         case DSPMAX_DAC_BURRBROWN_20:    return 20u;
         case DSPMAX_DAC_BURRBROWN_18:    return 18u;
         case DSPMAX_DAC_BURRBROWN_16:    return 16u;
-        case DSPMAX_DAC_TDA1541_I2S:     return 16u;
+        case DSPMAX_DAC_TDA1387_BAL:     return 16u;
         case DSPMAX_DAC_TDA1541_SIM:     return 16u;
         case DSPMAX_DAC_TDA1541_SIM_BAL: return 16u;
         case DSPMAX_DAC_TDA1540:         return 14u;
@@ -148,15 +148,8 @@ uint8_t audio_engine_max_bits_for(dspmax_dac_mode_t mode) {
 }
 
 uint8_t audio_engine_max_osr_for(dspmax_dac_mode_t mode, uint32_t fs_hz) {
-    /* TDA1541A im 32-Bit-I2S-Frame: BCK = 32 * osr * Fs <= 6,4 MHz (max. 192 kHz out):
-     *   44,1/48 kHz -> max. 4x | 88,2/96 kHz -> max. 2x | 176,4/192 kHz -> max. 1x */
-    if (mode == DSPMAX_DAC_TDA1541_I2S) {
-        if (fs_hz <= 48000u) return DSPMAX_OSR_4X;
-        if (fs_hz <= 96000u) return DSPMAX_OSR_2X;
-        return DSPMAX_OSR_1X;
-    }
-
-    /* Alle uebrigen 8 DAC-Modi: Ziel-Ausgangsrate 352,8 / 384 kHz (Rechenbudget RP2350):
+    (void)mode;
+    /* Alle 9 DAC-Modi (inkl. TDA1387 BAL bis 18,4 MHz BCK): Ziel-Ausgangsrate 352,8 / 384 kHz:
      *   44,1/48 kHz -> 8x | 88,2/96 kHz -> 4x | 176,4/192 kHz -> 2x */
     if (fs_hz <= 48000u) return DSPMAX_OSR_8X;
     if (fs_hz <= 96000u) return DSPMAX_OSR_4X;
@@ -176,7 +169,7 @@ static uint32_t dac_mode_cycles_per_sample(dspmax_dac_mode_t mode) {
         case DSPMAX_DAC_BURRBROWN_20:    return dac_out_burrbrown_cycles_per_sample(20u);
         case DSPMAX_DAC_BURRBROWN_18:    return dac_out_burrbrown_cycles_per_sample(18u);
         case DSPMAX_DAC_BURRBROWN_16:    return dac_out_burrbrown_cycles_per_sample(16u);
-        case DSPMAX_DAC_TDA1541_I2S:     return DAC_OUT_TDA1541_I2S_CYCLES_PER_SAMPLE;
+        case DSPMAX_DAC_TDA1387_BAL:     return DAC_OUT_TDA1387_BAL_CYCLES_PER_SAMPLE;
         case DSPMAX_DAC_TDA1541_SIM:     return dac_out_tda_sim_cycles_per_sample(16u);
         case DSPMAX_DAC_TDA1541_SIM_BAL: return dac_out_tda_sim_cycles_per_sample(16u);
         case DSPMAX_DAC_TDA1540:         return dac_out_tda_sim_cycles_per_sample(14u);
@@ -191,6 +184,7 @@ static uint32_t dac_mode_tx_block_words(dspmax_dac_mode_t mode, uint32_t osr_sam
         case DSPMAX_DAC_BURRBROWN_24:    bits_per_sample = 48u; break;
         case DSPMAX_DAC_BURRBROWN_20:    bits_per_sample = 40u; break;
         case DSPMAX_DAC_BURRBROWN_18:    bits_per_sample = 36u; break;
+        case DSPMAX_DAC_TDA1387_BAL:     bits_per_sample = 64u; break;
         case DSPMAX_DAC_TDA1540:         bits_per_sample = 28u; break;
         default:                         bits_per_sample = 32u; break;
     }
@@ -289,12 +283,14 @@ static void __not_in_flash_func(pack_osr_block_for_dac)(
             break;
         }
 
-        case DSPMAX_DAC_TDA1541_I2S: {
-            /* 32-Bit-Stereo-Frame (16 Bit Links + 16 Bit Rechts, Two's Complement) */
+        case DSPMAX_DAC_TDA1387_BAL: {
+            /* TDA1387 Dual-Mono Balanced I2S: Wort 0 = Morton(+L,+R), Wort 1 = Morton(!L,!R) */
             for (uint32_t s = 0; s < osr_samples; ++s) {
                 const uint32_t ul = ((uint32_t)l_samples[s] >> 8) & 0xFFFFu;
                 const uint32_t ur = ((uint32_t)r_samples[s] >> 8) & 0xFFFFu;
-                block[s] = (ul << 16) | ur;
+                const uint32_t w0 = spread16(ul) | (spread16(ur) << 1);
+                block[2u * s]      = w0;
+                block[2u * s + 1u] = ~w0;
             }
             break;
         }
@@ -619,10 +615,10 @@ static void load_and_init_dac_pio(dspmax_dac_mode_t mode, uint32_t fs_hz, uint8_
                                            osr_fs_hz);
             break;
 
-        case DSPMAX_DAC_TDA1541_I2S:
-            g_dac_prog     = &dac_out_tda1541_i2s_program;
+        case DSPMAX_DAC_TDA1387_BAL:
+            g_dac_prog     = &dac_out_tda1387_bal_program;
             g_dac_prog_off = pio_add_program(g_dac_pio, g_dac_prog);
-            dac_out_tda1541_i2s_program_init(g_dac_pio, g_sm_dac, g_dac_prog_off,
+            dac_out_tda1387_bal_program_init(g_dac_pio, g_sm_dac, g_dac_prog_off,
                                              DSPMAX_DAC_OUT_DOL_PIN,
                                              DSPMAX_DAC_OUT_BCKO_PIN,
                                              osr_fs_hz);

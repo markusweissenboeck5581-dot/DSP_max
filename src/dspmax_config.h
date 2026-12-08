@@ -108,7 +108,7 @@ typedef enum {
     DSPMAX_DAC_BURRBROWN_20    = 1, /* [2] 20-Bit Right-Justified (PCM1702 / PCM63) */
     DSPMAX_DAC_BURRBROWN_18    = 2, /* [3] 18-Bit Right-Justified (AD1865 / PCM1701) */
     DSPMAX_DAC_BURRBROWN_16    = 3, /* [4] 16-Bit Right-Justified (PCM56 / PCM58) */
-    DSPMAX_DAC_TDA1541_I2S     = 4, /* [5] TDA1541/A 16-Bit Philips I2S (32-Bit-Frame, max. 4x OSR) */
+    DSPMAX_DAC_TDA1387_BAL     = 4, /* [5] TDA1387   16-Bit Dual-Mono Balanced I2S (bis 8x OSR) */
     DSPMAX_DAC_TDA1541_SIM     = 5, /* [6] TDA1541/A 16-Bit Simultaneous (Offset Binary) */
     DSPMAX_DAC_TDA1541_SIM_BAL = 6, /* [7] TDA1541/A 16-Bit Dual-Mono Balanced (DATA_x & !DATA_x) */
     DSPMAX_DAC_TDA1540         = 7, /* [8] TDA1540   14-Bit Simultaneous (Offset Binary) */

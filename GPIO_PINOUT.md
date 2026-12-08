@@ -63,7 +63,7 @@ Alle Signale arbeiten ausschließlich mit **3,3 V TTL/CMOS-Logikpegeln** (RP2350
 | DAC-Modus | GPIO 6 | GPIO 7 | GPIO 26 | GPIO 27 | GPIO 14 | GPIO 15 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `BurrBrown 24/20/18/16` | `DOL` (Links) | `DOR` (Rechts) | `LOW` | `LOW` | `BCKO` | `WCKO` |
-| `TDA1541 I2S` (16 Bit) | `DATA` (L+R) | — | `LOW` | `LOW` | `BCK` | `WS` |
+| `TDA1387 BAL` (2× Mono I²S) | `DATA_L` (`+L/!L` #1) | `DATA_R` (`+R/!R` #2) | `LOW` | `LOW` | `BCK` (256× Fs @ 8×) | `WS` (8× Fs) |
 | `TDA1541 SIM` (16 Bit OB) | `DATA_L` (Pin 3) | `DATA_R` (Pin 4) | `LOW` | `LOW` | `BCK` (Pin 2) | `LE` (Pin 1) |
 | `TDA1541 BAL` (2× Mono OB) | `DATA_L+` (#1 Pin 3) | `DATA_R+` (#2 Pin 3) | `!DATA_L` (#1 Pin 4) | `!DATA_R` (#2 Pin 4) | `BCK` (#1/#2 Pin 2) | `LE` (#1/#2 Pin 1) |
 | `TDA1540` (2× Mono 14 Bit OB) | `DL` (Links) | `DR` (Rechts) | `LOW` | `LOW` | `CL` | `LE` |

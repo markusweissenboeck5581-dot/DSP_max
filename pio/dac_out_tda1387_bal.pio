@@ -1,0 +1,66 @@
+; =============================================================================
+; DSPMax - Philips TDA1387 Dual-Mono Balanced I2S Ausgang (16 Bit, bis 8x OSR)
+;
+; Architektur (2x TDA1387 im echten Dual-Mono-Differentialbetrieb):
+;   - TDA1387 #1 (Links):  DATA <- DATA_L (GPIO 6), BCK (GPIO 14), WS (GPIO 15)
+;       WS=0 -> +L (16 Bit Two's Complement) -> AOL
+;       WS=1 -> !L (16 Bit bit-invertiert)   -> AOR
+;   - TDA1387 #2 (Rechts): DATA <- DATA_R (GPIO 7), BCK (GPIO 14), WS (GPIO 15)
+;       WS=0 -> +R (16 Bit Two's Complement) -> AOL
+;       WS=1 -> !R (16 Bit bit-invertiert)   -> AOR
+;
+; Takte & Format (Standard Philips I2S, 1-BCK-Delay, 50 % BCK-Duty-Cycle):
+;   - 32 BCK pro Stereo-Sample = 64 PIO-Takte pro OSR-Sample
+;   - 8x OSR @ 44,1/48 kHz -> BCK = 11,2896 / 12,288 MHz (TDA1387 Spec <= 18,4 MHz)
+;   - TX-FIFO: 2 x 32-Bit-Worte pro OSR-Sample (64 Bit/Sample):
+;       Wort 0 = Morton(+L, +R)   |   Wort 1 = Morton(!L, !R)
+; =============================================================================
+
+.program dac_out_tda1387_bal
+.side_set 2
+
+public entry_point:
+    set x, 14            side 0b01      ; Start-Sync (einmalig)
+.wrap_target
+pos_bits:                               ; +L / +R, Bit 15..1, WS=0
+    out pins, 2          side 0b00      ; BCK=0, WS=0, Bitpaar an DATA_L/DATA_R
+    jmp x-- pos_bits     side 0b01      ; BCK=1, WS=0 (15 steigende Flanken)
+    out pins, 2          side 0b10      ; BCK=0, WS=1 (1 BCK vor !MSB), LSB anlegen
+    set x, 14            side 0b11      ; BCK=1, WS=1, LSB uebernehmen & x=14 laden
+neg_bits:                               ; !L / !R, Bit 15..1, WS=1
+    out pins, 2          side 0b10      ; BCK=0, WS=1, Bitpaar an DATA_L/DATA_R
+    jmp x-- neg_bits     side 0b11      ; BCK=1, WS=1 (15 steigende Flanken)
+    out pins, 2          side 0b00      ; BCK=0, WS=0 (1 BCK vor +MSB), LSB anlegen
+    set x, 14            side 0b01      ; BCK=1, WS=0, LSB uebernehmen & x=14 laden
+.wrap
+
+% c-sdk {
+#include "hardware/pio.h"
+#include "hardware/clocks.h"
+
+#define DAC_OUT_TDA1387_BAL_CYCLES_PER_SAMPLE 64u
+
+static inline void dac_out_tda1387_bal_program_init(PIO pio, uint sm, uint offset,
+                                                    uint dol_pin, uint bcko_pin,
+                                                    uint32_t osr_fs_hz) {
+    pio_sm_config c = dac_out_tda1387_bal_program_get_default_config(offset);
+
+    sm_config_set_out_pins(&c, dol_pin, 2);           /* DATA_L (#1), DATA_R (#2) */
+    sm_config_set_sideset_pins(&c, bcko_pin);         /* BCK, WS */
+    sm_config_set_out_shift(&c, false, true, 32);     /* MSB first, Autopull */
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
+
+    pio_gpio_init(pio, dol_pin);
+    pio_gpio_init(pio, dol_pin + 1u);
+    pio_gpio_init(pio, bcko_pin);
+    pio_gpio_init(pio, bcko_pin + 1u);
+    pio_sm_set_consecutive_pindirs(pio, sm, dol_pin, 2, true);
+    pio_sm_set_consecutive_pindirs(pio, sm, bcko_pin, 2, true);
+
+    float div = (float)clock_get_hz(clk_sys) /
+                ((float)DAC_OUT_TDA1387_BAL_CYCLES_PER_SAMPLE * (float)osr_fs_hz);
+    sm_config_set_clkdiv(&c, div);
+
+    pio_sm_init(pio, sm, offset + dac_out_tda1387_bal_offset_entry_point, &c);
+}
+%}

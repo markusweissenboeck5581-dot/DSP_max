@@ -8,19 +8,24 @@
 /* ============================================================================
  * DSPMax - 10k Linear-Potentiometer ueber RP2350 ADC (GPIO 28 = ADC2)
  *
- * - 8x Hardware-Oversampling + IIR-Tiefpass + Hysterese (kein Zittern)
- * - Endanschlag-Totzonen (<=1% -> 0% Mute, >=99% -> 100% Max)
+ * - 8x Hardware-Oversampling + IIR-Tiefpass + richtungsabhaengige Hysterese
+ * - Endpunkt-Erkennung & 3-Punkt-Kalibrierung (Min / Max / Mid -> Gamma)
+ * - Kurvenkompensation u_comp = u^gamma fuer Bahntoleranzen oder Log-Potis
  * - Meldet nur echte Poti-Bewegungen, sodass USART 'vol ...' koexistiert
  * ============================================================================ */
 
 typedef struct {
-    uint            pin;
-    uint            adc_ch;
-    float           ema_raw;
-    float           last_reported_raw;
-    uint8_t         current_step;
-    uint32_t        next_poll_ms;
-    bool            initialized;
+    uint     pin;
+    uint     adc_ch;
+    float    ema_raw;
+    float    last_reported_raw;
+    int8_t   last_dir;        /* -1, 0, +1 fuer richtungsabhaengige Hysterese */
+    float    cal_min_raw;     /* Kalibrierter 0%-Anschlag inkl. Totzone */
+    float    cal_max_raw;     /* Kalibrierter 100%-Anschlag inkl. Totzone */
+    float    curve_gamma;     /* 1.0 = ideales Linear-Poti; via cal_mid anpassbar */
+    uint8_t  current_step;
+    uint32_t next_poll_ms;
+    bool     initialized;
 } volume_pot_t;
 
 void    volume_pot_init(volume_pot_t *pot, uint gpio_pin, uint adc_channel);
@@ -29,5 +34,11 @@ void    volume_pot_init(volume_pot_t *pot, uint gpio_pin, uint adc_channel);
 bool    volume_pot_poll(volume_pot_t *pot, uint8_t *out_step);
 
 uint8_t volume_pot_get_step(const volume_pot_t *pot);
+
+/* Kalibrierungs-API (Endpunkte, Mittelpunkt-Kurvenkompensation, Reset) */
+bool    volume_pot_cal_min(volume_pot_t *pot);
+bool    volume_pot_cal_max(volume_pot_t *pot);
+bool    volume_pot_cal_mid(volume_pot_t *pot);
+void    volume_pot_cal_reset(volume_pot_t *pot);
 
 #endif /* DSPMAX_VOLUME_POT_H */
