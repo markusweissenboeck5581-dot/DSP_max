@@ -18,6 +18,7 @@
 #include "hardware/clocks.h"
 #include "hardware/vreg.h"
 #include "hardware/sync.h"
+#include "hardware/watchdog.h"
 #include "hardware/structs/qmi.h"
 
 #include "src/dspmax_config.h"
@@ -27,6 +28,8 @@
 #include "src/volume_pot.h"
 #include "src/uart_parser.h"
 #include "src/ui_menu.h"
+#include "src/event_log.h"
+#include "src/config_store.h"
 
 static ssd1309_t        g_oled;
 static rotary_encoder_t g_encoder;
@@ -71,24 +74,64 @@ static void system_hardware_init(void) {
  * Hauptfunktion: Alle essentiellen Inits & UI-Hauptschleife
  * ============================================================================ */
 int main(void) {
-    /* 1. Basis-Hardware (QMI /4, 307,2 MHz PLL, UART0, I2C0) */
+    /* 1. Basis-Hardware (QMI /4, 307,2 MHz PLL, UART0, I2C0) + Mute-Relais sofort LOW */
     system_hardware_init();
+    gpio_init(DSPMAX_MUTE_RELAY_PIN);
+    gpio_set_dir(DSPMAX_MUTE_RELAY_PIN, GPIO_OUT);
+    gpio_put(DSPMAX_MUTE_RELAY_PIN, false);
 
-    /* 2. 10k-Linear-Poti (ADC2) einlesen & Standard-Startkonfiguration vorbereiten */
-    volume_pot_init(&g_vol_pot, DSPMAX_VOL_POT_PIN, DSPMAX_VOL_POT_ADC_CH);
-    dspmax_runtime_config_t default_cfg = DSPMAX_RUNTIME_CONFIG_DEFAULT;
-    default_cfg.volume_step             = volume_pot_get_step(&g_vol_pot);
+    /* 2. Event-Log & Watchdog-Diagnose initialisieren */
+    event_log_init();
+    if (watchdog_caused_reboot()) {
+        event_log_push(EVT_WARN, EVT_WDT_REBOOT, 1u);
+    }
 
-    /* 3. Echtzeit-Audio-Engine starten (laeuft in DMA_IRQ_0 + Core 1 im SRAM) */
-    audio_engine_init(&default_cfg);
-
-    /* 4. Bedienelemente (SSD1309 OLED, Menue-Encoder, USART-Parser) */
-    const bool oled_ok = ssd1309_init(&g_oled, DSPMAX_I2C_PORT, DSPMAX_OLED_I2C_ADDR);
+    /* 3. Encoder-Button & 10k-Poti init; bei gehaltenem Encoder-Button -> Factory-Reset */
     rotary_encoder_init(&g_encoder, DSPMAX_ENC_A_PIN, DSPMAX_ENC_B_PIN, DSPMAX_ENC_BTN_PIN);
+    volume_pot_init(&g_vol_pot, DSPMAX_VOL_POT_PIN, DSPMAX_VOL_POT_ADC_CH);
+
+    dspmax_runtime_config_t start_cfg = DSPMAX_RUNTIME_CONFIG_DEFAULT;
+    volume_pot_cal_t        pot_cal;
+    volume_pot_get_cal(&g_vol_pot, &pot_cal);
+
+    if (!gpio_get(DSPMAX_ENC_BTN_PIN)) {
+        (void)config_store_factory_reset();
+        event_log_push(EVT_WARN, EVT_CFG_RESET, 1u);
+    } else if (config_store_load(&start_cfg, &pot_cal)) {
+        volume_pot_set_cal(&g_vol_pot, &pot_cal);
+        event_log_push(EVT_INFO, EVT_CFG_LOADED, 1u);
+    } else {
+        event_log_push(EVT_INFO, EVT_CFG_DEFAULT, 0u);
+    }
+    start_cfg.volume_step = volume_pot_get_step(&g_vol_pot);
+
+    /* 4. Echtzeit-Audio-Engine starten (laeuft in DMA_IRQ_0 + Core 1 im SRAM) */
+    audio_engine_init(&start_cfg);
+
+    /* 5. Bedienelemente (SSD1309 OLED, USART-Parser) & Power-On-Self-Test (POST) */
+    const bool oled_ok = ssd1309_init(&g_oled, DSPMAX_I2C_PORT, DSPMAX_OLED_I2C_ADDR);
     uart_parser_init(&g_uart_parser);
 
-    /* 5. Vereinheitlichte Menue-Statemachine starten */
+    audio_engine_status_t post_st;
+    audio_engine_get_status(&post_st);
+    if (post_st.ext_tcxo_detected) {
+        const uint16_t mhz_x100 = (tcxo_family_for_fs(start_cfg.sample_rate_hz) == DSPMAX_CLK_FAMILY_44K)
+                                      ? 2258u : 2458u;
+        event_log_push(EVT_INFO, EVT_POST_TCXO_OK, mhz_x100);
+    } else {
+        event_log_push(EVT_WARN, EVT_POST_TCXO_FALLBACK, 0u);
+    }
+    if (!oled_ok) {
+        event_log_push(EVT_WARN, EVT_POST_OLED_MISSING, DSPMAX_OLED_I2C_ADDR);
+    }
+    event_log_push(EVT_INFO, EVT_BOOT_OK, 0u);
+
+    /* Mute-Relais freigeben, sobald Audio-Engine stabil laeuft */
+    gpio_put(DSPMAX_MUTE_RELAY_PIN, !post_st.muted);
+
+    /* 6. Vereinheitlichte Menue-Statemachine & Hardware-Watchdog (4 s) starten */
     ui_menu_init(&g_oled, &g_encoder, &g_vol_pot, &g_uart_parser);
+    watchdog_enable(4000u, true);
 
     printf("\n=== DSPMax (PMD100-Edition) RP2350 ===\n");
     printf("sys_clk: %lu Hz | UART0: GPIO%u/%u | OLED SSD1309: %s\n",
@@ -119,6 +162,7 @@ int main(void) {
     /* 6. Hauptschleife: Nicht-blockierendes UI- & USART-Polling
      *    (Audio-Signalverarbeitung laeuft deterministisch im DMA_IRQ_0 + Core 1) */
     while (true) {
+        watchdog_update();
         ui_menu_poll();
         tight_loop_contents();
     }

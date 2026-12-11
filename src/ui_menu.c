@@ -17,6 +17,8 @@
 #include "pico/time.h"
 #include "dspmax_config.h"
 #include "audio_engine.h"
+#include "event_log.h"
+#include "config_store.h"
 
 #define OLED_VISIBLE_ROWS   5u
 #define OLED_ROW_START_Y    13u
@@ -32,6 +34,7 @@ static menu_state_t      g_state        = MENU_STATE_IDLE;
 static uint8_t           g_cursor       = 0u;
 static uint8_t           g_scroll       = 0u;
 static uint8_t           g_home_page    = 0u;
+static uint8_t           g_pinout_page  = 0u;
 static bool              g_oled_dirty   = true;
 static bool              g_diag_enabled = false;
 static absolute_time_t   g_next_oled_refresh;
@@ -135,13 +138,15 @@ static const char *menu_title(menu_state_t s) {
         case MENU_STATE_SIGGEN_PARAMS: return "SigGen Param";
         case MENU_STATE_DEM:           return "DEM-Takt";
         case MENU_STATE_SLEW:          return "PIO Slew-Rate";
+        case MENU_STATE_PINOUT:        return "Pico2 Pinout";
+        case MENU_STATE_EVENTS:        return "Event-Log";
         default:                       return "DSPMax";
     }
 }
 
 static uint8_t menu_item_count(menu_state_t s) {
     switch (s) {
-        case MENU_STATE_MAIN:          return 11u; /* 10 Eintraege + Schliessen */
+        case MENU_STATE_MAIN:          return 14u; /* 13 Eintraege + Schliessen */
         case MENU_STATE_INPUT:         return 4u;  /* 3 Quellen + Zurueck */
         case MENU_STATE_FILTER:        return 9u;  /* 8 Filter + Zurueck */
         case MENU_STATE_DAC:           return 10u; /* 9 DACs + Zurueck */
@@ -199,12 +204,17 @@ static void menu_item_label(menu_state_t s, uint8_t idx, char *buf, size_t len) 
 
     switch (s) {
         case MENU_STATE_MAIN: {
-            static const char *const k_main[10] = {
+            static const char *const k_main[13] = {
                 "1 Eingang", "2 Digitalfilter", "3 DAC-Modus", "4 Audio-Opt.",
                 "5 Abtastrate", "6 Oversampling", "7 Signalgen.", "8 DEM-Takt",
-                "9 PIO Slew", "  Status"
+                "9 PIO Slew", "  Pinout P01-40", "  Events / Log",
+                "  Save Config", "  Status"
             };
-            snprintf(buf, len, "%s", k_main[idx]);
+            if (idx == 10u && event_log_has_alert()) {
+                snprintf(buf, len, "! Events / Log");
+            } else {
+                snprintf(buf, len, "%s", k_main[idx]);
+            }
             break;
         }
         case MENU_STATE_INPUT: {
@@ -563,12 +573,225 @@ static void oled_render_menu(void) {
     ssd1309_flush(g_oled);
 }
 
+static void print_uart_pinout(void) {
+    dspmax_runtime_config_t cfg;
+    audio_engine_get_config(&cfg);
+    const bool bal_4pin   = (cfg.dac_mode == DSPMAX_DAC_TDA1541_SIM_BAL);
+    const bool dem_active = (cfg.dem_mode != DSPMAX_DEM_OFF);
+
+    const char *gp6_fn  = "DOL (Left Data)";
+    const char *gp7_fn  = "DOR (Right Data)";
+    const char *gp14_fn = "BCKO (Bit Clock)";
+    const char *gp15_fn = "WCKO / LE";
+
+    if (cfg.dac_mode == DSPMAX_DAC_TDA1387_BAL) {
+        gp6_fn  = "DATA_L (+L / !L I2S)";
+        gp7_fn  = "DATA_R (+R / !R I2S)";
+        gp14_fn = "BCK (32*OSR*Fs)";
+        gp15_fn = "WS (OSR*Fs)";
+    } else if (cfg.dac_mode == DSPMAX_DAC_TDA1541_SIM) {
+        gp6_fn  = "DATA_L (16b OffBin)";
+        gp7_fn  = "DATA_R (16b OffBin)";
+        gp14_fn = "BCK";
+        gp15_fn = "LE (Latch Enable)";
+    } else if (cfg.dac_mode == DSPMAX_DAC_TDA1541_SIM_BAL) {
+        gp6_fn  = "+DATA_L (16b OffBin)";
+        gp7_fn  = "+DATA_R (16b OffBin)";
+        gp14_fn = "BCK";
+        gp15_fn = "LE (Latch Enable)";
+    } else if (cfg.dac_mode == DSPMAX_DAC_TDA1541_STAG) {
+        gp6_fn  = "DATA_L (Staggered)";
+        gp7_fn  = "DATA_R (Staggered)";
+        gp14_fn = "BCK";
+        gp15_fn = "LE (Latch Enable)";
+    } else if (cfg.dac_mode == DSPMAX_DAC_TDA1540) {
+        gp6_fn  = "DATA_L (14b OffBin)";
+        gp7_fn  = "DATA_R (14b OffBin)";
+        gp14_fn = "CL (Bit Clock)";
+        gp15_fn = "LE (Latch Enable)";
+    }
+
+    printf("\n=== DSPMax Pico 2 Pinout [%s] ===\n", dac_short(cfg.dac_mode));
+    printf("  -- DAC Ausgang --\n");
+    printf("  P09 | GP6  : %s\n", gp6_fn);
+    printf("  P10 | GP7  : %s\n", gp7_fn);
+    printf("  P19 | GP14 : %s\n", gp14_fn);
+    printf("  P20 | GP15 : %s\n", gp15_fn);
+    printf("  P17 | GP13 : MCLK OUT (11.29/12.29 MHz)\n");
+    printf("  P31 | GP26 : %s\n", bal_4pin   ? "!DATA_L (Balanced Inv)" : "UNUSED (LOW)");
+    printf("  P32 | GP27 : %s\n", bal_4pin   ? "!DATA_R (Balanced Inv)" : "UNUSED (LOW)");
+    printf("  P14 | GP10 : %s\n", dem_active ? "DEM Clock A (TDA1541)"  : "DEM A (OFF)");
+    printf("  P15 | GP11 : %s\n", dem_active ? "DEM Clock B (TDA1541)"  : "DEM B (OFF)");
+    printf("  -- Audio Eingang & Dual-TCXO --\n");
+    printf("  P02 | GP1  : I2S DATA IN (Slave)\n");
+    printf("  P04 | GP2  : I2S BCK IN\n");
+    printf("  P05 | GP3  : I2S LRCLK IN (+Auto-Fs)\n");
+    printf("  P07 | GP5  : S/PDIF RX (reserviert)\n");
+    printf("  P01 | GP0  : TCXO 44.1k OE (22.5792M)\n");
+    printf("  P06 | GP4  : TCXO 48.0k OE (24.5760M)\n");
+    printf("  P26 | GP20 : EXT MCLK IN (GPIN0)\n");
+    printf("  -- Bedienung & Schnittstellen --\n");
+    printf("  P11 | GP8  : OLED I2C0 SDA (0x3C)\n");
+    printf("  P12 | GP9  : OLED I2C0 SCL\n");
+    printf("  P21 | GP16 : UART0 TX (115200 8N1)\n");
+    printf("  P22 | GP17 : UART0 RX\n");
+    printf("  P24 | GP18 : Encoder A\n");
+    printf("  P25 | GP19 : Encoder B\n");
+    printf("  P27 | GP21 : Encoder Pushbutton\n");
+    printf("  P34 | GP28 : Volume Poti 10k lin (ADC2)\n");
+    printf("  -- Frei / Versorgung --\n");
+    printf("  P16 | GP12 : FREI\n");
+    printf("  P29 | GP22 : FREI\n");
+    printf("  GND : P03, P08, P13, P18, P23, P28, P33(AGND), P38\n");
+    printf("  PWR : P36=3V3(OUT), P39=VSYS, P40=VBUS\n\n");
+}
+
+static void oled_render_pinout(void) {
+    dspmax_runtime_config_t cfg;
+    audio_engine_get_config(&cfg);
+    const bool bal_4pin   = (cfg.dac_mode == DSPMAX_DAC_TDA1541_SIM_BAL);
+    const bool dem_active = (cfg.dem_mode != DSPMAX_DEM_OFF);
+
+    ssd1309_clear(g_oled);
+    char hdr[32];
+    const char *rows[5] = { "", "", "", "", "" };
+    char dyn[5][24];
+
+    if (g_pinout_page == 0u) {
+        const uint32_t out_fs = cfg.sample_rate_hz * (uint32_t)cfg.osr_factor;
+        snprintf(hdr, sizeof(hdr), "PIN 1/4:%-13.13s", dac_short(cfg.dac_mode));
+        if (cfg.dac_mode == DSPMAX_DAC_TDA1387_BAL) {
+            const float bck_mhz = (float)(out_fs * 32u) / 1000000.0f;
+            const float ws_khz  = (float)out_fs / 1000.0f;
+            snprintf(dyn[0], sizeof(dyn[0]), "P09 GP6 :DATA_L +/!");
+            snprintf(dyn[1], sizeof(dyn[1]), "P10 GP7 :DATA_R +/!");
+            snprintf(dyn[2], sizeof(dyn[2]), "P19 GP14:BCK %.2fM", (double)bck_mhz);
+            snprintf(dyn[3], sizeof(dyn[3]), "P20 GP15:WS %.1fk",  (double)ws_khz);
+            snprintf(dyn[4], sizeof(dyn[4]), "P17 GP13:MCLK OUT");
+        } else if (bal_4pin) {
+            snprintf(dyn[0], sizeof(dyn[0]), "P09/10  :+DATA L/R");
+            snprintf(dyn[1], sizeof(dyn[1]), "P31/32  :!DATA L/R");
+            snprintf(dyn[2], sizeof(dyn[2]), "P19/20  :BCK / LE");
+            snprintf(dyn[3], sizeof(dyn[3]), "P14/15  :DEM %s", dem_active ? "A/B ON" : "OFF");
+            snprintf(dyn[4], sizeof(dyn[4]), "P17 GP13:MCLK OUT");
+        } else if (cfg.dac_mode == DSPMAX_DAC_TDA1541_SIM ||
+                   cfg.dac_mode == DSPMAX_DAC_TDA1541_STAG) {
+            snprintf(dyn[0], sizeof(dyn[0]), "P09/10  :DATA L / R");
+            snprintf(dyn[1], sizeof(dyn[1]), "P19 GP14:BCK");
+            snprintf(dyn[2], sizeof(dyn[2]), "P20 GP15:LE");
+            snprintf(dyn[3], sizeof(dyn[3]), "P14/15  :DEM %s", dem_active ? "A/B ON" : "OFF");
+            snprintf(dyn[4], sizeof(dyn[4]), "P17 GP13:MCLK OUT");
+        } else if (cfg.dac_mode == DSPMAX_DAC_TDA1540) {
+            snprintf(dyn[0], sizeof(dyn[0]), "P09/10  :DATA L/R 14");
+            snprintf(dyn[1], sizeof(dyn[1]), "P19 GP14:CL (BCK)");
+            snprintf(dyn[2], sizeof(dyn[2]), "P20 GP15:LE");
+            snprintf(dyn[3], sizeof(dyn[3]), "P17 GP13:MCLK OUT");
+            snprintf(dyn[4], sizeof(dyn[4]), "P14/15  :DEM %s", dem_active ? "ON" : "OFF");
+        } else {
+            snprintf(dyn[0], sizeof(dyn[0]), "P09 GP6 :DOL (%ub)", (unsigned)cfg.output_bits);
+            snprintf(dyn[1], sizeof(dyn[1]), "P10 GP7 :DOR (%ub)", (unsigned)cfg.output_bits);
+            snprintf(dyn[2], sizeof(dyn[2]), "P19 GP14:BCKO (%ux)", (unsigned)cfg.osr_factor);
+            snprintf(dyn[3], sizeof(dyn[3]), "P20 GP15:WCKO / LE");
+            snprintf(dyn[4], sizeof(dyn[4]), "P17 GP13:MCLK OUT");
+        }
+        for (uint8_t i = 0u; i < 5u; ++i) rows[i] = dyn[i];
+    } else if (g_pinout_page == 1u) {
+        const bool is_44k = (tcxo_family_for_fs(cfg.sample_rate_hz) == DSPMAX_CLK_FAMILY_44K);
+        const bool is_i2s = (cfg.input_source == DSPMAX_INPUT_I2S_SLAVE);
+        snprintf(hdr, sizeof(hdr), "PIN 2/4: IN & CLK");
+        snprintf(dyn[0], sizeof(dyn[0]), "P02/04  :%cI2S D/BCK", is_i2s ? '*' : ' ');
+        snprintf(dyn[1], sizeof(dyn[1]), "P05 GP3 :%cI2S LRCLK", is_i2s ? '*' : ' ');
+        snprintf(dyn[2], sizeof(dyn[2]), "P07 GP5 :%cSPDIF res",
+                 (cfg.input_source == DSPMAX_INPUT_SPDIF) ? '*' : ' ');
+        snprintf(dyn[3], sizeof(dyn[3]), "P01/06  :TCXO %s", is_44k ? "*44/48" : "44/*48");
+        snprintf(dyn[4], sizeof(dyn[4]), "P26 GP20:EXT MCLK IN");
+        for (uint8_t i = 0u; i < 5u; ++i) rows[i] = dyn[i];
+    } else if (g_pinout_page == 2u) {
+        snprintf(hdr, sizeof(hdr), "PIN 3/4: UI & CTRL");
+        rows[0] = "P11/12  :OLED SDA/SC";
+        rows[1] = "P21/22  :UART TX/RX";
+        rows[2] = "P24/25  :ENC A / B";
+        rows[3] = "P27 GP21:ENC BUTTON";
+        rows[4] = "P34 GP28:VOL POT ADC";
+    } else {
+        snprintf(hdr, sizeof(hdr), "PIN 4/4: FREE/PWR");
+        snprintf(dyn[0], sizeof(dyn[0]), "P16/29  :GP12/22 FRE");
+        snprintf(dyn[1], sizeof(dyn[1]), "P14/15  :DEM %s", dem_active ? "AKTIV" : "FREI");
+        snprintf(dyn[2], sizeof(dyn[2]), "P31/32  :!D %s",  bal_4pin   ? "AKTIV" : "FREI");
+        snprintf(dyn[3], sizeof(dyn[3]), "GND:3,8,13,18,23,28");
+        snprintf(dyn[4], sizeof(dyn[4]), "P36:3V3 P39:VSYS");
+        for (uint8_t i = 0u; i < 5u; ++i) rows[i] = dyn[i];
+    }
+
+    ssd1309_fill_rect(g_oled, 0u, 0u, SSD1309_WIDTH, 10u, true);
+    ssd1309_draw_str(g_oled, 1u, 1u, hdr, true);
+    for (uint8_t row = 0u; row < OLED_VISIBLE_ROWS; ++row) {
+        const uint8_t y = (uint8_t)(OLED_ROW_START_Y + (row * OLED_ROW_PITCH_Y));
+        ssd1309_draw_str(g_oled, 2u, y, rows[row], false);
+    }
+    ssd1309_flush(g_oled);
+}
+
+static void do_save_config(void) {
+    dspmax_runtime_config_t cfg;
+    volume_pot_cal_t        pcal;
+    audio_engine_get_config(&cfg);
+    volume_pot_get_cal(g_vol_pot, &pcal);
+    if (config_store_save(&cfg, &pcal)) {
+        event_log_push(EVT_INFO, EVT_CFG_SAVED, 0u);
+        printf("OK: Konfiguration & Poti-Kalibrierung im Flash gesichert.\n");
+    } else {
+        printf("FEHLER: Flash-Speicherung fehlgeschlagen.\n");
+    }
+    g_oled_dirty = true;
+}
+
+static void do_factory_reset(void) {
+    (void)config_store_factory_reset();
+    volume_pot_cal_reset(g_vol_pot);
+    event_log_push(EVT_WARN, EVT_CFG_RESET, 0u);
+    printf("OK: Factory-Reset ausgefuehrt (Flash geloescht, Neustart empfohlen).\n");
+    g_oled_dirty = true;
+}
+
+static void oled_render_events(void) {
+    ssd1309_clear(g_oled);
+    const uint32_t total = event_log_count();
+    char hdr[28];
+    snprintf(hdr, sizeof(hdr), "EVENTS (%lu)", (unsigned long)total);
+    ssd1309_fill_rect(g_oled, 0u, 0u, SSD1309_WIDTH, 10u, true);
+    ssd1309_draw_str(g_oled, 1u, 1u, hdr, true);
+
+    if (total == 0u) {
+        ssd1309_draw_str(g_oled, 2u, OLED_ROW_START_Y, "(keine Eintraege)", false);
+    } else {
+        for (uint8_t row = 0u; row < OLED_VISIBLE_ROWS; ++row) {
+            const uint32_t idx = (uint32_t)g_scroll + (uint32_t)row;
+            if (idx >= total) {
+                break;
+            }
+            event_entry_t e;
+            if (event_log_get_recent(idx, &e)) {
+                char line[24];
+                event_log_format_short(&e, line, sizeof(line));
+                const uint8_t y = (uint8_t)(OLED_ROW_START_Y + (row * OLED_ROW_PITCH_Y));
+                ssd1309_draw_str(g_oled, 2u, y, line, false);
+            }
+        }
+    }
+    ssd1309_flush(g_oled);
+}
+
 static void oled_render_now(void) {
     if (!g_oled || !g_oled->present) {
         return;
     }
     if (g_state == MENU_STATE_IDLE) {
         oled_render_home();
+    } else if (g_state == MENU_STATE_PINOUT) {
+        oled_render_pinout();
+    } else if (g_state == MENU_STATE_EVENTS) {
+        oled_render_events();
     } else {
         oled_render_menu();
     }
@@ -691,6 +914,24 @@ static void menu_activate_item(uint8_t idx, bool echo_uart) {
             };
             if (idx < 9u) {
                 menu_transition(k_sub[idx], echo_uart);
+            } else if (idx == 9u) {
+                g_pinout_page = 0u;
+                g_state       = MENU_STATE_PINOUT;
+                g_oled_dirty  = true;
+                if (echo_uart) {
+                    print_uart_pinout();
+                }
+            } else if (idx == 10u) {
+                event_log_clear_alert();
+                g_scroll     = 0u;
+                g_state      = MENU_STATE_EVENTS;
+                g_oled_dirty = true;
+                if (echo_uart) {
+                    event_log_print_uart();
+                }
+            } else if (idx == 11u) {
+                do_save_config();
+                menu_transition(MENU_STATE_MAIN, echo_uart);
             } else {
                 print_uart_status();
                 menu_transition(MENU_STATE_IDLE, false);
@@ -843,6 +1084,34 @@ static void handle_encoder_event(rotary_event_t ev) {
         return;
     }
 
+    if (g_state == MENU_STATE_PINOUT) {
+        if (ev == ENC_EVENT_CW) {
+            g_pinout_page = (uint8_t)((g_pinout_page + 1u) % 4u);
+            g_oled_dirty  = true;
+        } else if (ev == ENC_EVENT_CCW) {
+            g_pinout_page = (g_pinout_page == 0u) ? 3u : (uint8_t)(g_pinout_page - 1u);
+            g_oled_dirty  = true;
+        } else if (ev == ENC_EVENT_PRESS_SHORT || ev == ENC_EVENT_PRESS_LONG) {
+            menu_go_back(false);
+        }
+        return;
+    }
+
+    if (g_state == MENU_STATE_EVENTS) {
+        const uint32_t total = event_log_count();
+        if (ev == ENC_EVENT_CW && total > OLED_VISIBLE_ROWS &&
+            (uint32_t)(g_scroll + OLED_VISIBLE_ROWS) < total) {
+            g_scroll++;
+            g_oled_dirty = true;
+        } else if (ev == ENC_EVENT_CCW && g_scroll > 0u) {
+            g_scroll--;
+            g_oled_dirty = true;
+        } else if (ev == ENC_EVENT_PRESS_SHORT || ev == ENC_EVENT_PRESS_LONG) {
+            menu_go_back(false);
+        }
+        return;
+    }
+
     const uint8_t count = menu_item_count(g_state);
     if (ev == ENC_EVENT_CW && count > 0u) {
         g_cursor     = (uint8_t)((g_cursor + 1u) % count);
@@ -876,6 +1145,20 @@ static void handle_uart_cmd(const uart_cmd_t *cmd) {
             break;
         case UART_CMD_STATUS:
             print_uart_status();
+            break;
+        case UART_CMD_PINOUT:
+            print_uart_pinout();
+            break;
+        case UART_CMD_LOG:
+            event_log_clear_alert();
+            event_log_print_uart();
+            g_oled_dirty = true;
+            break;
+        case UART_CMD_SAVE_CFG:
+            do_save_config();
+            break;
+        case UART_CMD_FACTORY_RESET:
+            do_factory_reset();
             break;
         case UART_CMD_MENU_DIGIT:
             if (g_state == MENU_STATE_IDLE) {

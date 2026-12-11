@@ -26,6 +26,7 @@
 #include "soft_vcxo.h"
 #include "fir_filter.h"
 #include "tcxo_ctrl.h"
+#include "event_log.h"
 
 #include "i2s_slave_in.pio.h"
 #include "mclk_out.pio.h"
@@ -297,7 +298,7 @@ static void __not_in_flash_func(pack_osr_block_for_dac)(
 
         case DSPMAX_DAC_TDA1541_SIM:
         case DSPMAX_DAC_TDA1541_SIM_BAL: {
-            /* TDA1541A Simultaneous / Balanced: 16-Bit OFFSET BINARY (MSB invertiert!).
+            /* TDA1541 Simultaneous / Balanced: 16-Bit OFFSET BINARY (MSB invertiert!).
              * Im BAL-Modus spiegelt audio_dma automatisch ~block in den !DATA-Kanal. */
             for (uint32_t s = 0; s < osr_samples; ++s) {
                 const uint32_t ul = (((uint32_t)l_samples[s] >> 8) & 0xFFFFu) ^ 0x8000u;
@@ -432,7 +433,7 @@ static void __not_in_flash_func(audio_tx_block_fill_cb)(uint32_t *block, uint32_
     const double  iso_mul = is_iso_headroom_active(&block_cfg) ? g_iso_headroom_gain : 1.0;
     const double  tgain   = g_muted ? 0.0 : (g_vol_gain_lut[vstep] * iso_mul);
     const double  osr_fs  = (double)block_cfg.sample_rate_hz * (double)osr;
-    const double  galpha  = 1.0 / (0.012 * osr_fs);
+    const double  galpha  = (osr_fs > 1.0) ? (1.0 / (0.012 * osr_fs)) : 1.0;
 
     /* Explizite volatile-Uebergabe an Core 1 vor __dmb() + FIFO-Signal */
     volatile_write_cfg(&g_block_job.cfg, &block_cfg);
@@ -472,7 +473,8 @@ static void __not_in_flash_func(audio_tx_block_fill_cb)(uint32_t *block, uint32_
     /* 7. Spread-DEM (+/- 10 Hz SIN- oder COS-Modulation im Takt der Sample-Rate) */
     if (block_cfg.dem_spread != DSPMAX_DEM_SPREAD_OFF &&
         block_cfg.dem_mode   != DSPMAX_DEM_OFF &&
-        g_dem_base_hz > 20.0f) {
+        g_dem_base_hz > 20.0f &&
+        block_cfg.sample_rate_hz > 0u) {
         g_dem_spread_phase += ((float)frames * DEM_SPREAD_MOD_HZ) / (float)block_cfg.sample_rate_hz;
         if (g_dem_spread_phase >= 1.0f) {
             g_dem_spread_phase -= 1.0f;
@@ -483,8 +485,11 @@ static void __not_in_flash_func(audio_tx_block_fill_cb)(uint32_t *block, uint32_
                                       : 0u;
         const uint32_t idx      = (base_idx + off) & (DEM_SPREAD_LUT_SIZE - 1u);
         const float    delta_hz = DEM_SPREAD_DEVIAT_HZ * g_dem_sin_lut[idx];
-        const float    scale    = g_dem_base_hz / (g_dem_base_hz + delta_hz);
-        soft_vcxo_apply_dem_spread(&g_vcxo, scale);
+        const float    denom_hz = g_dem_base_hz + delta_hz;
+        if (denom_hz > 1.0f) {
+            const float scale = g_dem_base_hz / denom_hz;
+            soft_vcxo_apply_dem_spread(&g_vcxo, scale);
+        }
     }
 }
 
@@ -1095,6 +1100,7 @@ bool audio_engine_poll_control(void) {
 
 void audio_engine_set_mute(bool muted) {
     g_muted = muted;
+    gpio_put(DSPMAX_MUTE_RELAY_PIN, !muted);
 }
 
 void audio_engine_set_volume_step(uint8_t step) {

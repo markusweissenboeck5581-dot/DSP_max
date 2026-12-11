@@ -47,6 +47,8 @@ add_executable(DSP_max
         src/volume_pot.c
         src/uart_parser.c
         src/ui_menu.c
+        src/event_log.c
+        src/config_store.c
 )
 
 pico_set_program_name(DSP_max "DSP_max")
@@ -90,6 +92,7 @@ target_compile_options(DSP_max PRIVATE
 target_link_libraries(DSP_max
         pico_stdlib
         pico_multicore
+        pico_flash
 )
 
 # Add the standard include files to the build
@@ -105,6 +108,8 @@ target_link_libraries(DSP_max
         hardware_dma
         hardware_pio
         hardware_clocks
+        hardware_flash
+        hardware_watchdog
 )
 
 pico_add_extra_outputs(DSP_max)

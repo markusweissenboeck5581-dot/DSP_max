@@ -23,7 +23,9 @@ typedef enum {
     MENU_STATE_SIGGEN,          /* Signalgenerator Wellenformen */
     MENU_STATE_SIGGEN_PARAMS,   /* Signalgenerator Parameter-Presets */
     MENU_STATE_DEM,             /* Dual DEM-Oszillator (OFF, 1/8 .. 3x Wordclock) */
-    MENU_STATE_SLEW             /* PIO Slew-Rate / Drive-Strength (OFF / LIM) */
+    MENU_STATE_SLEW,            /* PIO Slew-Rate / Drive-Strength (OFF / LIM) */
+    MENU_STATE_PINOUT,          /* Dynamische GPIO- & Pico-2-Pinbelegung (4 Seiten) */
+    MENU_STATE_EVENTS           /* Event-/Error-Log Viewer (OLED) */
 } menu_state_t;
 
 void ui_menu_init(ssd1309_t *oled, rotary_encoder_t *enc,

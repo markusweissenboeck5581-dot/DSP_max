@@ -36,7 +36,11 @@ static uint8_t raw_to_step(const volume_pot_t *pot, float raw) {
         return DSPMAX_VOL_STEPS_MAX;
     }
 
-    float norm = (raw - pot->cal_min_raw) / (pot->cal_max_raw - pot->cal_min_raw);
+    const float span = pot->cal_max_raw - pot->cal_min_raw;
+    if (span < 1.0f) {
+        return 0u;
+    }
+    float norm = (raw - pot->cal_min_raw) / span;
     if (norm < 0.0f) norm = 0.0f;
     if (norm > 1.0f) norm = 1.0f;
 
@@ -146,7 +150,11 @@ bool volume_pot_cal_mid(volume_pot_t *pot) {
         return false;
     }
     const float raw  = read_adc_avg(pot->adc_ch);
-    const float norm = (raw - pot->cal_min_raw) / (pot->cal_max_raw - pot->cal_min_raw);
+    const float span = pot->cal_max_raw - pot->cal_min_raw;
+    if (span < 1.0f) {
+        return false;
+    }
+    const float norm = (raw - pot->cal_min_raw) / span;
     /* Gueltiger Mittelpunkt-Bereich: 0,08..0,92 (deckt sowohl Linear- als auch Log-Potis ab) */
     if (norm <= 0.08f || norm >= 0.92f) {
         return false;
@@ -175,4 +183,28 @@ void volume_pot_cal_reset(volume_pot_t *pot) {
     pot->ema_raw           = raw;
     pot->last_reported_raw = raw;
     pot->current_step      = raw_to_step(pot, raw);
+}
+
+void volume_pot_get_cal(const volume_pot_t *pot, volume_pot_cal_t *out) {
+    if (!pot || !out) {
+        return;
+    }
+    out->min_raw = pot->cal_min_raw;
+    out->max_raw = pot->cal_max_raw;
+    out->gamma   = pot->curve_gamma;
+}
+
+void volume_pot_set_cal(volume_pot_t *pot, const volume_pot_cal_t *in) {
+    if (!pot || !in) {
+        return;
+    }
+    if ((in->max_raw - in->min_raw) < VOL_POT_MIN_SPAN_COUNTS ||
+        in->gamma < 0.25f || in->gamma > 4.0f) {
+        return;
+    }
+    pot->cal_min_raw       = in->min_raw;
+    pot->cal_max_raw       = in->max_raw;
+    pot->curve_gamma       = in->gamma;
+    pot->last_reported_raw = pot->ema_raw;
+    pot->current_step      = raw_to_step(pot, pot->ema_raw);
 }

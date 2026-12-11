@@ -218,7 +218,11 @@ static void parse_line(const char *line, uart_cmd_t *cmd) {
         { "menu", UART_CMD_MENU   }, { "m", UART_CMD_MENU   },
         { "back", UART_CMD_BACK   }, { "b", UART_CMD_BACK   },
         { "exit", UART_CMD_EXIT   }, { "q", UART_CMD_EXIT   },
-        { "status", UART_CMD_STATUS }, { "s", UART_CMD_STATUS }
+        { "status", UART_CMD_STATUS }, { "s", UART_CMD_STATUS },
+        { "pinout", UART_CMD_PINOUT }, { "pins", UART_CMD_PINOUT }, { "gpio", UART_CMD_PINOUT },
+        { "log",    UART_CMD_LOG    }, { "events", UART_CMD_LOG  },
+        { "save",   UART_CMD_SAVE_CFG },
+        { "factory", UART_CMD_FACTORY_RESET }
     };
     static const cmd_map_entry_t k_input_map[] = {
         { "i2s",    DSPMAX_INPUT_I2S_SLAVE },
@@ -439,6 +443,9 @@ void uart_parser_print_help(void) {
     printf("\n--- DSPMax USART Befehlsreferenz ---\n");
     printf("  menu                         : Interaktives Bedienmenue oeffnen\n");
     printf("  status                       : Aktuelle Parameter & Diagnose anzeigen\n");
+    printf("  pinout                       : Aktive Pico-2-Pin- & GPIO-Belegung anzeigen\n");
+    printf("  log | events                 : Event-/Error-Log anzeigen\n");
+    printf("  save | factory               : Config im Flash sichern / Factory-Reset\n");
     printf("  input  <i2s|spdif|siggen>    : Eingangsquelle waehlen\n");
     printf("  filter <sharp|slow|apodizing|min_sharp|min_slow|low_disp|super_slow|nos>\n");
     printf("                               : Digitalfilter-Profil waehlen\n");

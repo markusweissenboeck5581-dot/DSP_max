@@ -19,6 +19,10 @@ typedef enum {
     UART_CMD_BACK,
     UART_CMD_EXIT,
     UART_CMD_STATUS,
+    UART_CMD_PINOUT,            /* pinout | pins | gpio: aktive Pico-2- & GPIO-Belegung */
+    UART_CMD_LOG,               /* log | events [clear]: Event-/Error-Log anzeigen/loeschen */
+    UART_CMD_SAVE_CFG,          /* save: Konfiguration & Poti-Kalibrierung im Flash sichern */
+    UART_CMD_FACTORY_RESET,     /* factory: Werkseinstellungen & Flash loeschen */
     UART_CMD_MENU_DIGIT,        /* Ziffern-Auswahl '0'..'9' im interaktiven Menue */
     UART_CMD_SET_INPUT,         /* input <i2s|spdif> */
     UART_CMD_SET_FILTER,        /* filter <sharp|slow|apodizing|min_sharp|min_slow|low_disp|super_slow|nos> */

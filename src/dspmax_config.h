@@ -64,12 +64,15 @@
 #define DSPMAX_TCXO_SETTLE_MS       10u     /* TCXO-Einschwingzeit vor PIO-Resync & Unmute */
 
 /* --- Dual DEM-Oszillator Ausgaenge (PIO2 SM0, immer SLOW Slew + 2 mA Drive) --- */
-#define DSPMAX_DEM_OUT1_PIN         10u     /* DEM-Clock Ausgang 1 (z. B. TDA1541A #1) */
-#define DSPMAX_DEM_OUT2_PIN         11u     /* DEM-Clock Ausgang 2 (z. B. TDA1541A #2, DEM1 + 1) */
+#define DSPMAX_DEM_OUT1_PIN         10u     /* DEM-Clock Ausgang 1 (z. B. TDA1541 #1) */
+#define DSPMAX_DEM_OUT2_PIN         11u     /* DEM-Clock Ausgang 2 (z. B. TDA1541 #2, DEM1 + 1) */
 
 /* --- USART Console / Parser (verlegt auf GPIO 16/17, da GPIO 1 = I2S_IN_DATA!) --- */
 #define DSPMAX_UART_TX_PIN          16u
 #define DSPMAX_UART_RX_PIN          17u
+
+/* --- Hardware Mute-Relais (P16 / GP12: HIGH = Freigabe, LOW = Stumm/Boot) --- */
+#define DSPMAX_MUTE_RELAY_PIN       12u
 
 /* --- Audio, Oversampling & DMA Block Parameters (Ziel-Ausgangsrate 352,8 / 384 kHz) --- */
 #define DSPMAX_DEFAULT_FS_HZ        44100u
@@ -125,7 +128,7 @@ typedef enum {
 /* --- Noise-Shaper-Ordnung (bei 1x NOS wird NS automatisch auf 0 umgangen) --- */
 #define DSPMAX_SHAPER_OFF           0u      /* Kein Noise-Shaping (nur TPDF / Rundung) */
 #define DSPMAX_SHAPER_1ST           1u      /* 1. Ordnung (YSF210B-Standard, 1 - z^-1) */
-#define DSPMAX_SHAPER_2ND           2u      /* 2. Ordnung (gedaempft, fuer TDA1540/TDA1541A) */
+#define DSPMAX_SHAPER_2ND           2u      /* 2. Ordnung (gedaempft, fuer TDA1540/TDA1541) */
 
 /* --- DEM-Oszillator-Teiler / Multiplikator bezogen auf die Sample-Rate (Fs) --- */
 typedef enum {

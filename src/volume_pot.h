@@ -35,10 +35,18 @@ bool    volume_pot_poll(volume_pot_t *pot, uint8_t *out_step);
 
 uint8_t volume_pot_get_step(const volume_pot_t *pot);
 
+typedef struct {
+    float min_raw;
+    float max_raw;
+    float gamma;
+} volume_pot_cal_t;
+
 /* Kalibrierungs-API (Endpunkte, Mittelpunkt-Kurvenkompensation, Reset) */
 bool    volume_pot_cal_min(volume_pot_t *pot);
 bool    volume_pot_cal_max(volume_pot_t *pot);
 bool    volume_pot_cal_mid(volume_pot_t *pot);
 void    volume_pot_cal_reset(volume_pot_t *pot);
+void    volume_pot_get_cal(const volume_pot_t *pot, volume_pot_cal_t *out);
+void    volume_pot_set_cal(volume_pot_t *pot, const volume_pot_cal_t *in);
 
 #endif /* DSPMAX_VOLUME_POT_H */
