@@ -21,6 +21,8 @@ typedef struct {
     bool                hw_mclk_active;
     bool                rx_locked;
     bool                muted;
+    bool                relay_on;           /* Hardware-Mute-Relais (GP12) freigegeben */
+    uint32_t            measured_tcxo_khz;  /* FC0-Messwert an GPIN0 (0 = kein TCXO) */
 } audio_engine_status_t;
 
 /* Initialisiert FIR-Koeffizienten, Core 1, PIO0 (I2S-RX, MCLK), PIO1 (DAC-TX),
@@ -41,13 +43,25 @@ void    audio_engine_set_dem_mode(dspmax_dem_mode_t mode);
 void    audio_engine_set_dem_spread(dspmax_dem_spread_t spread);
 float   audio_engine_get_dem_hz(void);
 void    audio_engine_set_sample_rate(uint32_t fs_hz);
+void    audio_engine_set_clk_source(dspmax_clk_source_t src);
 void    audio_engine_set_clk_mode(dspmax_clk_mode_t mode);
+void    audio_engine_set_vcxo_bw(dspmax_vcxo_bw_t bw);
+void    audio_engine_set_mclk_out(bool enabled);
+bool    audio_engine_rescan_tcxo(void);
 void    audio_engine_set_auto_fs(bool enabled);
 void    audio_engine_set_mute(bool muted);
 
 /* Nicht-zeitkritischer Steuer-Task (aus main() pollen: Auto-Fs-Erkennung & TCXO-Wechsel).
  * Gibt true zurueck, falls automatisch eine neue Abtastrate uebernommen wurde. */
 bool    audio_engine_poll_control(void);
+
+/* Supervisor (aus main() pollen): verzoegerte Mute-Relais-Freigabe (300 ms stabiles Signal),
+ * sofortiges Auto-Mute bei Lock-/Signalverlust sowie Laufzeit-Events (FIFO, Lock, I2S). */
+void    audio_engine_poll_supervisor(void);
+
+/* Klammert Flash-Schreibzugriffe: begin=true -> Relais aus, Soft-Mute, 100 ms Abklingen;
+ * begin=false -> Supervisor darf wieder freigeben (Nutzer-Mute danach separat setzen). */
+void    audio_engine_flash_guard(bool begin);
 
 /* 64-Bit Psychoakustische Lautstaerkeregelung + Hard-Wired -4 dB ISO-Headroom */
 void    audio_engine_set_volume_step(uint8_t step);

@@ -208,3 +208,23 @@ void volume_pot_set_cal(volume_pot_t *pot, const volume_pot_cal_t *in) {
     pot->last_reported_raw = pot->ema_raw;
     pot->current_step      = raw_to_step(pot, pot->ema_raw);
 }
+
+bool volume_pot_self_test(volume_pot_t *pot, uint16_t *out_spread) {
+    if (!pot || !pot->initialized) {
+        return false;
+    }
+    adc_select_input(pot->adc_ch);
+    uint16_t lo = 0xFFFFu;
+    uint16_t hi = 0u;
+    for (uint32_t i = 0u; i < 16u; ++i) {
+        const uint16_t v = adc_read();
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+        sleep_us(200);
+    }
+    const uint16_t spread = (uint16_t)(hi - lo);
+    if (out_spread) {
+        *out_spread = spread;
+    }
+    return (spread <= 160u);
+}

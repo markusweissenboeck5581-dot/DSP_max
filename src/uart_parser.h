@@ -37,6 +37,10 @@ typedef enum {
     UART_CMD_SET_FS,            /* fs <44100|48000|88200|96000|176400|192000> */
     UART_CMD_SET_AUTO_FS,       /* fs auto <on|off> */
     UART_CMD_SET_CLK_MODE,      /* clk <async|sync> */
+    UART_CMD_SET_CLK_SOURCE,    /* clk src <auto|int|ext> */
+    UART_CMD_SET_VCXO_BW,       /* clk bw <slow|normal|fast> */
+    UART_CMD_SET_MCLK_OUT,      /* clk mclk <on|off> */
+    UART_CMD_TCXO_RESCAN,       /* clk rescan */
     UART_CMD_SET_VOL_STEP,      /* vol <0..100 | max | dim | mute> */
     UART_CMD_SET_VOL_DB,        /* vol <-XX.X[dB]> */
     UART_CMD_POT_CAL,           /* pot <status | cal min|max|mid|reset> */
@@ -59,6 +63,8 @@ typedef struct {
         dspmax_dem_mode_t     dem_mode;
         dspmax_dem_spread_t   dem_spread;
         dspmax_clk_mode_t     clk_mode;
+        dspmax_clk_source_t   clk_source;
+        dspmax_vcxo_bw_t      vcxo_bw;
         uint8_t               bits;
         uint8_t               osr;
         uint8_t               shaper;

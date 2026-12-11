@@ -120,6 +120,17 @@ bool tcxo_ctrl_enable_hw_mclk(bool enable) {
     return false;
 }
 
+void tcxo_ctrl_disable_all(void) {
+    gpio_put(DSPMAX_TCXO_44K_OE_PIN, false);
+    gpio_put(DSPMAX_TCXO_48K_OE_PIN, false);
+    if (g_tcxo.gpout0_mclk_active) {
+        clock_stop(clk_gpout0);
+        g_tcxo.gpout0_mclk_active = false;
+    }
+    g_tcxo.ext_tcxo_detected  = false;
+    g_tcxo.measured_gpin0_khz = 0u;
+}
+
 void tcxo_ctrl_get_status(tcxo_status_t *out_status) {
     *out_status = g_tcxo;
 }

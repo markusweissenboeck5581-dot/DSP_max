@@ -49,4 +49,8 @@ void    volume_pot_cal_reset(volume_pot_t *pot);
 void    volume_pot_get_cal(const volume_pot_t *pot, volume_pot_cal_t *out);
 void    volume_pot_set_cal(volume_pot_t *pot, const volume_pot_cal_t *in);
 
+/* POST: 16 Einzelmessungen; false, wenn die Spannweite auf einen offenen oder
+ * wackligen Schleifer hindeutet (> 160 Counts). out_spread optional. */
+bool    volume_pot_self_test(volume_pot_t *pot, uint16_t *out_spread);
+
 #endif /* DSPMAX_VOLUME_POT_H */

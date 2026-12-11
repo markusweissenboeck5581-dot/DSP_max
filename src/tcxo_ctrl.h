@@ -14,7 +14,7 @@
  *     sowie zur externen Reclocking-Stufe nahe den DACs.
  *   - Umschaltung erfolgt zwingend Break-Before-Make ueber Tri-State OE-Pins:
  *       GPIO 0  : TCXO_44K_OE (22,5792 MHz -> 44,1 / 88,2 / 176,4 kHz)
- *       GPIO 28 : TCXO_48K_OE (24,5760 MHz -> 48,0 / 96,0 / 192,0 kHz)
+ *       GPIO 4  : TCXO_48K_OE (24,5760 MHz -> 48,0 / 96,0 / 192,0 kHz)
  *   - Bei aktivem externem TCXO kann RP2350 clk_gpout0 (GPIO 13) direkt mit
  *     ganzzahligem Hardware-Teiler /2 (256x Fs_base = 11,2896 / 12,2880 MHz)
  *     aus GPIN0 gespeist werden (0 PLL-/PIO-/Fractional-Jitter).
@@ -44,6 +44,10 @@ bool tcxo_ctrl_select_family(dspmax_clk_family_t family);
 /* Schaltet MCLK_OUT (GPIO 13) bei erkanntem TCXO auf reinen Hardware-Teiler
  * GPIN0 / 2 (clk_gpout0 -> 256x Fs_base, 0 Jitter). Gibt true bei Erfolg zurueck. */
 bool tcxo_ctrl_enable_hw_mclk(bool enable);
+
+/* Schaltet beide externen TCXOs dauerhaft ab (OE = LOW / Tri-State) und stoppt GPOUT0
+ * fuer reinen internen PLL-/VCXO-Testbetrieb ohne externe Oszillatoren. */
+void tcxo_ctrl_disable_all(void);
 
 /* Liefert aktuellen TCXO- & GPIN0-Status fuer Diagnose / OLED */
 void tcxo_ctrl_get_status(tcxo_status_t *out_status);

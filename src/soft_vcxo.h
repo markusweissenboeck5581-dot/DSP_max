@@ -35,6 +35,9 @@ void  soft_vcxo_init(soft_vcxo_t *vcxo,
 /* Schaltet zwischen asynchronem VCXO-Trim und festem Ganzzahl-Sync-Betrieb um */
 void  soft_vcxo_set_sync_lock(soft_vcxo_t *vcxo, bool locked);
 
+/* Setzt die PI-Regelbandbreite (0=Slow/Low-Jitter, 1=Normal, 2=Fast/Track) */
+void  soft_vcxo_set_bandwidth(soft_vcxo_t *vcxo, uint8_t bw_mode);
+
 /* Aktiviert synchrones Mit-Trimmen der 2. DAC-SM (PIO1 SM1 bei TDA1541_SIM_BAL) */
 void  soft_vcxo_set_dac_dual_sm(soft_vcxo_t *vcxo, uint dac_sm_inv, bool enabled);
 

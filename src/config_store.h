@@ -8,8 +8,8 @@
 /* ============================================================================
  * DSPMax - Persistente Flash-Konfiguration (letzter 4-KB-Sektor, CRC32)
  *
- * Speichert Runtime-Konfiguration + ADC2-Poti-Kalibrierung sicher im Flash
- * ueber pico_flash (flash_safe_execute, multicore-/IRQ-sicher).
+ * Speichert Runtime-Konfiguration + ADC2-Poti-Kalibrierung im Flash (Read-Back-
+ * verifiziert). Zur Laufzeit immer mit audio_engine_flash_guard(true/false) klammern.
  * ============================================================================ */
 
 bool config_store_load(dspmax_runtime_config_t *cfg, volume_pot_cal_t *pot_cal);

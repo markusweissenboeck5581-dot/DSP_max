@@ -59,6 +59,19 @@ void soft_vcxo_set_sync_lock(soft_vcxo_t *vcxo, bool locked) {
     }
 }
 
+void soft_vcxo_set_bandwidth(soft_vcxo_t *vcxo, uint8_t bw_mode) {
+    if (bw_mode == 0u) {          /* Slow / Low-Jitter */
+        vcxo->kp = 0.12f;
+        vcxo->ki = 0.0015f;
+    } else if (bw_mode == 2u) {   /* Fast / High-Drift Tracking */
+        vcxo->kp = 0.50f;
+        vcxo->ki = 0.010f;
+    } else {                      /* Normal (Default) */
+        vcxo->kp = 0.25f;
+        vcxo->ki = 0.004f;
+    }
+}
+
 void soft_vcxo_set_dac_dual_sm(soft_vcxo_t *vcxo, uint dac_sm_inv, bool enabled) {
     vcxo->dac_sm_inv  = dac_sm_inv;
     vcxo->dac_dual_sm = enabled;

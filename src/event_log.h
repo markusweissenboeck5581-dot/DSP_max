@@ -24,19 +24,19 @@ typedef enum {
     EVT_NONE = 0,
     EVT_BOOT_OK,            /* arg = 0 */
     EVT_WDT_REBOOT,         /* arg = 1 (Watchdog-Neustart erkannt) */
-    EVT_POST_TCXO_OK,       /* arg = gemessene kHz / 10 (z.B. 2457 = 24.57 MHz) */
+    EVT_POST_TCXO_OK,       /* arg = gemessene GPIN0-Frequenz in kHz/10 (2258 = 22,58 MHz) */
     EVT_POST_TCXO_FALLBACK, /* arg = 0 (kein ext. TCXO an GP20 -> Int-PLL) */
     EVT_POST_OLED_MISSING,  /* arg = I2C-Adresse (0x3C) */
-    EVT_POST_POT_RANGE,     /* arg = ADC-Rohwert */
+    EVT_POST_POT_RANGE,     /* arg = Rausch-Spannweite in ADC-Counts (offener/wackliger Schleifer) */
     EVT_CFG_LOADED,         /* arg = Version */
     EVT_CFG_DEFAULT,        /* arg = 0 (keine gueltige Flash-Config) */
-    EVT_CFG_SAVED,          /* arg = 0 */
-    EVT_CFG_RESET,          /* arg = 0 (Factory Reset) */
-    EVT_FS_CHANGED,         /* arg = kHz (z.B. 44, 48, 96, 192) */
+    EVT_CFG_SAVED,          /* arg = 0 OK / 1 Fehler (Read-Back) */
+    EVT_CFG_RESET,          /* arg = 0 Menue/CLI, 1 Encoder beim Boot */
+    EVT_FS_CHANGED,         /* arg = Fs / 100 (441, 480, ..., 1920) */
     EVT_I2S_LOCKED,         /* arg = FIFO-Fuellstand */
     EVT_I2S_LOST,           /* arg = 0 (Signalverlust -> Auto-Mute) */
-    EVT_FIFO_UNDERRUN,      /* arg = Fuellstand */
-    EVT_FIFO_OVERRUN,       /* arg = Fuellstand */
+    EVT_FIFO_UNDERRUN,      /* arg = Anzahl seit letzter Pruefung */
+    EVT_FIFO_OVERRUN,       /* arg = Anzahl seit letzter Pruefung */
     EVT_OSR_CLAMPED,        /* arg = neuer OSR-Faktor */
     EVT_MUTE_AUTO           /* arg = 1 (ein) / 0 (aus) */
 } event_code_t;

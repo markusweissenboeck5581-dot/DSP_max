@@ -61,6 +61,25 @@ static volatile bool     g_rx_locked = false;
 static volatile uint32_t g_underruns = 0u;
 static volatile uint32_t g_overruns  = 0u;
 
+/* Hardware-Mute-Relais-Supervisor (laeuft in main() ueber audio_engine_poll_supervisor) */
+#define RELAY_RELEASE_DELAY_MS  300u    /* Signal muss so lange stabil sein vor Relais-Freigabe */
+static volatile bool     g_flash_busy     = false;
+static bool              g_relay_on       = false;
+static bool              g_sig_ok_prev    = false;
+static bool              g_auto_muted     = false;
+static absolute_time_t   g_sig_ok_since;
+static uint32_t          g_sup_underruns  = 0u;
+static uint32_t          g_sup_overruns   = 0u;
+static bool              g_sup_locked     = false;
+static uint32_t          g_sup_fs_seen    = 0u;
+
+/* Relais sofort oeffnen (vor jeder Rekonfiguration / bei Mute / Flash-Zugriff) */
+static void relay_drop(void) {
+    gpio_put(DSPMAX_MUTE_RELAY_PIN, false);
+    g_relay_on    = false;
+    g_sig_ok_prev = false;
+}
+
 /* 64-Bit Psychoakustik-Lautstaerke-LUT (Stand 2026: C-inf Perceptual Hybrid + Zero-Taper)
  * sowie hard-wired -4,0 dB Intersample-Over-Headroom bei aktivem 4x/8x Oversampling */
 static double g_vol_gain_lut[DSPMAX_VOL_STEPS_MAX + 1u];
@@ -346,8 +365,10 @@ static inline void __not_in_flash_func(volatile_read_cfg)(
  * Core-1-Worker (im RAM): Rechnet Rechts-Block parallel zu Core 0
  * ============================================================================ */
 static void __not_in_flash_func(core1_right_channel_worker)(void) {
+    /* Ausschliesslich RAM-Code (inkl. _inline-FIFO-Zugriffe), damit Core 1 waehrend
+     * eines Flash-Erase/Program (XIP aus) gefahrlos in der FIFO-Warteschleife verharrt. */
     while (true) {
-        (void)multicore_fifo_pop_blocking();
+        (void)multicore_fifo_pop_blocking_inline();
         __dmb();
 
         dspmax_runtime_config_t local_cfg;
@@ -367,7 +388,7 @@ static void __not_in_flash_func(core1_right_channel_worker)(void) {
                                   &g_out_right_blk[f * osr]);
         }
         __dmb();
-        multicore_fifo_push_blocking(1u);
+        multicore_fifo_push_blocking_inline(1u);
     }
 }
 
@@ -443,7 +464,7 @@ static void __not_in_flash_func(audio_tx_block_fill_cb)(uint32_t *block, uint32_
 
     /* 4. Core 1 (Rechts) wecken, Core 0 (Links) parallel rechnen */
     __dmb();
-    multicore_fifo_push_blocking(1u);
+    multicore_fifo_push_blocking_inline(1u);
 
     for (uint32_t f = 0; f < frames; ++f) {
         dspmax_process_sample(&g_ch_left,
@@ -454,7 +475,7 @@ static void __not_in_flash_func(audio_tx_block_fill_cb)(uint32_t *block, uint32_
                               &g_out_left_blk[f * osr]);
     }
 
-    (void)multicore_fifo_pop_blocking();
+    (void)multicore_fifo_pop_blocking_inline();
     __dmb();
 
     /* 5. OSR-Samples passend fuer das aktive DAC-Format in `block` packen */
@@ -569,11 +590,21 @@ static void update_dem_clock(dspmax_dem_mode_t mode, uint32_t fs_hz, bool enable
 static void configure_mclk_output(uint32_t fs_hz) {
     pio_sm_set_enabled(g_rx_pio, g_sm_mclk, false);
 
-    if (tcxo_ctrl_enable_hw_mclk(true)) {
+    if (!g_cfg.mclk_out_enabled) {
+        tcxo_ctrl_enable_hw_mclk(false);
+        g_hw_mclk_active = false;
+        gpio_init(DSPMAX_MCLK_OUT_PIN);
+        gpio_put(DSPMAX_MCLK_OUT_PIN, false);
+        gpio_set_dir(DSPMAX_MCLK_OUT_PIN, GPIO_OUT);
+        return;
+    }
+
+    if (g_cfg.clk_source != DSPMAX_CLK_SRC_INTERNAL && tcxo_ctrl_enable_hw_mclk(true)) {
         g_hw_mclk_active = true;
         return;
     }
 
+    tcxo_ctrl_enable_hw_mclk(false);
     g_hw_mclk_active = false;
     const uint32_t mclk_hz = tcxo_nominal_hz_for_family(tcxo_family_for_fs(fs_hz)) / 2u;
     mclk_out_program_init(g_rx_pio, g_sm_mclk, g_mclk_prog_off,
@@ -682,8 +713,10 @@ static void load_and_init_dac_pio(dspmax_dac_mode_t mode, uint32_t fs_hz, uint8_
     const float base_dac_div  = clk_sys_hz /
                                 ((float)dac_mode_cycles_per_sample(mode) * (float)osr_fs_hz);
 
-    soft_vcxo_init(&g_vcxo, g_rx_pio, g_sm_mclk, !g_hw_mclk_active,
+    const bool mclk_pio_on = g_cfg.mclk_out_enabled && !g_hw_mclk_active;
+    soft_vcxo_init(&g_vcxo, g_rx_pio, g_sm_mclk, mclk_pio_on,
                    g_dac_pio, g_sm_dac, base_mclk_div, base_dac_div);
+    soft_vcxo_set_bandwidth(&g_vcxo, (uint8_t)g_cfg.vcxo_bw);
     soft_vcxo_set_dac_dual_sm(&g_vcxo, g_sm_dac_inv, (mode == DSPMAX_DAC_TDA1541_SIM_BAL));
     soft_vcxo_set_sync_lock(&g_vcxo, (g_cfg.clk_mode == DSPMAX_CLK_SYNC_SLAVE));
     apply_pio_pad_settings(g_cfg.slew_limit);
@@ -703,7 +736,7 @@ static void enable_all_pios_in_sync(dspmax_dac_mode_t mode) {
         }
     }
 
-    const uint32_t mask_pio0 = (!g_hw_mclk_active) ? (1u << g_sm_mclk) : 0u;
+    const uint32_t mask_pio0 = (g_cfg.mclk_out_enabled && !g_hw_mclk_active) ? (1u << g_sm_mclk) : 0u;
     const uint32_t mask_pio1 = (1u << g_sm_dac) |
                                ((mode == DSPMAX_DAC_TDA1541_SIM_BAL) ? (1u << g_sm_dac_inv) : 0u);
     const uint32_t mask_pio2 = (g_cfg.dem_mode != DSPMAX_DEM_OFF) ? (1u << g_sm_dem) : 0u;
@@ -716,7 +749,11 @@ static void apply_dac_and_dma_reconfig_stopped(bool switch_tcxo) {
     if (switch_tcxo) {
         const dspmax_clk_family_t fam = tcxo_family_for_fs(g_cfg.sample_rate_hz);
         tcxo_ctrl_enable_hw_mclk(false);
-        (void)tcxo_ctrl_select_family(fam);
+        if (g_cfg.clk_source == DSPMAX_CLK_SRC_INTERNAL) {
+            tcxo_ctrl_disable_all();
+        } else {
+            (void)tcxo_ctrl_select_family(fam);
+        }
         g_active_clk_family = fam;
     }
 
@@ -803,10 +840,14 @@ void audio_engine_init(const dspmax_runtime_config_t *initial_cfg) {
 
     multicore_launch_core1(core1_right_channel_worker);
 
-    /* Dual-TCXO initialisieren & passende Taktfamilie vor PIO-Start einschwingen lassen */
+    /* Dual-TCXO initialisieren (bei INTERNAL bleiben beide OE-Pins dauerhaft LOW) */
     tcxo_ctrl_init();
     g_active_clk_family = tcxo_family_for_fs(g_cfg.sample_rate_hz);
-    (void)tcxo_ctrl_select_family(g_active_clk_family);
+    if (g_cfg.clk_source == DSPMAX_CLK_SRC_INTERNAL) {
+        tcxo_ctrl_disable_all();
+    } else {
+        (void)tcxo_ctrl_select_family(g_active_clk_family);
+    }
 
     const uint off_i2s_in = pio_add_program(g_rx_pio, &i2s_slave_in_program);
     g_mclk_prog_off       = pio_add_program(g_rx_pio, &mclk_out_program);
@@ -871,6 +912,7 @@ void audio_engine_set_filter(dspmax_filter_mode_t mode) {
 }
 
 void audio_engine_set_dac_mode(dspmax_dac_mode_t mode) {
+    relay_drop();
     const bool prev_mute = g_muted;
     g_muted = true;
     sleep_ms(16);
@@ -881,6 +923,7 @@ void audio_engine_set_dac_mode(dspmax_dac_mode_t mode) {
     const uint8_t max_osr = audio_engine_max_osr_for(mode, g_cfg.sample_rate_hz);
     if (g_cfg.osr_factor > max_osr) {
         g_cfg.osr_factor = max_osr;
+        event_log_push(EVT_WARN, EVT_OSR_CLAMPED, max_osr);
     }
     apply_dac_and_dma_reconfig_stopped(false);
     g_muted = prev_mute;
@@ -899,6 +942,7 @@ bool audio_engine_set_osr(uint8_t osr_factor) {
         return false;
     }
 
+    relay_drop();
     const bool prev_mute = g_muted;
     g_muted = true;
     sleep_ms(16);
@@ -988,6 +1032,7 @@ void audio_engine_set_sample_rate(uint32_t fs_hz) {
 
     /* Umschaltung zwingend im Mute-Zustand (16 ms Rampen-Abklang -> Stop -> TCXO-Switch
      * inkl. Einschwingzeit -> deterministischer PIO0-PIO2-Resync -> Unmute) */
+    relay_drop();
     const bool prev_mute = g_muted;
     g_muted = true;
     sleep_ms(16);
@@ -995,6 +1040,7 @@ void audio_engine_set_sample_rate(uint32_t fs_hz) {
     audio_dma_stop_tx(&g_audio_dma);
     g_cfg.sample_rate_hz = fs_hz;
     siggen_set_sample_rate(&g_siggen, fs_hz);
+    event_log_push(EVT_INFO, EVT_FS_CHANGED, (uint16_t)(fs_hz / 100u));
 
     /* Adaptives OSR fuer konstante Zielrate 352,8/384 kHz (bei 1x NOS beibehalten) */
     const uint8_t max_osr = audio_engine_max_osr_for(g_cfg.dac_mode, fs_hz);
@@ -1009,11 +1055,71 @@ void audio_engine_set_sample_rate(uint32_t fs_hz) {
     g_muted = prev_mute;
 }
 
+void audio_engine_set_clk_source(dspmax_clk_source_t src) {
+    if (src > DSPMAX_CLK_SRC_EXT_TCXO) {
+        return;
+    }
+    relay_drop();
+    const bool prev_mute = g_muted;
+    g_muted = true;
+    sleep_ms(16);
+
+    audio_dma_stop_tx(&g_audio_dma);
+    g_cfg.clk_source = src;
+    apply_dac_and_dma_reconfig_stopped(true);
+    g_muted = prev_mute;
+}
+
 void audio_engine_set_clk_mode(dspmax_clk_mode_t mode) {
     uint32_t save = save_and_disable_interrupts();
     g_cfg.clk_mode = mode;
     soft_vcxo_set_sync_lock(&g_vcxo, (mode == DSPMAX_CLK_SYNC_SLAVE));
     restore_interrupts(save);
+}
+
+void audio_engine_set_vcxo_bw(dspmax_vcxo_bw_t bw) {
+    if (bw > DSPMAX_VCXO_BW_FAST) {
+        return;
+    }
+    uint32_t save = save_and_disable_interrupts();
+    g_cfg.vcxo_bw = bw;
+    soft_vcxo_set_bandwidth(&g_vcxo, (uint8_t)bw);
+    restore_interrupts(save);
+}
+
+void audio_engine_set_mclk_out(bool enabled) {
+    relay_drop();
+    const bool prev_mute = g_muted;
+    g_muted = true;
+    sleep_ms(16);
+
+    audio_dma_stop_tx(&g_audio_dma);
+    g_cfg.mclk_out_enabled = enabled;
+    apply_dac_and_dma_reconfig_stopped(false);
+    g_muted = prev_mute;
+}
+
+bool audio_engine_rescan_tcxo(void) {
+    if (g_cfg.clk_source == DSPMAX_CLK_SRC_INTERNAL) {
+        return false;
+    }
+    relay_drop();
+    const bool prev_mute = g_muted;
+    g_muted = true;
+    sleep_ms(16);
+
+    audio_dma_stop_tx(&g_audio_dma);
+    apply_dac_and_dma_reconfig_stopped(true);
+    g_muted = prev_mute;
+
+    tcxo_status_t ts;
+    tcxo_ctrl_get_status(&ts);
+    if (ts.ext_tcxo_detected) {
+        event_log_push(EVT_INFO, EVT_POST_TCXO_OK, (uint16_t)(ts.measured_gpin0_khz / 10u));
+    } else {
+        event_log_push(EVT_WARN, EVT_POST_TCXO_FALLBACK, (uint16_t)(ts.measured_gpin0_khz / 10u));
+    }
+    return ts.ext_tcxo_detected;
 }
 
 void audio_engine_set_auto_fs(bool enabled) {
@@ -1100,7 +1206,82 @@ bool audio_engine_poll_control(void) {
 
 void audio_engine_set_mute(bool muted) {
     g_muted = muted;
-    gpio_put(DSPMAX_MUTE_RELAY_PIN, !muted);
+    if (muted) {
+        relay_drop(); /* Mute sofort; Freigabe erst verzoegert ueber den Supervisor */
+    }
+}
+
+void audio_engine_flash_guard(bool begin) {
+    if (begin) {
+        g_flash_busy = true;
+        relay_drop();
+        g_muted = true;
+        sleep_ms(100); /* 12-ms-Gain-Rampe sicher auf < -60 dB abklingen lassen */
+    } else {
+        g_flash_busy = false;
+    }
+}
+
+/* Supervisor: Relais-Freigabe + Laufzeit-Events (nicht-zeitkritisch, Core 0 / main) */
+void audio_engine_poll_supervisor(void) {
+    const bool siggen_on = (g_cfg.input_source == DSPMAX_INPUT_SIGGEN) &&
+                           (g_siggen.cfg.wave != SIGGEN_WAVE_OFF);
+    const bool is_i2s    = (g_cfg.input_source == DSPMAX_INPUT_I2S_SLAVE);
+    const bool locked    = g_rx_locked;
+
+    /* 1. FIFO-Fehler (koalesziert pro Aufruf, kein Event-Flooding) */
+    const uint32_t ur = g_underruns;
+    const uint32_t orr = g_overruns;
+    if (ur != g_sup_underruns) {
+        const uint32_t d = ur - g_sup_underruns;
+        if (is_i2s && g_sup_fs_seen != 0u) {
+            event_log_push(EVT_WARN, EVT_FIFO_UNDERRUN, (uint16_t)((d > 0xFFFFu) ? 0xFFFFu : d));
+        }
+        g_sup_underruns = ur;
+    }
+    if (orr != g_sup_overruns) {
+        const uint32_t d = orr - g_sup_overruns;
+        event_log_push(EVT_WARN, EVT_FIFO_OVERRUN, (uint16_t)((d > 0xFFFFu) ? 0xFFFFu : d));
+        g_sup_overruns = orr;
+    }
+
+    /* 2. Lock-Uebergaenge & Signalverlust */
+    if (is_i2s && locked && !g_sup_locked) {
+        event_log_push(EVT_INFO, EVT_I2S_LOCKED, (uint16_t)audio_dma_rx_level_frames(&g_audio_dma));
+    }
+    g_sup_locked = locked;
+
+    const uint32_t det_fs = g_detected_fs_hz;
+    if (is_i2s && g_sup_fs_seen != 0u && det_fs == 0u) {
+        event_log_push(EVT_WARN, EVT_I2S_LOST, 0u);
+    }
+    g_sup_fs_seen = is_i2s ? det_fs : 0u;
+
+    /* 3. Relais: Freigabe erst nach RELAY_RELEASE_DELAY_MS stabilem Signal, Abfall sofort */
+    const bool sig_ok = !g_flash_busy && !g_muted && (siggen_on || (is_i2s && locked));
+    if (!sig_ok) {
+        if (g_relay_on && !g_muted && !g_flash_busy) {
+            g_auto_muted = true;
+            event_log_push(EVT_WARN, EVT_MUTE_AUTO, 1u);
+        }
+        if (g_relay_on) {
+            relay_drop();
+        }
+        g_sig_ok_prev = false;
+        return;
+    }
+    if (!g_sig_ok_prev) {
+        g_sig_ok_prev  = true;
+        g_sig_ok_since = make_timeout_time_ms(RELAY_RELEASE_DELAY_MS);
+    }
+    if (!g_relay_on && time_reached(g_sig_ok_since)) {
+        gpio_put(DSPMAX_MUTE_RELAY_PIN, true);
+        g_relay_on = true;
+        if (g_auto_muted) {
+            g_auto_muted = false;
+            event_log_push(EVT_INFO, EVT_MUTE_AUTO, 0u);
+        }
+    }
 }
 
 void audio_engine_set_volume_step(uint8_t step) {
@@ -1243,6 +1424,8 @@ void audio_engine_get_status(audio_engine_status_t *out_status) {
     out_status->hw_mclk_active    = g_hw_mclk_active;
     out_status->rx_locked         = g_rx_locked;
     out_status->muted             = g_muted;
+    out_status->relay_on          = g_relay_on;
+    out_status->measured_tcxo_khz = tcxo.measured_gpin0_khz;
     restore_interrupts(save);
 
     /* Ende-zu-Ende-Latenz in ms: De-Jitter-FIFO + FIR-Gruppenlaufzeit + TX-Ping-Pong/PIO */
@@ -1251,5 +1434,7 @@ void audio_engine_get_status(audio_engine_status_t *out_status) {
                                    : (float)(out_status->rx_locked ? rx_lvl : AUDIO_DMA_RX_TARGET_FRAMES);
     const float fir_samples  = dspmax_filter_group_delay_samples(flt, osr);
     const float tx_samples   = (2.0f * (float)blk_in) + (8.0f / (float)((osr > 0u) ? osr : 1u));
-    out_status->latency_ms   = (1000.0f * (fifo_samples + fir_samples + tx_samples)) / (float)fs_hz;
+    out_status->latency_ms   = (fs_hz > 0u)
+                                   ? (1000.0f * (fifo_samples + fir_samples + tx_samples)) / (float)fs_hz
+                                   : 0.0f;
 }

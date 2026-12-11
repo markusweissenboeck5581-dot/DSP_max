@@ -349,9 +349,41 @@ static void parse_line(const char *line, uart_cmd_t *cmd) {
             cmd->arg.clk_mode = DSPMAX_CLK_ASYNC_VCXO;
             return;
         }
-        if (strcmp(tok2, "sync") == 0 || strcmp(tok2, "slave") == 0 || strcmp(tok2, "int") == 0) {
+        if (strcmp(tok2, "sync") == 0 || strcmp(tok2, "slave") == 0) {
             cmd->id           = UART_CMD_SET_CLK_MODE;
             cmd->arg.clk_mode = DSPMAX_CLK_SYNC_SLAVE;
+            return;
+        }
+        if ((strcmp(tok2, "src") == 0 || strcmp(tok2, "source") == 0) && tok3 != NULL) {
+            static const cmd_map_entry_t k_src_map[] = {
+                { "auto", DSPMAX_CLK_SRC_AUTO },
+                { "int",  DSPMAX_CLK_SRC_INTERNAL }, { "internal", DSPMAX_CLK_SRC_INTERNAL }, { "pll", DSPMAX_CLK_SRC_INTERNAL },
+                { "ext",  DSPMAX_CLK_SRC_EXT_TCXO }, { "tcxo",     DSPMAX_CLK_SRC_EXT_TCXO }
+            };
+            if (lookup_map(k_src_map, sizeof(k_src_map) / sizeof(k_src_map[0]), tok3, &val)) {
+                cmd->id             = UART_CMD_SET_CLK_SOURCE;
+                cmd->arg.clk_source = (dspmax_clk_source_t)val;
+                return;
+            }
+        }
+        if (strcmp(tok2, "bw") == 0 && tok3 != NULL) {
+            static const cmd_map_entry_t k_bw_map[] = {
+                { "slow",   DSPMAX_VCXO_BW_SLOW   }, { "low",  DSPMAX_VCXO_BW_SLOW   },
+                { "normal", DSPMAX_VCXO_BW_NORMAL }, { "norm", DSPMAX_VCXO_BW_NORMAL }, { "mid", DSPMAX_VCXO_BW_NORMAL },
+                { "fast",   DSPMAX_VCXO_BW_FAST   }, { "high", DSPMAX_VCXO_BW_FAST   }
+            };
+            if (lookup_map(k_bw_map, sizeof(k_bw_map) / sizeof(k_bw_map[0]), tok3, &val)) {
+                cmd->id          = UART_CMD_SET_VCXO_BW;
+                cmd->arg.vcxo_bw = (dspmax_vcxo_bw_t)val;
+                return;
+            }
+        }
+        if (strcmp(tok2, "mclk") == 0 && tok3 != NULL && parse_on_off(tok3, &cmd->arg.flag)) {
+            cmd->id = UART_CMD_SET_MCLK_OUT;
+            return;
+        }
+        if (strcmp(tok2, "rescan") == 0 || strcmp(tok2, "scan") == 0) {
+            cmd->id = UART_CMD_TCXO_RESCAN;
             return;
         }
     } else if (strcmp(tok1, "dither") == 0 && parse_on_off(tok2, &cmd->arg.flag)) {
@@ -460,7 +492,8 @@ void uart_parser_print_help(void) {
     printf("                               : Dual DEM-Takt (bezogen auf Fs) & +/-10 Hz Spread\n");
     printf("  fs     <44100|48000|88200|96000|176400|192000> | fs auto <on|off>\n");
     printf("                               : Abtastrate + Dual-TCXO-Familie (22,58/24,58 MHz)\n");
-    printf("  clk    <async|sync>          : Taktkopplung (async=VCXO, sync=Ganzzahl-Teiler)\n");
+    printf("  clk    <async|sync> | clk src <auto|int|ext> | clk bw <slow|normal|fast>\n");
+    printf("         clk mclk <on|off> | clk rescan : Clocking, Int-PLL, VCXO & MCLK GP13\n");
     printf("  vol    <0..100|-80..0dB|max|dim|mute>\n");
     printf("                               : 64-Bit Lautstaerke (max = -4 dB ISO-Headroom @ OSR)\n");
     printf("  pot    <status|cal min|max|mid|reset>\n");

@@ -92,7 +92,6 @@ target_compile_options(DSP_max PRIVATE
 target_link_libraries(DSP_max
         pico_stdlib
         pico_multicore
-        pico_flash
 )
 
 # Add the standard include files to the build

@@ -159,6 +159,18 @@ typedef enum {
     DSPMAX_CLK_SYNC_SLAVE = 1   /* Synchron/Slave-Quelle: fester Ganzzahl-Teiler (0 ppm, 0 Frac-Jitter) */
 } dspmax_clk_mode_t;
 
+typedef enum {
+    DSPMAX_CLK_SRC_AUTO     = 0, /* Auto: ext. Dual-TCXO falls vorhanden, sonst Int-PLL/VCXO */
+    DSPMAX_CLK_SRC_INTERNAL = 1, /* Nur interne RP2350-PLL + Soft-VCXO (TCXO-OEs dauerhaft AUS) */
+    DSPMAX_CLK_SRC_EXT_TCXO = 2  /* Externer Dual-TCXO bevorzugt (Warnung falls fehlend) */
+} dspmax_clk_source_t;
+
+typedef enum {
+    DSPMAX_VCXO_BW_SLOW   = 0,  /* Langsam / minimaler Jitter (0,5x PI-Bandbreite) */
+    DSPMAX_VCXO_BW_NORMAL = 1,  /* Ausgewogen (1,0x PI-Bandbreite, Standard) */
+    DSPMAX_VCXO_BW_FAST   = 2   /* Schnell / hohes Tracking fuer starke Drift (2,0x) */
+} dspmax_vcxo_bw_t;
+
 typedef struct {
     dspmax_input_source_t input_source;
     dspmax_filter_mode_t  filter_mode;
@@ -170,7 +182,10 @@ typedef struct {
     bool                  slew_limit;     /* false = OFF (FAST/12mA), true = LIM (SLOW 2/4mA) */
     dspmax_dem_mode_t     dem_mode;       /* Dual-DEM-Takt (OFF, 1/8 .. 3x Fs) */
     dspmax_dem_spread_t   dem_spread;     /* Spread-DEM (OFF / SIN / COS, +/- 10 Hz) */
+    dspmax_clk_source_t   clk_source;     /* AUTO / INTERNAL (Int-PLL) / EXT_TCXO */
     dspmax_clk_mode_t     clk_mode;       /* ASYNC (Soft-VCXO) vs. SYNC (fester Ganzzahl-Teiler) */
+    dspmax_vcxo_bw_t      vcxo_bw;        /* Soft-VCXO PI-Regelbandbreite (SLOW/NORMAL/FAST) */
+    bool                  mclk_out_enabled; /* MCLK-Ausgang auf GPIO 13 ein/aus */
     bool                  auto_fs;        /* Automatische Eingangsfamilien-/Samplerate-Erkennung */
     uint8_t               volume_step;    /* 0 (Mute) .. 100 (Max) */
     uint32_t              sample_rate_hz; /* 44100, 48000, 88200, 96000, 176400, oder 192000 */
@@ -178,20 +193,23 @@ typedef struct {
 
 /* Sicherer Standard-Initializer gegen uninitialisierte / ungueltige Null-Felder */
 #define DSPMAX_RUNTIME_CONFIG_DEFAULT {              \
-    .input_source   = DSPMAX_INPUT_I2S_SLAVE,        \
-    .filter_mode    = DSPMAX_FILTER_SHARP,           \
-    .dac_mode       = DSPMAX_DAC_BURRBROWN_24,       \
-    .osr_factor     = DSPMAX_OSR_8X,                 \
-    .output_bits    = 24u,                           \
-    .dither_enabled = true,                          \
-    .shaper_order   = DSPMAX_SHAPER_1ST,             \
-    .slew_limit     = true,                          \
-    .dem_mode       = DSPMAX_DEM_OFF,                \
-    .dem_spread     = DSPMAX_DEM_SPREAD_OFF,         \
-    .clk_mode       = DSPMAX_CLK_ASYNC_VCXO,         \
-    .auto_fs        = true,                          \
-    .volume_step    = DSPMAX_VOL_DEFAULT_STEP,       \
-    .sample_rate_hz = DSPMAX_DEFAULT_FS_HZ           \
+    .input_source     = DSPMAX_INPUT_I2S_SLAVE,      \
+    .filter_mode      = DSPMAX_FILTER_SHARP,         \
+    .dac_mode         = DSPMAX_DAC_BURRBROWN_24,     \
+    .osr_factor       = DSPMAX_OSR_8X,               \
+    .output_bits      = 24u,                         \
+    .dither_enabled   = true,                        \
+    .shaper_order     = DSPMAX_SHAPER_1ST,           \
+    .slew_limit       = true,                        \
+    .dem_mode         = DSPMAX_DEM_OFF,              \
+    .dem_spread       = DSPMAX_DEM_SPREAD_OFF,       \
+    .clk_source       = DSPMAX_CLK_SRC_AUTO,         \
+    .clk_mode         = DSPMAX_CLK_ASYNC_VCXO,       \
+    .vcxo_bw          = DSPMAX_VCXO_BW_NORMAL,       \
+    .mclk_out_enabled = true,                        \
+    .auto_fs          = true,                        \
+    .volume_step      = DSPMAX_VOL_DEFAULT_STEP,     \
+    .sample_rate_hz   = DSPMAX_DEFAULT_FS_HZ         \
 }
 
 #endif /* DSPMAX_CONFIG_H */
