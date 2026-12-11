@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Markus Weissenböck */
+/* SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial */
+
 /* ============================================================================
  * DSPMax - 10k Linear-Potentiometer ueber RP2350 ADC (12-Bit, 0..4095)
  * ============================================================================ */

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Markus Weissenböck */
+/* SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial */
+
 /* ============================================================================
  * DSPMax - 64-Bit-Double 3-stufige FIR-Filterengine & 0./1./2.-Ordnung-Shaper
  *

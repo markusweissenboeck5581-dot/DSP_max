@@ -1,3 +1,6 @@
+; SPDX-FileCopyrightText: 2026 Markus Weissenböck
+; SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial
+
 ; =============================================================================
 ; DSPMax - Philips TDA1387 Dual-Mono Balanced I2S Ausgang (16 Bit, bis 8x OSR)
 ;

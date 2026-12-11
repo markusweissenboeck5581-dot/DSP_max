@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Markus Weissenböck
+# SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial
+
 # Generated Cmake Pico project file
 
 cmake_minimum_required(VERSION 3.13)

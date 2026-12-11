@@ -1,3 +1,6 @@
+; SPDX-FileCopyrightText: 2026 Markus Weissenböck
+; SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial
+
 ; =============================================================================
 ; DSPMax - Synchroner Dual-DEM-Oszillator (PIO2 SM0, fuer 1x oder 2x TDA1541A)
 ;

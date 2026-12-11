@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Markus Weissenböck */
+/* SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial */
+
 /* ============================================================================
  * DSPMax - Deterministische Event- & Error-Engine (SRAM-Ringpuffer)
  * ============================================================================ */

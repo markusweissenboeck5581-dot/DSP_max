@@ -1,3 +1,6 @@
+; SPDX-FileCopyrightText: 2026 Markus Weissenböck
+; SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial
+
 ; =============================================================================
 ; DSPMax - Hardware I2S-LRCLK Perioden- & Samplerate-Detektor (PIO2 SM1)
 ;

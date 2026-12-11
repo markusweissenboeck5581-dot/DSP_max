@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Markus Weissenböck */
+/* SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial */
+
 /* ============================================================================
  * DSPMax - Nicht-blockierender USART-Zeilenempfaenger & Befehls-Parser
  *
@@ -382,6 +385,15 @@ static void parse_line(const char *line, uart_cmd_t *cmd) {
             cmd->id = UART_CMD_SET_MCLK_OUT;
             return;
         }
+        if (strcmp(tok2, "fifo") == 0 && tok3 != NULL) {
+            long f = 0;
+            if (parse_strict_long(tok3, NULL, &f) &&
+                (f == 64 || f == 128 || f == 256 || f == 1024 || f == 2048)) {
+                cmd->id              = UART_CMD_SET_FIFO_TARGET;
+                cmd->arg.fifo_frames = (uint16_t)f;
+                return;
+            }
+        }
         if (strcmp(tok2, "rescan") == 0 || strcmp(tok2, "scan") == 0) {
             cmd->id = UART_CMD_TCXO_RESCAN;
             return;
@@ -493,7 +505,7 @@ void uart_parser_print_help(void) {
     printf("  fs     <44100|48000|88200|96000|176400|192000> | fs auto <on|off>\n");
     printf("                               : Abtastrate + Dual-TCXO-Familie (22,58/24,58 MHz)\n");
     printf("  clk    <async|sync> | clk src <auto|int|ext> | clk bw <slow|normal|fast>\n");
-    printf("         clk mclk <on|off> | clk rescan : Clocking, Int-PLL, VCXO & MCLK GP13\n");
+    printf("         clk mclk <on|off> | clk fifo <64|128|256|1024|2048> | clk rescan\n");
     printf("  vol    <0..100|-80..0dB|max|dim|mute>\n");
     printf("                               : 64-Bit Lautstaerke (max = -4 dB ISO-Headroom @ OSR)\n");
     printf("  pot    <status|cal min|max|mid|reset>\n");

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Markus Weissenböck */
+/* SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial */
+
 /* ============================================================================
  * DSPMax - Audio-Engine (PIO0 RX/MCLK, PIO1 DAC-TX, PIO2 DEM/LRCLK, Dual-Core FIR)
  *
@@ -412,15 +415,15 @@ static void __not_in_flash_func(audio_tx_block_fill_cb)(uint32_t *block, uint32_
         /* 1. Pre-Fill-Phase: digitale Stille ausgeben (Offset Binary = Mittenpegel!) */
         if (!g_rx_locked) {
             pack_osr_block_for_dac(block_cfg.dac_mode, osr_n, k_zero, k_zero, block);
-            if (level >= AUDIO_DMA_RX_TARGET_FRAMES) {
+            if (level >= g_audio_dma.rx_target_frames) {
                 g_rx_locked = true;
                 soft_vcxo_reset(&g_vcxo);
             }
             return;
         }
 
-        /* 2. Underrun- / Overrun-Erkennung -> sauberer Re-Lock (128-Frame Low-Latency-Ring) */
-        if (level < frames || level > (AUDIO_DMA_RX_RING_FRAMES - 12u)) {
+        /* 2. Underrun- / Overrun-Erkennung -> sauberer Re-Lock (32-KB Hardware-Ring) */
+        if (level < frames || level > (AUDIO_DMA_RX_RING_FRAMES - 16u)) {
             if (level < frames) {
                 g_underruns++;
             } else {
@@ -835,6 +838,11 @@ void audio_engine_init(const dspmax_runtime_config_t *initial_cfg) {
     if (g_cfg.volume_step > DSPMAX_VOL_STEPS_MAX) {
         g_cfg.volume_step = DSPMAX_VOL_STEPS_MAX;
     }
+    if (g_cfg.fifo_target_frames != 64u && g_cfg.fifo_target_frames != 128u &&
+        g_cfg.fifo_target_frames != 256u && g_cfg.fifo_target_frames != 1024u &&
+        g_cfg.fifo_target_frames != 2048u) {
+        g_cfg.fifo_target_frames = DSPMAX_FIFO_DEFAULT_FRAMES;
+    }
     dspmax_channel_init(&g_ch_left,  0x12345678u);
     dspmax_channel_init(&g_ch_right, 0x87654321u);
 
@@ -876,6 +884,7 @@ void audio_engine_init(const dspmax_runtime_config_t *initial_cfg) {
                    g_dac_pio, g_sm_dac, g_sm_dac_inv,
                    dac_mode_tx_block_words(g_cfg.dac_mode, g_block_osr_samples),
                    (g_cfg.dac_mode == DSPMAX_DAC_TDA1541_SIM_BAL));
+    audio_dma_set_rx_target_frames(&g_audio_dma, g_cfg.fifo_target_frames);
 
     pio_sm_set_enabled(g_rx_pio, g_sm_i2s_in, true);
 
@@ -1097,6 +1106,30 @@ void audio_engine_set_mclk_out(bool enabled) {
     g_cfg.mclk_out_enabled = enabled;
     apply_dac_and_dma_reconfig_stopped(false);
     g_muted = prev_mute;
+}
+
+bool audio_engine_set_fifo_target(uint16_t target_frames) {
+    if (target_frames != 64u && target_frames != 128u &&
+        target_frames != 256u && target_frames != 1024u &&
+        target_frames != 2048u) {
+        return false;
+    }
+    relay_drop();
+    const bool prev_mute = g_muted;
+    g_muted = true;
+    sleep_ms(16);
+
+    uint32_t save = save_and_disable_interrupts();
+    g_cfg.fifo_target_frames = target_frames;
+    audio_dma_set_rx_target_frames(&g_audio_dma, target_frames);
+    g_rx_locked      = false;
+    g_vcxo_frame_acc = 0u;
+    audio_dma_rx_reset_read_ptr(&g_audio_dma);
+    soft_vcxo_reset(&g_vcxo);
+    restore_interrupts(save);
+
+    g_muted = prev_mute;
+    return true;
 }
 
 bool audio_engine_rescan_tcxo(void) {
@@ -1429,9 +1462,10 @@ void audio_engine_get_status(audio_engine_status_t *out_status) {
     restore_interrupts(save);
 
     /* Ende-zu-Ende-Latenz in ms: De-Jitter-FIFO + FIR-Gruppenlaufzeit + TX-Ping-Pong/PIO */
+    const uint32_t rx_tgt = audio_dma_get_rx_target_frames(&g_audio_dma);
     const float fifo_samples = (in == DSPMAX_INPUT_SIGGEN)
                                    ? 0.0f
-                                   : (float)(out_status->rx_locked ? rx_lvl : AUDIO_DMA_RX_TARGET_FRAMES);
+                                   : (float)(out_status->rx_locked ? rx_lvl : rx_tgt);
     const float fir_samples  = dspmax_filter_group_delay_samples(flt, osr);
     const float tx_samples   = (2.0f * (float)blk_in) + (8.0f / (float)((osr > 0u) ? osr : 1u));
     out_status->latency_ms   = (fs_hz > 0u)

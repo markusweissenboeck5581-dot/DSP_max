@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Markus Weissenböck */
+/* SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial */
+
 #ifndef DSPMAX_VOLUME_POT_H
 #define DSPMAX_VOLUME_POT_H
 

@@ -1,3 +1,6 @@
+; SPDX-FileCopyrightText: 2026 Markus Weissenböck
+; SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial
+
 ; =============================================================================
 ; DSPMax - I2S Slave Receiver (Philips I2S, 64 BCK pro Frame, MSB first)
 ;

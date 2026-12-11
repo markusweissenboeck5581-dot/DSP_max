@@ -1,3 +1,6 @@
+; SPDX-FileCopyrightText: 2026 Markus Weissenböck
+; SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial
+
 ; =============================================================================
 ; DSPMax - Simultaner Burr-Brown Right-Justified Ausgang (24 / 20 / 18 / 16 Bit)
 ;

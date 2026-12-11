@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Markus Weissenböck */
+/* SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial */
+
 /* ============================================================================
  * DSPMax - Dual-TCXO Taktsteuerung (Break-Before-Make OE + RP2350 FC0 + GPOUT0)
  * ============================================================================ */

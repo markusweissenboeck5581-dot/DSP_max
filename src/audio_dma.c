@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Markus Weissenböck */
+/* SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial */
+
 /* ============================================================================
  * DSPMax - DMA-Treiber (Endlos-RX-Ring + dynamisches TX-Ping-Pong, optional
  *          synchrones !DATA-Spiegel-Ping-Pong fuer TDA1541_SIM_BAL)
@@ -103,6 +106,7 @@ void audio_dma_init(audio_dma_t *dma,
                     uint32_t initial_tx_words, bool enable_inv) {
     memset(dma, 0, sizeof(*dma));
     memset(g_rx_ring_buf, 0, sizeof(g_rx_ring_buf));
+    dma->rx_target_frames = AUDIO_DMA_RX_TARGET_FRAMES;
     g_dma_ctx = dma;
 
     /* --- RX: Endlos-Ringtransfer PIO0-RX-FIFO -> g_rx_ring_buf --- */
@@ -182,7 +186,23 @@ uint32_t __not_in_flash_func(audio_dma_rx_level_frames)(const audio_dma_t *dma) 
 }
 
 int32_t __not_in_flash_func(audio_dma_rx_level_error)(const audio_dma_t *dma) {
-    return (int32_t)audio_dma_rx_level_frames(dma) - (int32_t)AUDIO_DMA_RX_TARGET_FRAMES;
+    return (int32_t)audio_dma_rx_level_frames(dma) - (int32_t)dma->rx_target_frames;
+}
+
+void audio_dma_set_rx_target_frames(audio_dma_t *dma, uint32_t target_frames) {
+    if (!dma) {
+        return;
+    }
+    if (target_frames < 32u) {
+        target_frames = 32u;
+    } else if (target_frames > (AUDIO_DMA_RX_RING_FRAMES / 2u)) {
+        target_frames = AUDIO_DMA_RX_RING_FRAMES / 2u;
+    }
+    dma->rx_target_frames = target_frames;
+}
+
+uint32_t audio_dma_get_rx_target_frames(const audio_dma_t *dma) {
+    return dma ? dma->rx_target_frames : AUDIO_DMA_RX_TARGET_FRAMES;
 }
 
 void __not_in_flash_func(audio_dma_rx_reset_read_ptr)(audio_dma_t *dma) {

@@ -1,3 +1,6 @@
+; SPDX-FileCopyrightText: 2026 Markus Weissenböck
+; SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial
+
 ; =============================================================================
 ; DSPMax - Sony CXD1244S / Bram Jacobse Overlap-Staggered 8Fs I2S (2x TDA1541A)
 ;

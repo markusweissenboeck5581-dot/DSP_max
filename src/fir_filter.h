@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Markus Weissenböck */
+/* SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial */
+
 #ifndef DSPMAX_FIR_FILTER_H
 #define DSPMAX_FIR_FILTER_H
 

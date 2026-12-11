@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Markus Weissenböck */
+/* SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial */
+
 #ifndef DSPMAX_AUDIO_ENGINE_H
 #define DSPMAX_AUDIO_ENGINE_H
 
@@ -47,6 +50,7 @@ void    audio_engine_set_clk_source(dspmax_clk_source_t src);
 void    audio_engine_set_clk_mode(dspmax_clk_mode_t mode);
 void    audio_engine_set_vcxo_bw(dspmax_vcxo_bw_t bw);
 void    audio_engine_set_mclk_out(bool enabled);
+bool    audio_engine_set_fifo_target(uint16_t target_frames);
 bool    audio_engine_rescan_tcxo(void);
 void    audio_engine_set_auto_fs(bool enabled);
 void    audio_engine_set_mute(bool muted);

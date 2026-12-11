@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Markus Weissenböck */
+/* SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial */
+
 /* ============================================================================
  * DSPMax - SSD1309 128x64 I2C OLED Treiber mit integriertem 5x7-ASCII-Font
  * ============================================================================ */

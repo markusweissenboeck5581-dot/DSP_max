@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Markus Weissenböck */
+/* SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial */
+
 #ifndef DSPMAX_AUDIO_DMA_H
 #define DSPMAX_AUDIO_DMA_H
 
@@ -6,15 +9,15 @@
 #include "hardware/pio.h"
 #include "dspmax_config.h"
 
-/* Low-Latency De-Jittering RX-Ringpuffer fuer < 4 ms Gesamtlatenz:
- *   256 Worte = 128 Stereo-Frames = 1024 Byte (2^10, Hardware-Ring-Alignment)
- *   Soll-Fuellstand = 64 Frames (1,45 ms @ 44,1 kHz | 0,67 ms @ 96 kHz | 0,33 ms @ 192 kHz)
- *   -> Gesamtlatenz inkl. 255-Tap-FIR & TX-Ping-Pong: max. 3,25 ms @ 44,1 kHz (< 4 ms!) */
-#define AUDIO_DMA_RX_RING_BITS      10u
+/* Konfigurierbarer De-Jittering RX-Ringpuffer (physisch 32 KB Hardware-Ring):
+ *   8192 Worte = 4096 Stereo-Frames = 32768 Byte (2^15, RP2350 DMA Ring-Alignment)
+ *   Soll-Fuellstand zur Laufzeit waehlbar: 64 / 128 / 256 / 1024 / 2048 Frames
+ *   -> Default 64 Frames: max. 3,25 ms Gesamtlatenz @ 44,1 kHz (< 4 ms!) */
+#define AUDIO_DMA_RX_RING_BITS      15u
 #define AUDIO_DMA_RX_RING_BYTES     (1u << AUDIO_DMA_RX_RING_BITS)
 #define AUDIO_DMA_RX_RING_WORDS     (AUDIO_DMA_RX_RING_BYTES / sizeof(int32_t))
 #define AUDIO_DMA_RX_RING_FRAMES    (AUDIO_DMA_RX_RING_WORDS / 2u)
-#define AUDIO_DMA_RX_TARGET_FRAMES  (AUDIO_DMA_RX_RING_FRAMES / 2u)
+#define AUDIO_DMA_RX_TARGET_FRAMES  DSPMAX_FIFO_DEFAULT_FRAMES
 
 /* TX-Block: maximal 64 Worte (32 OSR-Samples x 64 Bit / 32 bei 8x TDA1387_BAL).
  * Bei BurrBrown_24: max. 48 Worte; bei 16-Bit-Modi: 32 Worte. */
@@ -26,6 +29,7 @@ typedef void (*audio_dma_fill_cb_t)(uint32_t *block, uint32_t block_words);
 typedef struct {
     int      rx_chan;           /* Endlos-Kanal PIO0-RX -> Ringpuffer */
     uint32_t rx_read_frame;     /* Software-Lesezeiger (Frames) */
+    uint32_t rx_target_frames;  /* Laufzeit-Sollfuellstand (64..2048 Frames) */
     int      tx_chan[2];        /* Verkettete Ping-Pong-Kanaele fuer PIO1 SM0 (DATA+) */
     int      tx_inv_chan[2];    /* Optionale Ping-Pong-Kanaele fuer PIO1 SM1 (!DATA) */
     bool     tx_inv_enabled;
@@ -47,6 +51,8 @@ void     audio_dma_reconfigure_tx(audio_dma_t *dma, PIO tx_pio,
 
 uint32_t audio_dma_rx_level_frames(const audio_dma_t *dma);
 int32_t  audio_dma_rx_level_error(const audio_dma_t *dma);
+void     audio_dma_set_rx_target_frames(audio_dma_t *dma, uint32_t target_frames);
+uint32_t audio_dma_get_rx_target_frames(const audio_dma_t *dma);
 void     audio_dma_rx_reset_read_ptr(audio_dma_t *dma);
 void     audio_dma_rx_read_frame(audio_dma_t *dma, int32_t *out_left, int32_t *out_right);
 

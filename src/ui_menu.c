@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Markus Weissenböck */
+/* SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial */
+
 /* ============================================================================
  * DSPMax - Vereinheitlichte Bedienmenue-Statemachine (SSD1309 + Encoder + USART)
  *
@@ -170,7 +173,7 @@ static uint8_t menu_item_count(menu_state_t s) {
         case MENU_STATE_SIGGEN_PARAMS: return 10u; /* 9 Presets + Zurueck */
         case MENU_STATE_DEM:           return 9u;  /* OFF, 1/8..3x, Spread-DEM + Zurueck */
         case MENU_STATE_SLEW:          return 3u;  /* OFF, LIM + Zurueck */
-        case MENU_STATE_CLOCKING:      return 8u;  /* 6 Optionen + Statuszeile + Zurueck */
+        case MENU_STATE_CLOCKING:      return 9u;  /* 7 Optionen + Statuszeile + Zurueck */
         default:                       return 0u;
     }
 }
@@ -334,12 +337,15 @@ static void menu_item_label(menu_state_t s, uint8_t idx, char *buf, size_t len) 
                     snprintf(buf, len, " VCXO BW: %s", vcxo_bw_short(cfg.vcxo_bw));
                     break;
                 case 3u:
-                    snprintf(buf, len, " MCLK GP13: %s", cfg.mclk_out_enabled ? "ON" : "OFF");
+                    snprintf(buf, len, " FIFO: %u Fr", (unsigned)cfg.fifo_target_frames);
                     break;
                 case 4u:
-                    snprintf(buf, len, " Auto-Fs: %s", cfg.auto_fs ? "ON" : "OFF");
+                    snprintf(buf, len, " MCLK GP13: %s", cfg.mclk_out_enabled ? "ON" : "OFF");
                     break;
                 case 5u:
+                    snprintf(buf, len, " Auto-Fs: %s", cfg.auto_fs ? "ON" : "OFF");
+                    break;
+                case 6u:
                     snprintf(buf, len, " > TCXO Re-Scan");
                     break;
                 default:
@@ -1148,14 +1154,28 @@ static void menu_activate_item(uint8_t idx, bool echo_uart) {
                 audio_engine_set_vcxo_bw(next);
                 printf("OK: VCXO Bandbreite = %s\n", vcxo_bw_short(next));
             } else if (idx == 3u) {
+                static const uint16_t k_fifo_presets[5] = { 64u, 128u, 256u, 1024u, 2048u };
+                uint16_t next = 64u;
+                for (uint32_t i = 0u; i < 5u; ++i) {
+                    if (k_fifo_presets[i] == cfg.fifo_target_frames) {
+                        next = k_fifo_presets[(i + 1u) % 5u];
+                        break;
+                    }
+                }
+                (void)audio_engine_set_fifo_target(next);
+                audio_engine_status_t st;
+                audio_engine_get_status(&st);
+                printf("OK: RX-FIFO = %u Frames (Latenz ca. %.2f ms)\n",
+                       (unsigned)next, (double)st.latency_ms);
+            } else if (idx == 4u) {
                 const bool next = !cfg.mclk_out_enabled;
                 audio_engine_set_mclk_out(next);
                 printf("OK: MCLK Ausgang GP13 = %s\n", next ? "ON" : "OFF");
-            } else if (idx == 4u) {
+            } else if (idx == 5u) {
                 const bool next = !cfg.auto_fs;
                 audio_engine_set_auto_fs(next);
                 printf("OK: Auto-Fs = %s\n", next ? "ON" : "OFF");
-            } else if (idx == 5u) {
+            } else if (idx == 6u) {
                 const bool ok = audio_engine_rescan_tcxo();
                 audio_engine_status_t st;
                 audio_engine_get_status(&st);
@@ -1354,6 +1374,15 @@ static void handle_uart_cmd(const uart_cmd_t *cmd) {
         case UART_CMD_SET_MCLK_OUT:
             audio_engine_set_mclk_out(cmd->arg.flag);
             printf("OK: MCLK Ausgang GP13 = %s\n", cmd->arg.flag ? "ON" : "OFF");
+            g_oled_dirty = true;
+            break;
+        case UART_CMD_SET_FIFO_TARGET:
+            if (audio_engine_set_fifo_target(cmd->arg.fifo_frames)) {
+                audio_engine_status_t st;
+                audio_engine_get_status(&st);
+                printf("OK: RX-FIFO = %u Frames (Latenz ca. %.2f ms)\n",
+                       (unsigned)cmd->arg.fifo_frames, (double)st.latency_ms);
+            }
             g_oled_dirty = true;
             break;
         case UART_CMD_TCXO_RESCAN: {

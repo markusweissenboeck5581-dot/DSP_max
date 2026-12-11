@@ -1,3 +1,6 @@
+; SPDX-FileCopyrightText: 2026 Markus Weissenböck
+; SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial
+
 ; =============================================================================
 ; DSPMax - Lock-Step Invertierter Daten-Ausgang (!DATA_L, !DATA_R) fuer PIO1 SM1
 ;

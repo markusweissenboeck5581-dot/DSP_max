@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Markus Weissenböck */
+/* SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial */
+
 #ifndef DSPMAX_UART_PARSER_H
 #define DSPMAX_UART_PARSER_H
 
@@ -40,6 +43,7 @@ typedef enum {
     UART_CMD_SET_CLK_SOURCE,    /* clk src <auto|int|ext> */
     UART_CMD_SET_VCXO_BW,       /* clk bw <slow|normal|fast> */
     UART_CMD_SET_MCLK_OUT,      /* clk mclk <on|off> */
+    UART_CMD_SET_FIFO_TARGET,   /* clk fifo <64|128|256|1024|2048> */
     UART_CMD_TCXO_RESCAN,       /* clk rescan */
     UART_CMD_SET_VOL_STEP,      /* vol <0..100 | max | dim | mute> */
     UART_CMD_SET_VOL_DB,        /* vol <-XX.X[dB]> */
@@ -69,6 +73,7 @@ typedef struct {
         uint8_t               osr;
         uint8_t               shaper;
         uint8_t               vol_step;
+        uint16_t              fifo_frames;
         uint8_t               pot_op; /* 0=status, 1=min, 2=max, 3=mid, 4=reset */
         uint32_t              fs_hz;
         bool                  flag;

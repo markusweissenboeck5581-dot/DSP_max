@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Markus Weissenböck */
+/* SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial */
+
 #ifndef DSPMAX_CONFIG_H
 #define DSPMAX_CONFIG_H
 
@@ -171,6 +174,9 @@ typedef enum {
     DSPMAX_VCXO_BW_FAST   = 2   /* Schnell / hohes Tracking fuer starke Drift (2,0x) */
 } dspmax_vcxo_bw_t;
 
+/* --- Konfigurierbarer De-Jittering RX-FIFO Soll-Fuellstand (Frames) --- */
+#define DSPMAX_FIFO_DEFAULT_FRAMES  64u     /* Ultra-Low (< 4 ms Gesamtlatenz @ 44,1 kHz) */
+
 typedef struct {
     dspmax_input_source_t input_source;
     dspmax_filter_mode_t  filter_mode;
@@ -186,30 +192,32 @@ typedef struct {
     dspmax_clk_mode_t     clk_mode;       /* ASYNC (Soft-VCXO) vs. SYNC (fester Ganzzahl-Teiler) */
     dspmax_vcxo_bw_t      vcxo_bw;        /* Soft-VCXO PI-Regelbandbreite (SLOW/NORMAL/FAST) */
     bool                  mclk_out_enabled; /* MCLK-Ausgang auf GPIO 13 ein/aus */
+    uint16_t              fifo_target_frames; /* 64, 128, 256, 1024 oder 2048 Stereo-Frames */
     bool                  auto_fs;        /* Automatische Eingangsfamilien-/Samplerate-Erkennung */
     uint8_t               volume_step;    /* 0 (Mute) .. 100 (Max) */
     uint32_t              sample_rate_hz; /* 44100, 48000, 88200, 96000, 176400, oder 192000 */
 } dspmax_runtime_config_t;
 
 /* Sicherer Standard-Initializer gegen uninitialisierte / ungueltige Null-Felder */
-#define DSPMAX_RUNTIME_CONFIG_DEFAULT {              \
-    .input_source     = DSPMAX_INPUT_I2S_SLAVE,      \
-    .filter_mode      = DSPMAX_FILTER_SHARP,         \
-    .dac_mode         = DSPMAX_DAC_BURRBROWN_24,     \
-    .osr_factor       = DSPMAX_OSR_8X,               \
-    .output_bits      = 24u,                         \
-    .dither_enabled   = true,                        \
-    .shaper_order     = DSPMAX_SHAPER_1ST,           \
-    .slew_limit       = true,                        \
-    .dem_mode         = DSPMAX_DEM_OFF,              \
-    .dem_spread       = DSPMAX_DEM_SPREAD_OFF,       \
-    .clk_source       = DSPMAX_CLK_SRC_AUTO,         \
-    .clk_mode         = DSPMAX_CLK_ASYNC_VCXO,       \
-    .vcxo_bw          = DSPMAX_VCXO_BW_NORMAL,       \
-    .mclk_out_enabled = true,                        \
-    .auto_fs          = true,                        \
-    .volume_step      = DSPMAX_VOL_DEFAULT_STEP,     \
-    .sample_rate_hz   = DSPMAX_DEFAULT_FS_HZ         \
+#define DSPMAX_RUNTIME_CONFIG_DEFAULT {                  \
+    .input_source       = DSPMAX_INPUT_I2S_SLAVE,        \
+    .filter_mode        = DSPMAX_FILTER_SHARP,           \
+    .dac_mode           = DSPMAX_DAC_BURRBROWN_24,       \
+    .osr_factor         = DSPMAX_OSR_8X,                 \
+    .output_bits        = 24u,                           \
+    .dither_enabled     = true,                          \
+    .shaper_order       = DSPMAX_SHAPER_1ST,             \
+    .slew_limit         = true,                          \
+    .dem_mode           = DSPMAX_DEM_OFF,                \
+    .dem_spread         = DSPMAX_DEM_SPREAD_OFF,         \
+    .clk_source         = DSPMAX_CLK_SRC_AUTO,           \
+    .clk_mode           = DSPMAX_CLK_ASYNC_VCXO,         \
+    .vcxo_bw            = DSPMAX_VCXO_BW_NORMAL,         \
+    .mclk_out_enabled   = true,                          \
+    .fifo_target_frames = DSPMAX_FIFO_DEFAULT_FRAMES,    \
+    .auto_fs            = true,                          \
+    .volume_step        = DSPMAX_VOL_DEFAULT_STEP,       \
+    .sample_rate_hz     = DSPMAX_DEFAULT_FS_HZ           \
 }
 
 #endif /* DSPMAX_CONFIG_H */
