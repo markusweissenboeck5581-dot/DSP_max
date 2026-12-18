@@ -71,6 +71,7 @@ static void __isr __not_in_flash_func(audio_dma_tx_irq_handler)(void) {
     /* No hardware chain can restart a slot during refill. Start the already
      * primed peer first, then return the completed slot to the CPU. */
     const uint32_t irq = dma_hw->ints0 & (g_tx.mask[0] | g_tx.mask[1]);
+    if (!irq) return; /* No TX completion, e.g. a stale NVIC request. */
     dma_hw->ints0 = irq;
     const unsigned i = g_tx.active;
     const uint ch = (uint)g_dma_ctx->tx_chan[i];
@@ -139,19 +140,6 @@ static void __isr __not_in_flash_func(audio_dma_tx_irq_handler)(void) {
     perf_diag_slot_count_inc();
     perf_diag_tick_grace();
 #endif
-}
-
-static void abort_pair(int ch0, int ch1) {
-    dma_channel_config c0 = dma_get_channel_config(ch0);
-    dma_channel_config c1 = dma_get_channel_config(ch1);
-    channel_config_set_chain_to(&c0, ch0);
-    channel_config_set_chain_to(&c1, ch1);
-    dma_channel_set_config(ch0, &c0, false);
-    dma_channel_set_config(ch1, &c1, false);
-    dma_channel_abort(ch0);
-    dma_channel_abort(ch1);
-    dma_channel_acknowledge_irq0(ch0);
-    dma_channel_acknowledge_irq0(ch1);
 }
 
 static void configure_tx_channels(audio_dma_t *dma, PIO tx_pio,
@@ -276,8 +264,15 @@ void audio_dma_start_tx(audio_dma_t *dma, audio_dma_fill_cb_t fill_cb) {
 void audio_dma_stop_tx(audio_dma_t *dma) {
     perf_diag_set_reconfig(true);
     irq_set_enabled(DMA_IRQ_0, false);
-    abort_pair(dma->tx_chan[0], dma->tx_chan[1]);
-    abort_pair(dma->tx_inv_chan[0], dma->tx_inv_chan[1]);
+    /* RP2350-E5: all TX channels are self-chained (no cross-trigger).
+     * SDK cleanup clears EN and masks channel IRQs before abort, then
+     * clears raw completion status. Claims survive for configure_tx_channels.
+     * Leave the independently running RX ring untouched. */
+    for (unsigned i = 0; i < 2u; ++i) {
+        dma_channel_cleanup(dma->tx_chan[i]);
+        dma_channel_cleanup(dma->tx_inv_chan[i]);
+    }
+    irq_clear(DMA_IRQ_0); /* Exclusive IRQ, all TX sources now quiescent. */
 }
 
 void audio_dma_reconfigure_tx(audio_dma_t *dma, PIO tx_pio,
