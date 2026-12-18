@@ -9,20 +9,15 @@
 #include "dspmax_config.h"
 
 /* ============================================================================
- * 64-Bit-Double 3-stufige 8x/4x-FIR-Kaskade + 0./1./2.-Ordnung-Noise-Shaper
+ * Three-stage fixed-point FIR with 64-bit accumulators and noise shaping.
  *
- *   Stufe 1 (1x -> 2x): 8 Profile (Half-Band, Apodizing, MP Sharp/Slow,
- *                       Low Dispersion, Super Slow, NOS) mit 64-Bit-Akkumulator
+ *   Stage 1 (1x -> 2x): Linear Sharp, Linear Slow or Minimum Phase Sharp.
  *   Stufe 2 (2x -> 4x): 43-Tap Half-Band (YSF210B-Klasse, >120 dB)
  *   Stufe 3 (4x -> 8x): 23-Tap Half-Band (YSF210B-Klasse, >120 dB)
  * ============================================================================ */
 #define FIR_S1_SHARP_TAPS      255u /* Half-Band Linear Phase Sharp (128 History, 64 MACs) */
 #define FIR_S1_SLOW_TAPS       63u  /* Half-Band Linear Phase Slow   (32 History, 16 MACs) */
-#define FIR_S1_APOD_TAPS       127u /* Sym. Linear Phase Apodizing   (64 History, 64 MACs) */
 #define FIR_S1_MIN_SHARP_TAPS  96u  /* Minimum Phase Sharp           (48 History, 96 MACs) */
-#define FIR_S1_MIN_SLOW_TAPS   48u  /* Minimum Phase Slow            (24 History, 48 MACs) */
-#define FIR_S1_LOW_DISP_TAPS   64u  /* Low Dispersion Short Delay    (32 History, 64 MACs) */
-#define FIR_S1_SUPER_SLOW_TAPS 8u   /* Super Slow Roll-off (Spline)   (4 History,  8 MACs) */
 
 #define FIR_S2_TAPS            43u  /* 4*10 + 3 (YSF210B: 41-order) */
 #define FIR_S3_TAPS            23u  /* 4*5  + 3 (YSF210B: 21-order) */
@@ -49,7 +44,7 @@ typedef struct {
     int32_t  vol_gain_q31;
 } dspmax_channel_state_t;
 
-/* Einmalig beim Start aufrufen: berechnet alle 8 Filterprofile in 64-Bit double */
+/* Design the three profiles and shared stages at boot, then convert to Q2.30. */
 void    dspmax_filter_design_init(void);
 
 void    dspmax_channel_init(dspmax_channel_state_t *ch, uint32_t prng_seed);
@@ -58,7 +53,7 @@ void    dspmax_channel_init(dspmax_channel_state_t *ch, uint32_t prng_seed);
 void    dspmax_channel_reset_shaper(dspmax_channel_state_t *ch);
 
 /* 1 Eingangssample (32 Bit MSB-buendig) -> cfg->osr_factor Ausgangssamples (1, 2, 4 oder 8)
- * Wendet geglaetteten 64-Bit-Double-Lautstaerke-/Mute-Gain NACH den FIR-Stufen und
+ * Wendet geglaetteten Q0.31-Lautstaerke-/Mute-Gain NACH den FIR-Stufen und
  * UNMITTELBAR VOR Dither & Noise-Shaper an (voller Headroom, 0 dB = Bit-Perfect). */
 void    dspmax_process_sample(dspmax_channel_state_t *ch,
                               int32_t in_sample_32,
@@ -67,7 +62,7 @@ void    dspmax_process_sample(dspmax_channel_state_t *ch,
                               int32_t gain_alpha_q31,
                               int32_t *out_samples);
 
-/* Exakte Gruppenlaufzeit der aktiven FIR-Kaskade in Eingangs-Samples (fuer Latenzbudget) */
+/* Delay in input frames. Minimum phase uses an impulse-peak estimate. */
 float   dspmax_filter_group_delay_samples(dspmax_filter_mode_t mode, uint8_t osr_factor);
 
 /* Q3.29 [-1, +1) -> Ziel-Wortbreite (TPDF + 0./1./2.-Ordnung-Noise-Shaping, 64-Bit Q32.32) */

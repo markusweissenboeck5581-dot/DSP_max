@@ -2,16 +2,9 @@
 /* SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial */
 
 /* ============================================================================
- * DSPMax - 64-Bit-Double 3-stufige FIR-Filterengine & 0./1./2.-Ordnung-Shaper
- *
- * Praezision & Echtzeit:
- *   - Alle Filterkoeffizienten, Delay-Lines und Akkumulatoren laufen in
- *     64-Bit-IEEE-754 `double` ueber den Hardware-DCP-Koprozessor des RP2350
- *     (mit PICO_DOUBLE_IN_RAM=1 komplett im SRAM -> kein internes Rundungs-
- *     rauschen ueber -300 dB, auch bei 24-Bit-PCM1704).
- *   - Linear-Phase-Apodizing (127 Taps) nutzt Symmetrie-Faltung (64 statt 128
- *     MACs) -> alle 8 Profile laufen selbst bei 96 kHz x 8x (768 kHz) sicher
- *     in Echtzeit auf Core 0 (Links) + Core 1 (Rechts).
+ * DSPMax - Three-stage fixed-point FIR and noise shaper.
+ * Double precision is used for coefficient design at boot.
+ * Audio uses Q3.29 samples, Q2.30 coefficients and 64-bit accumulators.
  *
  * Noise-Shaper-Optionen:
  *   - 0 (OFF): Reines TPDF-Dithering (oder Rundung bei dither=off)
@@ -36,16 +29,8 @@
 /* --- Q2.30 Echtzeit-Koeffizientenspeicher (1-Takt Cortex-M33 SMLAL, 64-Bit Akkumulator) --- */
 static int32_t g_q_s1_sharp[FIR_HB_HIST(FIR_S1_SHARP_TAPS)];
 static int32_t g_q_s1_slow[FIR_HB_HIST(FIR_S1_SLOW_TAPS)];
-static int32_t g_q0_apod[FIR_HB_HIST(FIR_S1_APOD_TAPS)];
-static int32_t g_q1_apod[FIR_HB_HIST(FIR_S1_APOD_TAPS)];
 static int32_t g_q0_min_sharp[FIR_S1_MIN_SHARP_TAPS / 2u];
 static int32_t g_q1_min_sharp[FIR_S1_MIN_SHARP_TAPS / 2u];
-static int32_t g_q0_min_slow[FIR_S1_MIN_SLOW_TAPS / 2u];
-static int32_t g_q1_min_slow[FIR_S1_MIN_SLOW_TAPS / 2u];
-static int32_t g_q0_low_disp[FIR_S1_LOW_DISP_TAPS / 2u];
-static int32_t g_q1_low_disp[FIR_S1_LOW_DISP_TAPS / 2u];
-static int32_t g_q0_super_slow[FIR_S1_SUPER_SLOW_TAPS / 2u];
-static int32_t g_q1_super_slow[FIR_S1_SUPER_SLOW_TAPS / 2u];
 static int32_t g_q_s2[FIR_S2_HIST];
 static int32_t g_q_s3[FIR_S3_HIST];
 
@@ -65,38 +50,20 @@ typedef struct {
     uint32_t      center;
 } hb_coeffs_t;
 
-/* --- Symmetrischer 2x-Polyphasen-Descriptor (fuer Apodizing: e0[i]==e0[len-1-i], e1[i]==e1[len-2-i]) --- */
-typedef struct {
-    const double *e0;   /* Laenge `len` (gerade), symmetrisch */
-    const double *e1;   /* Laenge `len - 1` (ungerade), symmetrisch */
-    uint32_t      len;
-} sym_poly2_coeffs_t;
-
-/* --- Allgemeiner 2x-Polyphasen-Descriptor (fuer MP, Low-Disp, Super-Slow) --- */
+/* Two polyphase branches for Minimum Phase Sharp. */
 typedef struct {
     const double *e0;
     const double *e1;
     uint32_t      len;
 } poly2_coeffs_t;
 
-/* 64-Bit-Double Koeffizientenspeicher (insgesamt ~6 KB SRAM) */
+/* Boot-time coefficient design buffers. */
 static double g_e_s1_sharp[FIR_HB_HIST(FIR_S1_SHARP_TAPS)];
 static double g_e_s1_slow[FIR_HB_HIST(FIR_S1_SLOW_TAPS)];
 
-static double g_e0_apod[FIR_HB_HIST(FIR_S1_APOD_TAPS)];
-static double g_e1_apod[FIR_HB_HIST(FIR_S1_APOD_TAPS)];
 
 static double g_e0_min_sharp[FIR_S1_MIN_SHARP_TAPS / 2u];
 static double g_e1_min_sharp[FIR_S1_MIN_SHARP_TAPS / 2u];
-
-static double g_e0_min_slow[FIR_S1_MIN_SLOW_TAPS / 2u];
-static double g_e1_min_slow[FIR_S1_MIN_SLOW_TAPS / 2u];
-
-static double g_e0_low_disp[FIR_S1_LOW_DISP_TAPS / 2u];
-static double g_e1_low_disp[FIR_S1_LOW_DISP_TAPS / 2u];
-
-static double g_e0_super_slow[FIR_S1_SUPER_SLOW_TAPS / 2u];
-static double g_e1_super_slow[FIR_S1_SUPER_SLOW_TAPS / 2u];
 
 static double g_e_s2[FIR_S2_HIST];
 static double g_e_s3[FIR_S3_HIST];
@@ -106,11 +73,7 @@ static hb_coeffs_t        g_hb_s1_slow;
 static hb_coeffs_t        g_hb_s2;
 static hb_coeffs_t        g_hb_s3;
 
-static sym_poly2_coeffs_t g_sym_apod;
 static poly2_coeffs_t     g_p2_min_sharp;
-static poly2_coeffs_t     g_p2_min_slow;
-static poly2_coeffs_t     g_p2_low_disp;
-static poly2_coeffs_t     g_p2_super_slow;
 
 /* ============================================================================
  * Boot-Zeit Filter-Synthese (64-Bit double, einmalig vor Audio-Start)
@@ -252,7 +215,7 @@ static void design_cepstrum_phase(uint32_t taps, double fc_2x, double beta,
                                   double *e0, double *e1, poly2_coeffs_t *out) {
     static double re[DESIGN_FFT_N];
     static double im[DESIGN_FFT_N];
-    static double proto[256];
+    static double proto[FIR_S1_MIN_SHARP_TAPS];
 
     design_linear_lp(proto, taps, fc_2x, beta);
 
@@ -295,64 +258,33 @@ static void design_cepstrum_phase(uint32_t taps, double fc_2x, double beta,
     split_polyphase2(proto, taps, e0, e1, taps / 2u, out);
 }
 
+#ifdef DSPMAX_TEST_LEGACY_FIR
+#include "legacy_fir.h"
+#endif
+
 void dspmax_filter_design_init(void) {
     /* 1. Linear Phase Sharp (255 Taps) & Slow (63 Taps) */
     design_halfband(g_e_s1_sharp, FIR_S1_SHARP_TAPS, 12.0, &g_hb_s1_sharp);
     design_halfband(g_e_s1_slow,  FIR_S1_SLOW_TAPS,  8.0,  &g_hb_s1_slow);
 
-    /* 2. Symmetrisches Linear Phase Apodizing (ES9039PRO, 127 Taps -> 64 gefaltete MACs) */
-    {
-        double h_apod[FIR_S1_APOD_TAPS];
-        poly2_coeffs_t tmp;
-        design_linear_lp(h_apod, FIR_S1_APOD_TAPS, 0.2225, 11.5);
-        split_polyphase2(h_apod, FIR_S1_APOD_TAPS, g_e0_apod, g_e1_apod,
-                         FIR_HB_HIST(FIR_S1_APOD_TAPS), &tmp);
-        g_sym_apod.e0  = g_e0_apod;
-        g_sym_apod.e1  = g_e1_apod;
-        g_sym_apod.len = FIR_HB_HIST(FIR_S1_APOD_TAPS); /* 64 -> e0: 64 sym, e1: 63 sym */
-    }
-
-    /* 3. Short Delay / Minimum Phase Sharp (96 Taps, 0 Pre-Ringing, 96-kHz-echtzeitfaehig) */
+    /* Minimum Phase Sharp */
     design_cepstrum_phase(FIR_S1_MIN_SHARP_TAPS, 0.240, 10.5, 1.0, 0u,
                           g_e0_min_sharp, g_e1_min_sharp, &g_p2_min_sharp);
 
-    /* 4. Short Delay / Minimum Phase Slow (48 Taps) */
-    design_cepstrum_phase(FIR_S1_MIN_SLOW_TAPS, 0.225, 7.5, 1.0, 0u,
-                          g_e0_min_slow, g_e1_min_slow, &g_p2_min_slow);
-
-    /* 5. Low Dispersion Short Delay (64 Taps, alpha=0.55) */
-    design_cepstrum_phase(FIR_S1_LOW_DISP_TAPS, 0.232, 9.0, 0.55, 6u,
-                          g_e0_low_disp, g_e1_low_disp, &g_p2_low_disp);
-
-    /* 6. Super Slow Roll-off (AK4191 Velvet Sound, 7-Tap Spline) */
-    {
-        static const double k_super_slow[FIR_S1_SUPER_SLOW_TAPS] = {
-            0.0, 0.04, 0.21, 0.50, 0.21, 0.04, 0.0, 0.0
-        };
-        split_polyphase2(k_super_slow, FIR_S1_SUPER_SLOW_TAPS,
-                         g_e0_super_slow, g_e1_super_slow,
-                         FIR_S1_SUPER_SLOW_TAPS / 2u, &g_p2_super_slow);
-    }
-
-    /* 7. Stufe 2 (43 Taps) & Stufe 3 (23 Taps) - YSF210B-Klasse */
+    /* Shared stages 2 and 3. */
     design_halfband(g_e_s2, FIR_S2_TAPS, 11.0, &g_hb_s2);
     design_halfband(g_e_s3, FIR_S3_TAPS, 10.5, &g_hb_s3);
 
-    /* 8. Exakte 64-Bit-Double-Koeffizienten nach Q2.30 (30 Bit) fuer 1-Takt SMLAL uebernehmen */
+    /* Convert to Q2.30. */
     convert_to_q30(g_e_s1_sharp,    g_q_s1_sharp,    FIR_HB_HIST(FIR_S1_SHARP_TAPS));
     convert_to_q30(g_e_s1_slow,     g_q_s1_slow,     FIR_HB_HIST(FIR_S1_SLOW_TAPS));
-    convert_to_q30(g_e0_apod,       g_q0_apod,       FIR_HB_HIST(FIR_S1_APOD_TAPS));
-    convert_to_q30(g_e1_apod,       g_q1_apod,       FIR_HB_HIST(FIR_S1_APOD_TAPS));
     convert_to_q30(g_e0_min_sharp,  g_q0_min_sharp,  FIR_S1_MIN_SHARP_TAPS / 2u);
     convert_to_q30(g_e1_min_sharp,  g_q1_min_sharp,  FIR_S1_MIN_SHARP_TAPS / 2u);
-    convert_to_q30(g_e0_min_slow,   g_q0_min_slow,   FIR_S1_MIN_SLOW_TAPS / 2u);
-    convert_to_q30(g_e1_min_slow,   g_q1_min_slow,   FIR_S1_MIN_SLOW_TAPS / 2u);
-    convert_to_q30(g_e0_low_disp,   g_q0_low_disp,   FIR_S1_LOW_DISP_TAPS / 2u);
-    convert_to_q30(g_e1_low_disp,   g_q1_low_disp,   FIR_S1_LOW_DISP_TAPS / 2u);
-    convert_to_q30(g_e0_super_slow, g_q0_super_slow, FIR_S1_SUPER_SLOW_TAPS / 2u);
-    convert_to_q30(g_e1_super_slow, g_q1_super_slow, FIR_S1_SUPER_SLOW_TAPS / 2u);
     convert_to_q30(g_e_s2,          g_q_s2,          FIR_S2_HIST);
     convert_to_q30(g_e_s3,          g_q_s3,          FIR_S3_HIST);
+#ifdef DSPMAX_TEST_LEGACY_FIR
+    legacy_filter_design_init();
+#endif
 }
 
 /* ============================================================================
@@ -396,6 +328,7 @@ static inline void hb_interp2(const int32_t *buf, uint32_t pos, const int32_t *e
     const uint32_t half = len >> 1;
     int64_t acc = 0;
 
+    #pragma GCC unroll 4
     for (uint32_t i = 0u; i < half; ++i) {
         const int32_t sum = x[i] + x[len - 1u - i];
         acc += (int64_t)e[i] * (int64_t)sum;
@@ -421,29 +354,6 @@ static inline void hb_interp2_wide(const int32_t *buf, uint32_t pos, const int32
 
     *y0 = q59_to_q29(acc);
     *y1 = x[center];
-}
-
-/* Symmetrisch gefaltete 2x-Polyphasen-Interpolation (halbiert MACs fuer Apodizing!) */
-static inline void sym_poly2_interp2(const int32_t *buf, uint32_t pos,
-                                     const int32_t *e0, const int32_t *e1, uint32_t len,
-                                     int32_t *y0, int32_t *y1) {
-    const int32_t *x     = &buf[pos];
-    const uint32_t half0 = len >> 1;
-    const uint32_t len1  = len - 1u;
-    const uint32_t half1 = len1 >> 1;
-
-    int64_t a0 = 0;
-    for (uint32_t i = 0u; i < half0; ++i) {
-        a0 += (int64_t)e0[i] * (int64_t)(x[i] + x[len - 1u - i]);
-    }
-
-    int64_t a1 = (int64_t)e1[half1] * (int64_t)x[half1];
-    for (uint32_t i = 0u; i < half1; ++i) {
-        a1 += (int64_t)e1[i] * (int64_t)(x[i] + x[len1 - 1u - i]);
-    }
-
-    *y0 = q59_to_q29(a0);
-    *y1 = q59_to_q29(a1);
 }
 
 static inline void poly2_interp2(const int32_t *buf, uint32_t pos,
@@ -539,16 +449,19 @@ int32_t __not_in_flash_func(dspmax_quantize_dither)(dspmax_channel_state_t *ch,
         lsb_margin_u = 1u;
     }
 
-    const int64_t fs_i    = (int64_t)(1u << (target_bits - 1u));
-    const int64_t q_max_i = fs_i - 1;
-    const int64_t q_min_i = -fs_i;
-    const int64_t scale   = fs_i - (int64_t)lsb_margin_u;
-    const int64_t v_q32   = (int64_t)sample_q29 * scale * INT64_C(8);
+    /* At most 24 bits: even the Q29 -> Q32 factor fits in int32_t.
+     * One signed 32x32 -> 64 multiply retains every fractional bit. */
+    const int32_t fs_i = (int32_t)(1u << (target_bits - 1u));
+    const int32_t scale = (fs_i - (int32_t)lsb_margin_u) * 8;
+    const int64_t v_q32 = (int64_t)sample_q29 * scale;
 
-    const int64_t d_q32 = eff_dither
-                              ? ((int64_t)(int32_t)prng_next_u32(&ch->prng_state) +
-                                 (int64_t)(int32_t)prng_next_u32(&ch->prng_state))
-                              : 0;
+    int64_t d_q32 = 0;
+    if (eff_dither) {
+        uint32_t state = ch->prng_state;
+        d_q32 = (int32_t)prng_next_u32(&state);
+        d_q32 += (int32_t)prng_next_u32(&state);
+        ch->prng_state = state;
+    }
 
     int64_t shaped = v_q32;
     if (eff_shaper == DSPMAX_SHAPER_1ST) {
@@ -559,9 +472,9 @@ int32_t __not_in_flash_func(dspmax_quantize_dither)(dspmax_channel_state_t *ch,
                  ((ch->ns_err2_q32 >> 16) * FIR_NS2_C2_Q16);
     }
 
-    int64_t qi = (shaped + d_q32 + (INT64_C(1) << 31)) >> 32;
-    if (qi > q_max_i) qi = q_max_i;
-    if (qi < q_min_i) qi = q_min_i;
+    int32_t qi = (int32_t)((shaped + d_q32 + (INT64_C(1) << 31)) >> 32);
+    if (qi >= fs_i) qi = fs_i - 1;
+    if (qi < -fs_i) qi = -fs_i;
 
     if (eff_shaper != DSPMAX_SHAPER_OFF) {
         int64_t err_q32 = qi * INT64_C(4294967296) - shaped;
@@ -577,6 +490,11 @@ int32_t __not_in_flash_func(dspmax_quantize_dither)(dspmax_channel_state_t *ch,
 
     return (int32_t)qi * (int32_t)(1u << (24u - target_bits));
 }
+
+/* Branch sizes are fixed by the Q2.30 arrays. Keeping them constant lets
+ * ARM GCC specialize the MAC loops without changing accumulation order. */
+#define BRANCH_LEN(a) (sizeof(a) / sizeof((a)[0]))
+#define HB_PARAMS(a) (a), BRANCH_LEN(a), (BRANCH_LEN(a) / 2u - 1u)
 
 void __not_in_flash_func(dspmax_process_sample)(dspmax_channel_state_t *ch,
                                                 int32_t in_sample_32,
@@ -605,26 +523,28 @@ void __not_in_flash_func(dspmax_process_sample)(dspmax_channel_state_t *ch,
 
     switch (cfg->filter_mode) {
         case DSPMAX_FILTER_SLOW:
-            hb_interp2(ch->s1, ch->s1_pos, g_q_s1_slow, g_hb_s1_slow.len, g_hb_s1_slow.center, &s1[0], &s1[1]);
+            hb_interp2(ch->s1, ch->s1_pos, HB_PARAMS(g_q_s1_slow), &s1[0], &s1[1]);
             break;
+#ifdef DSPMAX_TEST_LEGACY_FIR
         case DSPMAX_FILTER_APODIZING:
-            sym_poly2_interp2(ch->s1, ch->s1_pos, g_q0_apod, g_q1_apod, g_sym_apod.len, &s1[0], &s1[1]);
-            break;
-        case DSPMAX_FILTER_MIN_SHARP:
-            poly2_interp2(ch->s1, ch->s1_pos, g_q0_min_sharp, g_q1_min_sharp, g_p2_min_sharp.len, &s1[0], &s1[1]);
+            sym_poly2_interp2(ch->s1, ch->s1_pos, g_q0_apod, g_q1_apod, BRANCH_LEN(g_q0_apod), &s1[0], &s1[1]);
             break;
         case DSPMAX_FILTER_MIN_SLOW:
-            poly2_interp2(ch->s1, ch->s1_pos, g_q0_min_slow, g_q1_min_slow, g_p2_min_slow.len, &s1[0], &s1[1]);
+            poly2_interp2(ch->s1, ch->s1_pos, g_q0_min_slow, g_q1_min_slow, BRANCH_LEN(g_q0_min_slow), &s1[0], &s1[1]);
             break;
         case DSPMAX_FILTER_LOW_DISP:
-            poly2_interp2(ch->s1, ch->s1_pos, g_q0_low_disp, g_q1_low_disp, g_p2_low_disp.len, &s1[0], &s1[1]);
+            poly2_interp2(ch->s1, ch->s1_pos, g_q0_low_disp, g_q1_low_disp, BRANCH_LEN(g_q0_low_disp), &s1[0], &s1[1]);
             break;
         case DSPMAX_FILTER_SUPER_SLOW:
-            poly2_interp2(ch->s1, ch->s1_pos, g_q0_super_slow, g_q1_super_slow, g_p2_super_slow.len, &s1[0], &s1[1]);
+            poly2_interp2(ch->s1, ch->s1_pos, g_q0_super_slow, g_q1_super_slow, BRANCH_LEN(g_q0_super_slow), &s1[0], &s1[1]);
+            break;
+#endif
+        case DSPMAX_FILTER_MIN_SHARP:
+            poly2_interp2(ch->s1, ch->s1_pos, g_q0_min_sharp, g_q1_min_sharp, BRANCH_LEN(g_q0_min_sharp), &s1[0], &s1[1]);
             break;
         case DSPMAX_FILTER_SHARP:
         default:
-            hb_interp2(ch->s1, ch->s1_pos, g_q_s1_sharp, g_hb_s1_sharp.len, g_hb_s1_sharp.center, &s1[0], &s1[1]);
+            hb_interp2(ch->s1, ch->s1_pos, HB_PARAMS(g_q_s1_sharp), &s1[0], &s1[1]);
             break;
     }
 
@@ -640,7 +560,7 @@ void __not_in_flash_func(dspmax_process_sample)(dspmax_channel_state_t *ch,
     int32_t s2[4];
     for (uint32_t i = 0u; i < 2u; ++i) {
         hb_push(ch->s2, &ch->s2_pos, FIR_S2_HIST, s1[i]);
-        hb_interp2_wide(ch->s2, ch->s2_pos, g_q_s2, g_hb_s2.len, g_hb_s2.center,
+        hb_interp2_wide(ch->s2, ch->s2_pos, HB_PARAMS(g_q_s2),
                         &s2[2u * i], &s2[2u * i + 1u]);
     }
 
@@ -656,7 +576,7 @@ void __not_in_flash_func(dspmax_process_sample)(dspmax_channel_state_t *ch,
     for (uint32_t i = 0u; i < 4u; ++i) {
         int32_t q0, q1;
         hb_push(ch->s3, &ch->s3_pos, FIR_S3_HIST, s2[i]);
-        hb_interp2_wide(ch->s3, ch->s3_pos, g_q_s3, g_hb_s3.len, g_hb_s3.center, &q0, &q1);
+        hb_interp2_wide(ch->s3, ch->s3_pos, HB_PARAMS(g_q_s3), &q0, &q1);
         const int32_t y0 = apply_smooth_volume_q29(ch, q0, target_gain_q31, gain_alpha_q31);
         const int32_t y1 = apply_smooth_volume_q29(ch, q1, target_gain_q31, gain_alpha_q31);
         out_samples[2u * i]      = dspmax_quantize_dither(ch, y0, bits, dither, shaper, osr);
@@ -664,26 +584,20 @@ void __not_in_flash_func(dspmax_process_sample)(dspmax_channel_state_t *ch,
     }
 }
 
+/* Linear phase delay (N-1)/2 expressed in input frames.
+ * Minimum phase has frequency-dependent delay. Use its impulse peak
+ * (output index 5 at 2x) as a timing estimate for the status display. */
 float dspmax_filter_group_delay_samples(dspmax_filter_mode_t mode, uint8_t osr_factor) {
-    if (osr_factor <= DSPMAX_OSR_1X || mode == DSPMAX_FILTER_NOS) {
-        return 0.0f;
-    }
-    float delay = 0.0f;
+    if (osr_factor <= DSPMAX_OSR_1X || mode == DSPMAX_FILTER_NOS) return 0.0f;
+
+    float delay;
     switch (mode) {
-        case DSPMAX_FILTER_SHARP:      delay = 63.75f; break; /* 255 Taps @ 2x */
-        case DSPMAX_FILTER_SLOW:       delay = 15.75f; break; /*  63 Taps @ 2x */
-        case DSPMAX_FILTER_APODIZING:  delay = 31.75f; break; /* 127 Taps @ 2x */
-        case DSPMAX_FILTER_MIN_SHARP:  delay =  2.00f; break; /* Minimum Phase */
-        case DSPMAX_FILTER_MIN_SLOW:   delay =  1.50f; break; /* Minimum Phase */
-        case DSPMAX_FILTER_LOW_DISP:   delay =  3.00f; break; /* pre_shift=6 @ 2x */
-        case DSPMAX_FILTER_SUPER_SLOW: delay =  1.50f; break; /* 7-Tap Spline @ 2x */
-        default:                       delay =  0.00f; break;
+        case DSPMAX_FILTER_SLOW:      delay = (FIR_S1_SLOW_TAPS - 1u) / 4.0f; break;
+        case DSPMAX_FILTER_MIN_SHARP: delay = 5.0f / 2.0f; break;
+        case DSPMAX_FILTER_SHARP:
+        default:                      delay = (FIR_S1_SHARP_TAPS - 1u) / 4.0f; break;
     }
-    if (osr_factor >= DSPMAX_OSR_4X) {
-        delay += 5.375f; /* Stufe 2: 43 Taps @ 4x */
-    }
-    if (osr_factor >= DSPMAX_OSR_8X) {
-        delay += 1.4375f; /* Stufe 3: 23 Taps @ 8x */
-    }
+    if (osr_factor >= DSPMAX_OSR_4X) delay += (FIR_S2_TAPS - 1u) / 8.0f;
+    if (osr_factor >= DSPMAX_OSR_8X) delay += (FIR_S3_TAPS - 1u) / 16.0f;
     return delay;
 }

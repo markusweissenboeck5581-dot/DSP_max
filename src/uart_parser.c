@@ -7,7 +7,7 @@
  * Befehlsarchitektur (Case-Insensitive, Leerzeichen-getrennt):
  *   menu | back | exit | help | status
  *   input  <i2s | spdif | siggen>
- *   filter <sharp | slow | apodizing | min_sharp | min_slow | low_disp | super_slow | nos>
+ *   filter <sharp | slow | min_sharp>
  *   osr    <1 | 2 | 4 | 8>
  *   dac    <bb24 | bb20 | bb18 | bb16 | tda1387 | tda1541_sim | tda1541_bal | tda1540 | tda1541_staggered>
  *   bits   <14 | 16 | 18 | 20 | 24>
@@ -26,6 +26,7 @@
  * ============================================================================ */
 
 #include "uart_parser.h"
+#include "filter_profiles.h"
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -273,16 +274,6 @@ static void parse_line(const char *line, uart_cmd_t *cmd) {
         { "spdif",  DSPMAX_INPUT_SPDIF     },
         { "siggen", DSPMAX_INPUT_SIGGEN    }, { "gen", DSPMAX_INPUT_SIGGEN }
     };
-    static const cmd_map_entry_t k_filter_map[] = {
-        { "sharp",      DSPMAX_FILTER_SHARP      },
-        { "slow",       DSPMAX_FILTER_SLOW       },
-        { "apodizing",  DSPMAX_FILTER_APODIZING  }, { "apod",     DSPMAX_FILTER_APODIZING  },
-        { "min_sharp",  DSPMAX_FILTER_MIN_SHARP  }, { "sd_sharp", DSPMAX_FILTER_MIN_SHARP  }, { "mp_fast", DSPMAX_FILTER_MIN_SHARP },
-        { "min_slow",   DSPMAX_FILTER_MIN_SLOW   }, { "sd_slow",  DSPMAX_FILTER_MIN_SLOW   }, { "mp_slow", DSPMAX_FILTER_MIN_SLOW  },
-        { "low_disp",   DSPMAX_FILTER_LOW_DISP   }, { "ld",       DSPMAX_FILTER_LOW_DISP   },
-        { "super_slow", DSPMAX_FILTER_SUPER_SLOW }, { "sslow",    DSPMAX_FILTER_SUPER_SLOW },
-        { "nos",        DSPMAX_FILTER_NOS        }
-    };
     static const cmd_map_entry_t k_osr_map[] = {
         { "1", DSPMAX_OSR_1X }, { "1x", DSPMAX_OSR_1X }, { "nos", DSPMAX_OSR_1X },
         { "2", DSPMAX_OSR_2X }, { "2x", DSPMAX_OSR_2X },
@@ -360,10 +351,17 @@ static void parse_line(const char *line, uart_cmd_t *cmd) {
         cmd->arg.input_src = (dspmax_input_source_t)val;
         return;
     }
-    if (strcmp(tok1, "filter") == 0 &&
-        lookup_map(k_filter_map, sizeof(k_filter_map) / sizeof(k_filter_map[0]), tok2, &val)) {
-        cmd->id              = UART_CMD_SET_FILTER;
-        cmd->arg.filter_mode = (dspmax_filter_mode_t)val;
+    if (strcmp(tok1, "filter") == 0) {
+        if (strcmp(tok2, "sd_sharp") == 0 || strcmp(tok2, "mp_fast") == 0)
+            tok2 = "min_sharp";
+        for (size_t i = 0; i < FILTER_PROFILE_COUNT; ++i) {
+            if (strcmp(tok2, filter_profiles[i].command) == 0) {
+                cmd->id = UART_CMD_SET_FILTER;
+                cmd->arg.filter_mode = filter_profiles[i].id;
+                return;
+            }
+        }
+        cmd->id = UART_CMD_UNKNOWN;
         return;
     }
     if (strcmp(tok1, "osr") == 0 &&
@@ -545,7 +543,7 @@ void uart_parser_print_help(void) {
     printf("  log | events                 : Show event / error log\n");
     printf("  save | factory               : Save config to Flash / factory reset\n");
     printf("  input  <i2s|spdif|siggen>    : Select audio input source\n");
-    printf("  filter <sharp|slow|apodizing|min_sharp|min_slow|low_disp|super_slow|nos>\n");
+    printf("  filter <sharp|slow|min_sharp>\n");
     printf("                               : Select digital filter profile\n");
     printf("  osr    <8|4|2|1>             : Oversampling factor (8x, 4x, 2x, 1x NOS)\n");
     printf("  dac    <bb24|bb20|bb18|bb16|tda1387|tda1541_sim|tda1541_bal|tda1540|tda1541_staggered>\n");

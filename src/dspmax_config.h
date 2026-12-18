@@ -13,11 +13,26 @@
  * ============================================================================ */
 
 /* --- Systemtakt & PLL (Zielprofil: 381 MHz @ 1,25 V, Flash /5 = 76,2 MHz) --- */
-#define DSPMAX_SYS_CLOCK_HZ     381000000u
+#ifndef DSPMAX_CLOCK_MHZ
+#define DSPMAX_CLOCK_MHZ 381
+#endif
+#define DSPMAX_SYS_CLOCK_HZ (DSPMAX_CLOCK_MHZ * 1000000u)
+#if DSPMAX_CLOCK_MHZ == 381
 #define DSPMAX_PLL_VCO_HZ       1524000000u
 #define DSPMAX_PLL_POSTDIV1     4u
 #define DSPMAX_PLL_POSTDIV2     1u
 #define DSPMAX_FLASH_CLKDIV     5u
+#elif DSPMAX_CLOCK_MHZ == 404 || DSPMAX_CLOCK_MHZ == 408 || DSPMAX_CLOCK_MHZ == 424 || DSPMAX_CLOCK_MHZ == 432
+#define DSPMAX_PLL_VCO_HZ       (DSPMAX_SYS_CLOCK_HZ * 3u)
+#define DSPMAX_PLL_POSTDIV1     3u
+#define DSPMAX_PLL_POSTDIV2     1u
+#define DSPMAX_FLASH_CLKDIV     6u
+#else
+#error Unsupported DSPMax clock profile
+#endif
+#if defined(PICO_FLASH_SPI_CLKDIV) && PICO_FLASH_SPI_CLKDIV != DSPMAX_FLASH_CLKDIV
+#error Flash divider mismatch
+#endif
 #define DSPMAX_VREG             VREG_VOLTAGE_1_25
 
 /* --- Rueckfallprofil (307,2 MHz @ 1,20 V, Flash /4 = 76,8 MHz) --- */
@@ -114,7 +129,8 @@
 /* --- Soft-VCXO PI Controller Limits --- */
 #define DSPMAX_VCXO_MAX_PPM         1000.0f
 
-/* --- Filter Profiles (inspiriert von PMD100, YSF210B, AK4191EQ & ES9039PRO) --- */
+/* Persistent IDs, never menu indices. Only 0, 1 and 3 select FIR profiles.
+ * Other IDs are reserved for migration and historical host tests. */
 typedef enum {
     DSPMAX_FILTER_SHARP      = 0, /* [1] Linear Phase Sharp      (255 Taps, PMD100 / YSF210B) */
     DSPMAX_FILTER_SLOW       = 1, /* [2] Linear Phase Slow       (63 Taps, AK4191 / ES9039) */

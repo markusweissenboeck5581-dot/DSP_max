@@ -1,6 +1,6 @@
 # DSPMax (PMD100-Edition)
 
-**Standalone 64-bit `double` Stereo Digital Audio Filter, Oversampler & Multi-DAC Engine for Raspberry Pi Pico 2 (RP2350)**
+**Standalone fixed-point Stereo Digital Audio Filter, Oversampler & Multi-DAC Engine for Raspberry Pi Pico 2 (RP2350)**
 
 DSPMax is a real-time, ultra-low-latency (`< 4 ms`) digital audio processor inspired by classic and modern reference digital filters (**PMD100**, **YSF210B**, **AK4191EQ**, **ES9039PRO**, and **Sony CXD1244S**). Running at **381.0 MHz** (`1.25 V`, `307.2 MHz @ 1.20 V` watchdog-safe fallback) on the RP2350 dual-core Cortex-M33 from its standard **12 MHz XOSC**, all real-time DSP, filter tables, and DMA handlers execute 100% from SRAM (`PICO_DOUBLE_IN_RAM=1`).
 
@@ -8,12 +8,12 @@ DSPMax is a real-time, ultra-low-latency (`< 4 ms`) digital audio processor insp
 
 ## Key Features
 
-- **64-bit IEEE-754 `double` 3-Stage FIR Engine:** 8 selectable filter profiles (up to 255 taps in Stage 1 + 43-tap Stage 2 + 23-tap Stage 3), dual-core parallel processing (Core 0 = Left, Core 1 = Right).
+- **Fixed-point 3-Stage FIR Engine:** 3 selectable filter profiles (up to 255 taps in Stage 1 + 43-tap Stage 2 + 23-tap Stage 3), dual-core parallel processing (Core 0 = Left, Core 1 = Right).
 - **Configurable De-Jittering RX FIFO (`< 4 ms` to `48 ms`):** 32 KB hardware-aligned SRAM ring buffer (`4096` stereo frames) with live-selectable target depth (`64 / 128 / 256 / 1024 / 2048` frames). Default `64` frames keeps total input-to-DAC latency between **0.71 ms (192 kHz)** and **3.25 ms (44.1 kHz, 255-tap Sharp)**.
 - **6 Input Sample Rates & Auto-Detection:** `44.1 / 48 / 88.2 / 96 / 176.4 / 192 kHz` with hardware `LRCLK` period measurement (`PIO2 SM1`) and adaptive oversampling (`8× / 4× / 2× / 1× NOS`) targeting `352.8 / 384 kHz`.
 - **Flexible Clocking (`INT PLL` Default / `AUTO` / `EXT TCXO`):** Defaults to internal **12 MHz XOSC → 381 MHz** PLL + Soft-VCXO (zero external oscillators required). Optional Dual-TCXO (`22.5792 / 24.5760 MHz`, break-before-make OE, hardware `FC0` verification on `GPIN0`, hardware `clk_gpout0 = GPIN0/2` MCLK) remains selectable via menu/CLI, along with VCXO bandwidth (`Slow / Normal / Fast`) and switchable `MCLK` output (`GPIO 13`).
 - **9 Live-Selectable DAC Output Formats:** Burr-Brown 24/20/18/16-bit Right-Justified, Philips TDA1387 Dual-Mono Balanced I²S (`+L/!L` on `GP6`, `+R/!R` on `GP7`, up to 8× OSR), Philips TDA1541 (Simultaneous, Dual-Mono Balanced `DATA` & `!DATA`, Sony CXD1244S Overlap-Staggered 8Fs), and Philips TDA1540 (14-bit Simultaneous) with exact integer PIO dividers and atomic cross-PIO sync (`PIO0–PIO2`).
-- **64-bit Perceptual Volume & Hard-Wired `-4.0 dB` ISO Headroom:** Selectable volume taper curves (**Perceptual $C^\infty$ / Logarithmic dB / Linear**), configurable gain smoother ramp (`12 / 25 / 50 ms`), instant `-20 dB` Studio Dim, and dedicated **Volume** OLED menu (inline rotary encoder level adjustment + **Encoder-only** vs. **Pot+Encoder** source toggle). The **10 kΩ linear potentiometer (`ADC2`)** uses 3-point calibration (`min / max / mid → gamma`) and an **adaptive cascaded 2nd-order low-pass filter** (steep damping below `< 1%` delta to suppress floating/open-wiper display jitter, fast tracking for `≥ 1%` turns), with automatic `-4.0 dB` intersample-over headroom during oversampling (`0.0 dB` bit-perfect in `1× NOS`).
+- **64-bit Perceptual Volume & Hard-Wired `-4.0 dB` ISO Headroom:** Selectable volume taper curves (**Perceptual $C^\infty$ / Logarithmic dB / Linear**), configurable gain smoother ramp (`12 / 25 / 50 ms`), instant `-20 dB` Studio Dim, and dedicated **Volume** OLED menu (inline rotary encoder level adjustment + **Encoder-only** vs. **Pot+Encoder** source toggle). The **10 kΩ linear potentiometer (`ADC2`)** uses 3-point calibration (`min / max / mid → gamma`) and an **adaptive cascaded 2nd-order low-pass filter** (steep damping below `< 1%` delta to suppress floating/open-wiper display jitter, fast tracking for `≥ 1%` turns), with automatic `-4.0 dB` intersample-over headroom during oversampling (`0.0 dB` headroom attenuation in `1× NOS`).
 - **TPDF Dither & 0/1st/2nd-Order Noise Shaper:** Lee-damped 2nd-order NTF (`c1 = 1.60, c2 = -0.70`) with mandatory pre-quantizer TPDF dither and automatic bypass in `1× NOS`.
 - **Dual DEM Clock Oscillator:** Synchronized outputs (`GPIO 10/11`, permanently locked to `SLOW` slew / `2 mA` drive) at `1/8, 1/4, 1/2, 1×, 2×, 3× Fs` plus optional **Spread-DEM** (`±10 Hz` `SIN` / `COS` modulation).
 - **Integrated 64-bit Signal Generator:** `sine`, `sweep`, `white`, `impulse`, `square`, `imd` (CCIF 19+20 kHz), and `jtest` injected directly after the input stage.
@@ -29,7 +29,7 @@ I2S Slave RX (PIO0 SM0, 44.1–192 kHz)  ──┐
 Internal 64-bit Signal Generator        ─┼─► 32 KB SRAM De-Jitter Ring (64..2048-Frame Target)
                                          │        │
                                          │        ▼
-                                         │   Dual-Core 64-bit double 3-Stage FIR
+                                         │   Dual-Core Q3.29 / Q2.30 3-Stage FIR
                                          │   (Core 0: Left | Core 1: Right, 1x/2x/4x/8x OSR)
                                          │        │
                                          │        ▼
@@ -46,18 +46,28 @@ Internal 64-bit Signal Generator        ─┼─► 32 KB SRAM De-Jitter Ring (
 
 ---
 
-## Filter Profiles (`64-bit double`)
+## Filter profiles
 
-| # | Profile | Stage-1 Taps | Characteristics |
-| :-: | :--- | :---: | :--- |
-| 1 | `sharp` | 255 | Linear-phase Half-Band Sharp (PMD100 / YSF210B class) |
-| 2 | `slow` | 63 | Linear-phase Half-Band Slow |
-| 3 | `apodizing` | 127 | Symmetrical folded linear-phase Apodizing (ES9039PRO style) |
-| 4 | `min_sharp` | 96 | Minimum-phase Short Delay Sharp (zero pre-ringing) |
-| 5 | `min_slow` | 48 | Minimum-phase Short Delay Slow |
-| 6 | `low_disp` | 64 | Low-Dispersion Short Delay |
-| 7 | `super_slow` | 8 (7 active) | Super Slow Roll-off spline (AK4191 Velvet style) |
-| 8 | `nos` | 0 | Non-Oversampling Bypass (`0.0 dB` bit-perfect at 100% volume) |
+The OLED and UART offer three FIR profiles. Stage 1 uses Q3.29 samples,
+Q2.30 coefficients and 64-bit accumulators. The tap count describes the
+first stage only. Stages 2 and 3 are shared.
+
+| Menu | UART | Taps | MACs per input sample per channel | When to use it |
+| --- | --- | ---: | ---: | --- |
+| 1 | `filter sharp` | 255 | 64 | Default. Linear phase, flat response to 20 kHz and strong image rejection. |
+| 2 | `filter slow` | 63 | 16 | Shorter linear-phase impulse and lower CPU cost, with weaker image rejection. |
+| 3 | `filter min_sharp` | 96 | 96 | Minimum phase. Earlier impulse peak with frequency-dependent delay. |
+
+Use `osr 1` for NOS. The FIR selection is remembered until oversampling resumes.
+Volume and quantization still apply. Legacy NOS settings select 1x and retain
+Sharp for subsequent oversampling. Other retired profiles fall back to Sharp.
+The firmware does not rewrite saved settings until you issue `save`.
+Retired FIR designs are compiled only by historical host tests using
+`DSPMAX_TEST_LEGACY_FIR`. Firmware builds initialize only the three active
+profiles and the two shared half-band stages. The latency display uses
+(N-1)/2 samples at each linear stage's output rate. For Minimum Phase Sharp,
+it estimates stage 1 timing from the impulse peak at 2.5 input frames.
+Actual minimum-phase group delay varies with frequency.
 
 ---
 
@@ -112,7 +122,7 @@ All signals are **3.3 V logic only**. See [`GPIO_PINOUT.md`](GPIO_PINOUT.md) for
 ```text
 menu | back | exit | help | status | pinout | log | save | factory
 input  <i2s | spdif | siggen>
-filter <sharp | slow | apodizing | min_sharp | min_slow | low_disp | super_slow | nos>
+filter <sharp | slow | min_sharp>
 osr    <8 | 4 | 2 | 1>
 dac    <bb24 | bb20 | bb18 | bb16 | tda1387 | tda1541_sim | tda1541_bal | tda1540 | tda1541_staggered>
 bits   <14 | 16 | 18 | 20 | 24>
@@ -187,7 +197,7 @@ DSP_max/
     ├── dspmax_config.h        # Central hardware pinout, enums & default config macro
     ├── audio_engine.{h,c}     # Dual-core streaming, PIO0-PIO2 sync, Auto-Fs, volume & ISO
     ├── audio_dma.{h,c}        # 32 KB (4096-frame) RX ring & ping-pong TX (+ inverted mirror) DMA
-    ├── fir_filter.{h,c}       # 64-bit double 3-stage FIR, volume smoother & noise shaper
+    ├── fir_filter.{h,c}       # Fixed-point 3-stage FIR, volume smoother & noise shaper
     ├── tcxo_ctrl.{h,c}        # Dual-TCXO break-before-make OE, FC0 probe & HW GPOUT0 MCLK
     ├── soft_vcxo.{h,c}        # PI FIFO controller (Slow/Normal/Fast BW) + sync lock
     ├── siggen.{h,c}           # 64-bit RAM-resident test signal generator

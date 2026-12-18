@@ -16,6 +16,8 @@ typedef struct {
     uint32_t            dma_rx_capacity;
     uint32_t            dma_rx_underruns;
     uint32_t            dma_rx_overruns;
+    uint32_t            core1_timeouts;
+    uint32_t            late_refills;
     float               vcxo_trim_ppm;
     float               latency_ms;
     uint32_t            detected_fs_hz;
@@ -66,7 +68,8 @@ void    audio_engine_poll_supervisor(void);
 
 /* Klammert Flash-Schreibzugriffe: begin=true -> Relais aus, Soft-Mute, 100 ms Abklingen;
  * begin=false -> Supervisor darf wieder freigeben (Nutzer-Mute danach separat setzen). */
-void    audio_engine_flash_guard(bool begin);
+/* Bei false keinen Flash-Zugriff ausfuehren, Guard trotzdem beenden. */
+bool    audio_engine_flash_guard(bool begin);
 
 /* 64-Bit Psychoakustische Lautstaerkeregelung + Hard-Wired -4 dB ISO-Headroom */
 void    audio_engine_set_volume_step(uint8_t step);

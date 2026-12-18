@@ -7,6 +7,8 @@
  * ============================================================================ */
 
 #include "audio_dma.h"
+#include "rt02.h"
+#include "hardware/sync.h"
 #include <string.h>
 #include "hardware/dma.h"
 #include "hardware/irq.h"
@@ -17,6 +19,7 @@
 static int32_t g_rx_ring_buf[AUDIO_DMA_RX_RING_WORDS]
     __attribute__((aligned(AUDIO_DMA_RX_RING_BYTES)));
 
+static rt02_tx_t g_tx;
 static audio_dma_t        *g_dma_ctx = NULL;
 static audio_dma_fill_cb_t g_fill_cb = NULL;
 
@@ -64,51 +67,56 @@ static void __isr __not_in_flash_func(audio_dma_tx_irq_handler)(void) {
 #if DSPMAX_ENABLE_PERF_DIAG
     const uint32_t t_irq0  = perf_diag_now_c0();
     const uint32_t us_irq0 = timer_hw->timerawl;
-    const bool     st0     = dma_channel_get_irq0_status((uint)g_dma_ctx->tx_chan[0]);
-    const bool     st1     = dma_channel_get_irq0_status((uint)g_dma_ctx->tx_chan[1]);
-    const bool     both_pending = st0 && st1;
 #endif
-
-    for (uint32_t i = 0; i < 2u; ++i) {
-        const uint ch = (uint)g_dma_ctx->tx_chan[i];
-        if (dma_channel_get_irq0_status(ch)) {
-            dma_channel_acknowledge_irq0(ch);
-#if DSPMAX_ENABLE_PERF_DIAG
-            const bool busy_before = dma_channel_is_busy(ch);
-#endif
-            dma_channel_set_read_addr(ch, g_dma_ctx->tx_buf[i], false);
-            if (g_fill_cb) {
-                g_fill_cb(g_dma_ctx->tx_buf[i], g_dma_ctx->tx_block_words);
-            }
-            if (g_dma_ctx->tx_inv_enabled) {
-#if DSPMAX_ENABLE_PERF_DIAG
-                const uint32_t t_bal0 = perf_diag_now_c0();
-#endif
-                mirror_inv_buffer(g_dma_ctx, i);
-                dma_channel_set_read_addr((uint)g_dma_ctx->tx_inv_chan[i],
-                                          g_dma_ctx->tx_inv_buf[i], false);
-#if DSPMAX_ENABLE_PERF_DIAG
-                const uint32_t t_bal1 = perf_diag_now_c0();
-                perf_diag_record_c0(PERF_M_BAL_MIRROR,
-                                    perf_diag_delta_cycles(g_perf_diag.timer_src[0], t_bal0, t_bal1));
-
-                /* Abweichung des aktiven Ping-Pong-Zwillingkanals zwischen DATA+ und !DATA */
-                const uint peer_pos = (uint)g_dma_ctx->tx_chan[i ^ 1u];
-                const uint peer_inv = (uint)g_dma_ctx->tx_inv_chan[i ^ 1u];
-                const uint32_t rem_pos = dma_hw->ch[peer_pos].transfer_count;
-                const uint32_t rem_inv = dma_hw->ch[peer_inv].transfer_count;
-                const uint32_t skew = (rem_pos >= rem_inv) ? (rem_pos - rem_inv) : (rem_inv - rem_pos);
-                perf_diag_record_bal_skew(skew);
-#endif
-            }
-#if DSPMAX_ENABLE_PERF_DIAG
-            const bool busy_after = dma_channel_is_busy(ch);
-            perf_diag_record_dma_conflict(both_pending && (i == 0u), busy_before || busy_after);
-#endif
-        }
+    /* No hardware chain can restart a slot during refill. Start the already
+     * primed peer first, then return the completed slot to the CPU. */
+    const uint32_t irq = dma_hw->ints0 & (g_tx.mask[0] | g_tx.mask[1]);
+    dma_hw->ints0 = irq;
+    const unsigned i = g_tx.active;
+    const uint ch = (uint)g_dma_ctx->tx_chan[i];
+    const uint inv = (uint)g_dma_ctx->tx_inv_chan[i];
+    uint32_t busy = dma_channel_is_busy(ch) ? 1u << ch : 0u;
+    if (g_dma_ctx->tx_inv_enabled && dma_channel_is_busy(inv)) {
+        busy |= 1u << inv;
     }
+    if ((irq & busy) || (irq & ~g_tx.mask[i])) {
+        perf_diag_record_dma_conflict((irq & ~g_tx.mask[i]) != 0u, (irq & busy) != 0u);
+    }
+    /* A split balanced completion is not a second audio block. */
+    if (!rt02_complete(&g_tx, irq, busy)) return;
 
+    __dmb();
+    dma_start_channel_mask(g_tx.pending);
+    if (g_fill_cb) {
+        g_fill_cb(g_dma_ctx->tx_buf[i], g_dma_ctx->tx_block_words);
+    }
+    dma_channel_set_read_addr(ch, g_dma_ctx->tx_buf[i], false);
+    if (g_dma_ctx->tx_inv_enabled) {
 #if DSPMAX_ENABLE_PERF_DIAG
+        const uint32_t t_bal0 = perf_diag_now_c0();
+#endif
+        mirror_inv_buffer(g_dma_ctx, i);
+        dma_channel_set_read_addr((uint)g_dma_ctx->tx_inv_chan[i],
+                                  g_dma_ctx->tx_inv_buf[i], false);
+#if DSPMAX_ENABLE_PERF_DIAG
+        const uint32_t t_bal1 = perf_diag_now_c0();
+        perf_diag_record_c0(PERF_M_BAL_MIRROR,
+                            perf_diag_delta_cycles(g_perf_diag.timer_src[0], t_bal0, t_bal1));
+
+        /* Abweichung des aktiven Ping-Pong-Zwillingkanals zwischen DATA+ und !DATA */
+        const uint peer_pos = (uint)g_dma_ctx->tx_chan[i ^ 1u];
+        const uint peer_inv = (uint)g_dma_ctx->tx_inv_chan[i ^ 1u];
+        const uint32_t rem_pos = dma_hw->ch[peer_pos].transfer_count;
+        const uint32_t rem_inv = dma_hw->ch[peer_inv].transfer_count;
+        const uint32_t skew = (rem_pos >= rem_inv) ? (rem_pos - rem_inv) : (rem_inv - rem_pos);
+        perf_diag_record_bal_skew(skew);
+#endif
+    }
+#if DSPMAX_ENABLE_PERF_DIAG
+    /* The peer has already exhausted its FIFO requests during this refill. */
+    if (dma_hw->ints0 & g_tx.pending) {
+        ++g_dma_ctx->late_refills;
+    }
     uint32_t sm_mask = 1u << g_dma_ctx->sm_dac_out;
     if (g_dma_ctx->tx_inv_enabled) {
         sm_mask |= 1u << g_dma_ctx->sm_dac_inv;
@@ -168,7 +176,7 @@ static void configure_tx_channels(audio_dma_t *dma, PIO tx_pio,
         channel_config_set_read_increment(&ct, true);
         channel_config_set_write_increment(&ct, false);
         channel_config_set_dreq(&ct, pio_get_dreq(tx_pio, sm_dac_out, true));
-        channel_config_set_chain_to(&ct, dma->tx_chan[i ^ 1u]);
+        channel_config_set_chain_to(&ct, dma->tx_chan[i]);
         dma_channel_configure(dma->tx_chan[i], &ct,
                               &tx_pio->txf[sm_dac_out],
                               dma->tx_buf[i],
@@ -177,13 +185,17 @@ static void configure_tx_channels(audio_dma_t *dma, PIO tx_pio,
         dma_channel_acknowledge_irq0(dma->tx_chan[i]);
         dma_channel_set_irq0_enabled(dma->tx_chan[i], true);
 
+        g_tx.mask[i] = 1u << (uint)dma->tx_chan[i];
+        dma_channel_acknowledge_irq0(dma->tx_inv_chan[i]);
+        dma_channel_set_irq0_enabled(dma->tx_inv_chan[i], enable_inv);
         if (enable_inv) {
+            g_tx.mask[i] |= 1u << (uint)dma->tx_inv_chan[i];
             dma_channel_config ci = dma_channel_get_default_config(dma->tx_inv_chan[i]);
             channel_config_set_transfer_data_size(&ci, DMA_SIZE_32);
             channel_config_set_read_increment(&ci, true);
             channel_config_set_write_increment(&ci, false);
             channel_config_set_dreq(&ci, pio_get_dreq(tx_pio, sm_dac_inv, true));
-            channel_config_set_chain_to(&ci, dma->tx_inv_chan[i ^ 1u]);
+            channel_config_set_chain_to(&ci, dma->tx_inv_chan[i]);
             dma_channel_configure(dma->tx_inv_chan[i], &ci,
                                   &tx_pio->txf[sm_dac_inv],
                                   dma->tx_inv_buf[i],
@@ -210,10 +222,11 @@ void audio_dma_init(audio_dma_t *dma,
     channel_config_set_write_increment(&cr, true);
     channel_config_set_ring(&cr, true, AUDIO_DMA_RX_RING_BITS);
     channel_config_set_dreq(&cr, pio_get_dreq(rx_pio, sm_i2s_in, false));
+    channel_config_set_irq_quiet(&cr, true);
     dma_channel_configure(dma->rx_chan, &cr,
                           g_rx_ring_buf,
                           &rx_pio->rxf[sm_i2s_in],
-                          dma_encode_endless_transfer_count(),
+                          dma_encode_transfer_count_with_self_trigger(RX_RELOAD_WORDS),
                           true);
 
     /* --- TX: Ping-Pong-Paar fuer SM0 + optionales Spiegel-Paar fuer SM1 (!DATA) --- */
@@ -238,12 +251,11 @@ static void prime_tx_buffers(audio_dma_t *dma) {
     }
 }
 
-static void start_tx_channels(audio_dma_t *dma) {
-    uint32_t mask = 1u << (uint)dma->tx_chan[0];
-    if (dma->tx_inv_enabled) {
-        mask |= 1u << (uint)dma->tx_inv_chan[0];
-    }
-    dma_start_channel_mask(mask);
+static void start_tx_channels(void) {
+    rt02_start(&g_tx);
+    __dmb();
+    irq_set_enabled(DMA_IRQ_0, true);
+    dma_start_channel_mask(g_tx.pending);
 }
 
 void audio_dma_start_tx(audio_dma_t *dma, audio_dma_fill_cb_t fill_cb) {
@@ -257,8 +269,7 @@ void audio_dma_start_tx(audio_dma_t *dma, audio_dma_fill_cb_t fill_cb) {
     }
     irq_set_exclusive_handler(DMA_IRQ_0, audio_dma_tx_irq_handler);
     irq_set_priority(DMA_IRQ_0, PICO_HIGHEST_IRQ_PRIORITY);
-    irq_set_enabled(DMA_IRQ_0, true);
-    start_tx_channels(dma);
+    start_tx_channels();
     perf_diag_set_reconfig(false);
 }
 
@@ -279,17 +290,17 @@ void audio_dma_reconfigure_tx(audio_dma_t *dma, PIO tx_pio,
                            (dma->tx_inv_enabled ? (1u << dma->sm_dac_inv) : 0u);
         dma->tx_pio->fdebug = (sm_mask & 0xFu) << PIO_FDEBUG_TXSTALL_LSB;
     }
-    irq_set_enabled(DMA_IRQ_0, true);
-    start_tx_channels(dma);
+    start_tx_channels();
     perf_diag_set_reconfig(false);
 }
 
+static inline uint32_t __not_in_flash_func(rx_producer)(const audio_dma_t *dma) {
+    const uint32_t remaining = dma_hw->ch[dma->rx_chan].transfer_count;
+    return rx_completed_frames(remaining & DMA_CH0_TRANS_COUNT_COUNT_BITS);
+}
+
 uint32_t __not_in_flash_func(audio_dma_rx_level_frames)(const audio_dma_t *dma) {
-    const uint32_t base  = (uint32_t)(uintptr_t)g_rx_ring_buf;
-    const uint32_t waddr = dma_hw->ch[dma->rx_chan].write_addr;
-    const uint32_t w     = ((waddr - base) & (AUDIO_DMA_RX_RING_BYTES - 1u)) / (2u * sizeof(int32_t));
-    const uint32_t r     = dma->rx_read_frame & (AUDIO_DMA_RX_RING_FRAMES - 1u);
-    return (w - r) & (AUDIO_DMA_RX_RING_FRAMES - 1u);
+    return rx_available(rx_producer(dma), dma->rx_read_frame);
 }
 
 int32_t __not_in_flash_func(audio_dma_rx_level_error)(const audio_dma_t *dma) {
@@ -313,16 +324,14 @@ uint32_t audio_dma_get_rx_target_frames(const audio_dma_t *dma) {
 }
 
 void __not_in_flash_func(audio_dma_rx_reset_read_ptr)(audio_dma_t *dma) {
-    const uint32_t base  = (uint32_t)(uintptr_t)g_rx_ring_buf;
-    const uint32_t waddr = dma_hw->ch[dma->rx_chan].write_addr;
-    dma->rx_read_frame   = ((waddr - base) & (AUDIO_DMA_RX_RING_BYTES - 1u)) / (2u * sizeof(int32_t));
+    dma->rx_read_frame = rx_producer(dma);
 }
 
-void __not_in_flash_func(audio_dma_rx_read_frame)(audio_dma_t *dma,
-                                                  int32_t *out_left, int32_t *out_right) {
-    const uint32_t idx = (dma->rx_read_frame & (AUDIO_DMA_RX_RING_FRAMES - 1u)) * 2u;
-    __asm volatile("dmb" ::: "memory");
-    *out_left  = g_rx_ring_buf[idx];
-    *out_right = g_rx_ring_buf[idx + 1u];
-    dma->rx_read_frame++;
+void __not_in_flash_func(audio_dma_rx_read_block)(audio_dma_t *dma,
+                                                  int32_t *left, int32_t *right,
+                                                  uint32_t frames) {
+    /* The caller checked the completed write count for this entire block. */
+    __dmb();
+    rx_copy_frames(g_rx_ring_buf, dma->rx_read_frame, left, right, frames);
+    dma->rx_read_frame += frames;
 }

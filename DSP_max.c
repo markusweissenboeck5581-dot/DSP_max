@@ -59,6 +59,12 @@ static void __no_inline_not_in_flash_func(set_flash_clkdiv_safe)(uint32_t clkdiv
     hw_write_masked(&qmi_hw->m[0].timing,
                     clkdiv << QMI_M0_TIMING_CLKDIV_LSB,
                     QMI_M0_TIMING_CLKDIV_BITS);
+    /* QMI_M0_TIMING.CLKDIV requires a completed external access before
+     * speeding up clk_sys. Bypass XIP cache so the read reaches QMI. */
+    __dsb();
+    (void)*(const volatile uint32_t *)XIP_NOCACHE_NOALLOC_BASE;
+    __dsb();
+    __isb();
     restore_interrupts(save);
 }
 
@@ -198,6 +204,10 @@ int main(void) {
                                watchdog_hw->scratch[0] == DSPMAX_BOOT_MAGIC_FB);
     watchdog_hw->scratch[0] = use_fallback ? DSPMAX_BOOT_MAGIC_FB : DSPMAX_BOOT_MAGIC_381;
 
+#if DSPMAX_CLOCK_MHZ != 381
+    /* Arm before switching PLL. Keep the boot marker during the entire lab run. */
+    watchdog_enable(DSPMAX_WDT_BOOT_MS, true);
+#endif
     system_hardware_init(use_fallback);
 
     /* 2. Relais sofort stumm; Boot-Watchdog aktivieren */
@@ -255,7 +265,8 @@ int main(void) {
     printf("\n=== DSPMax (PMD100-Edition) RP2350 ===\n");
     printf("sys_clk: %lu Hz (%s) | UART0: GPIO%u/%u | OLED SSD1309: %s\n",
            (unsigned long)clock_get_hz(clk_sys),
-           use_fallback ? "FALLBACK 1.20V Flash/4" : "381MHz 1.25V Flash/5",
+           use_fallback ? "FALLBACK 1.20V Flash/4" :
+               (DSPMAX_CLOCK_MHZ == 381 ? "381MHz 1.25V Flash/5" : "LAB 1.25V Flash/6"),
            (unsigned)DSPMAX_UART_TX_PIN,
            (unsigned)DSPMAX_UART_RX_PIN,
            oled_ok ? "OK (0x3C)" : "not detected");
@@ -281,7 +292,7 @@ int main(void) {
     printf("Control: Rotary encoder + pushbutton or USART ('menu' / 'help' / 'log')\n");
 
     /* 9. Hauptschleife (Audio laeuft deterministisch im DMA_IRQ_0 + Core 1) */
-    bool boot_confirmed = false;
+    bool boot_confirmed = (DSPMAX_CLOCK_MHZ != 381);
     while (true) {
         watchdog_update();
         if (!boot_confirmed && to_ms_since_boot(get_absolute_time()) >= 5000u) {

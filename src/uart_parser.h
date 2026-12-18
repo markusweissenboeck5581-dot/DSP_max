@@ -30,7 +30,7 @@ typedef enum {
     UART_CMD_FACTORY_RESET,     /* factory: Werkseinstellungen & Flash loeschen */
     UART_CMD_MENU_DIGIT,        /* Ziffern-Auswahl '0'..'9' im interaktiven Menue */
     UART_CMD_SET_INPUT,         /* input <i2s|spdif> */
-    UART_CMD_SET_FILTER,        /* filter <sharp|slow|apodizing|min_sharp|min_slow|low_disp|super_slow|nos> */
+    UART_CMD_SET_FILTER,        /* filter <sharp|slow|min_sharp> */
     UART_CMD_SET_OSR,           /* osr <1|2|4|8> */
     UART_CMD_SET_DAC,           /* dac <bb24|bb20|bb18|bb16|tda1387|tda1541_sim|tda1541_bal|tda1540|tda1541_staggered> */
     UART_CMD_SET_BITS,          /* bits <14|16|18|20|24> */

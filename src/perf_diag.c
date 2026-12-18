@@ -247,7 +247,7 @@ void perf_diag_print_uart(void) {
     const double mhz       = (snap.sys_clk_hz > 0u) ? ((double)snap.sys_clk_hz / 1e6) : 1.0;
     const double budget_us = (double)snap.budget_cycles / mhz;
 
-    printf("\n=== DSPMax RT-01 Real-Time Performance (381/FB Ready) ===\n");
+    printf("\n=== DSPMax RT-01 Real-Time Performance ===\n");
     printf("  Timer    : Core0=%s | Core1=%s | RawReadOverhead=%lu cyc\n",
            timer_src_name(snap.timer_src[0]),
            timer_src_name(snap.timer_src[1]),

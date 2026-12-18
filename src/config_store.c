@@ -4,14 +4,11 @@
 /* ============================================================================
  * DSPMax - Persistente Flash-Konfiguration (letzter 4-KB-Sektor, CRC32)
  *
- * Flash-Zugriff ohne multicore_lockout (dessen FIFO-IRQ kollidiert mit der
- * Core0->Core1-Jobuebergabe ueber die SIO-FIFO). Stattdessen gilt:
- *   - Core 1 fuehrt ausschliesslich RAM-Code aus und wird nur ueber den
- *     DMA_IRQ_0 von Core 0 geweckt.
- *   - Waehrend Erase/Program sind die Interrupts auf Core 0 gesperrt
- *     -> Core 1 verharrt in seiner RAM-residenten FIFO-Warteschleife.
- *   - Aufrufer klammert zur Laufzeit mit audio_engine_flash_guard()
- *     (Relais aus + Soft-Mute), damit der kurze Audio-Stillstand unhoerbar bleibt.
+ * Vor dem Core-1-Start ist der Boot-Reset direkt moeglich.
+ * Zur Laufzeit stoppt audio_engine_flash_guard(true) die TX-IRQs.
+ * Nur bei Erfolg schreiben: Core 1 hat seinen Auftrag abgeschlossen
+ * und wartet im SRAM auf den naechsten Auftrag (WFE).
+ * Den Guard auch bei Abbruch mit audio_engine_flash_guard(false) beenden.
  * ============================================================================ */
 
 #include "config_store.h"

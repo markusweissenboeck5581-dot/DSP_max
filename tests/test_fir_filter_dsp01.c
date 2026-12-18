@@ -23,6 +23,7 @@
 
 /* Include production implementation directly so both public API and static
  * Q2.30 coefficient arrays are exercised under UBSan without altering src/. */
+#define DSPMAX_TEST_LEGACY_FIR 1
 #include "fir_filter.c"
 
 /* ----------------------------------------------------------------------------

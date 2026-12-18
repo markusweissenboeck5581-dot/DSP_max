@@ -80,8 +80,19 @@ pico_enable_stdio_usb(DSP_max 0)
 # - PICO_DOUBLE_IN_RAM=1 / PICO_FLOAT_IN_RAM=1: DCP-Double- & Float-Routinen im SRAM
 #   (keine XIP-Flash-Stalls waehrend der 64-Bit-FIR-Berechnung im DMA_IRQ_0)
 # - UART0 auf GPIO 16 (TX) / GPIO 17 (RX), damit kein Konflikt mit I2S_IN_DATA (GPIO 1) entsteht
+# Optional lab builds only. Keep the normal VS Code Release at 381 MHz.
+set(DSPMAX_CLOCK_MHZ "381" CACHE STRING "System clock profile in MHz")
+set_property(CACHE DSPMAX_CLOCK_MHZ PROPERTY STRINGS 381 404 408 424 432)
+if(DSPMAX_CLOCK_MHZ STREQUAL "381")
+    set(DSPMAX_QMI_DIV 5)
+elseif(DSPMAX_CLOCK_MHZ MATCHES "^(404|408|424|432)$")
+    set(DSPMAX_QMI_DIV 6)
+else()
+    message(FATAL_ERROR "Unsupported DSPMax clock profile")
+endif()
 target_compile_definitions(DSP_max PRIVATE
-        PICO_FLASH_SPI_CLKDIV=5
+        DSPMAX_CLOCK_MHZ=${DSPMAX_CLOCK_MHZ}
+        PICO_FLASH_SPI_CLKDIV=${DSPMAX_QMI_DIV}
         PICO_DOUBLE_IN_RAM=1
         PICO_FLOAT_IN_RAM=1
         DSPMAX_ENABLE_PERF_DIAG=$<BOOL:${DSPMAX_ENABLE_PERF_DIAG}>

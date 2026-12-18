@@ -5,8 +5,8 @@
  * DSPMax - Integrierter 64-Bit-Audio-Signalgenerator (100 % SRAM im Echtzeitpfad)
  *
  * Simuliert digitale Stereo-Eingangsframes (32-Bit MSB-buendig) direkt nach
- * der I2S-/S/PDIF-Eingangsstufe -> durchlaeuft identisch Soft-Mute, alle 8
- * 64-Bit-FIR-Profile, 1x/4x/8x OSR, TPDF/Noise-Shaper und alle 9 DAC-Modi.
+ * der I2S-/S/PDIF-Eingangsstufe -> durchlaeuft identisch Soft-Mute, die FIR-Profile,
+ * 1x/2x/4x/8x OSR, TPDF/Noise-Shaper und alle 9 DAC-Modi.
  * ============================================================================ */
 
 #include "siggen.h"

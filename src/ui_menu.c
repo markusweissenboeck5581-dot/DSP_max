@@ -15,6 +15,7 @@
  * ============================================================================ */
 
 #include "ui_menu.h"
+#include "filter_profiles.h"
 #include <stdio.h>
 #include <string.h>
 #include "pico/time.h"
@@ -64,16 +65,8 @@ static const char *input_name(dspmax_input_source_t s) {
 }
 
 static const char *filter_short(dspmax_filter_mode_t f) {
-    switch (f) {
-        case DSPMAX_FILTER_SLOW:       return "Lin Slow 63T";
-        case DSPMAX_FILTER_APODIZING:  return "Apodizing 127T";
-        case DSPMAX_FILTER_MIN_SHARP:  return "MinPh Sharp";
-        case DSPMAX_FILTER_MIN_SLOW:   return "MinPh Slow";
-        case DSPMAX_FILTER_LOW_DISP:   return "Low Disp SD";
-        case DSPMAX_FILTER_SUPER_SLOW: return "Super Slow";
-        case DSPMAX_FILTER_NOS:        return "NOS Bypass";
-        default:                       return "Lin Sharp 255T";
-    }
+    const filter_profile_t *profile = filter_profile(f);
+    return profile ? profile->label : "Unknown";
 }
 
 static const char *dac_short(dspmax_dac_mode_t d) {
@@ -189,7 +182,7 @@ static uint8_t menu_item_count(menu_state_t s) {
         case MENU_STATE_MAIN:          return 16u; /* 15 items + Close */
         case MENU_STATE_INPUT:         return 4u;  /* 3 sources + Back */
         case MENU_STATE_VOLUME:        return 8u;  /* 7 options + Back */
-        case MENU_STATE_FILTER:        return 9u;  /* 8 filters + Back */
+        case MENU_STATE_FILTER:        return FILTER_PROFILE_COUNT + 1u;
         case MENU_STATE_DAC:           return 10u; /* 9 DACs + Back */
         case MENU_STATE_AUDIO_OPTS:    return 13u; /* 5 bits + 2 dither + 3 shaper + clk + mute + Back */
         case MENU_STATE_SAMPLERATE:    return 8u;  /* 6 rates + Auto-Fs + Back */
@@ -302,8 +295,8 @@ static void menu_item_label(menu_state_t s, uint8_t idx, char *buf, size_t len) 
             break;
         }
         case MENU_STATE_FILTER: {
-            const bool act = ((uint8_t)cfg.filter_mode == idx);
-            snprintf(buf, len, "%c%s", act ? '*' : ' ', filter_short((dspmax_filter_mode_t)idx));
+            const bool act = cfg.filter_mode == filter_profiles[idx].id;
+            snprintf(buf, len, "%c%s", act ? '*' : ' ', filter_profiles[idx].label);
             break;
         }
         case MENU_STATE_DAC: {
@@ -470,8 +463,8 @@ static void print_uart_status(void) {
                (double)sg.level_dbfs,
                siggen_ch_short(sg.channel));
     }
-    printf("  Filter    : %s (64-bit) | OSR: %ux (%lu Hz)\n",
-           filter_short(cfg.filter_mode),
+    printf("  Filter    : %s | OSR: %ux (%lu Hz)\n",
+           cfg.osr_factor == DSPMAX_OSR_1X ? "NOS (1x)" : filter_short(cfg.filter_mode),
            (unsigned)cfg.osr_factor,
            (unsigned long)out_fs);
     printf("  DAC Mode  : %s (%u-bit)\n", dac_short(cfg.dac_mode), (unsigned)cfg.output_bits);
@@ -528,6 +521,8 @@ static void print_uart_status(void) {
            st.hw_mclk_active ? "HW-GPOUT0/2" : "PIO0-SM1",
            (unsigned)DSPMAX_TCXO_44K_OE_PIN,
            (unsigned)DSPMAX_TCXO_48K_OE_PIN);
+    printf("  Core 1 timeouts: %lu | Late DMA refills (RT-01): %lu\n",
+           (unsigned long)st.core1_timeouts, (unsigned long)st.late_refills);
     printf("  Lat / DMA : %.2f ms (<4 ms) | FIFO %lu/%u Fr | UR=%lu OR=%lu | VCXO: %.2f ppm | OLED: %s\n\n",
            (double)st.latency_ms,
            (unsigned long)st.dma_rx_level,
@@ -615,7 +610,7 @@ static void oled_render_home(void) {
         }
         ssd1309_draw_str(g_oled, 0u, 12u, line, false);
 
-        snprintf(line, sizeof(line), "FLT: %-16s", filter_short(cfg.filter_mode));
+        snprintf(line, sizeof(line), "FLT: %-16s", cfg.osr_factor == DSPMAX_OSR_1X ? "NOS (1x)" : filter_short(cfg.filter_mode));
         ssd1309_draw_str(g_oled, 0u, 22u, line, false);
 
         snprintf(line, sizeof(line), "DAC: %-16s", dac_short(cfg.dac_mode));
@@ -948,7 +943,12 @@ static void do_save_config(void) {
     volume_pot_get_cal(g_vol_pot, &pcal);
 
     const bool user_muted = st.muted;
-    audio_engine_flash_guard(true);
+    if (!audio_engine_flash_guard(true)) {
+        audio_engine_flash_guard(false);
+        audio_engine_set_mute(user_muted);
+        printf("ERROR: Core 1 still busy, flash unchanged.\n");
+        return;
+    }
     const bool ok = config_store_save(&cfg, &pcal);
     audio_engine_flash_guard(false);
     audio_engine_set_mute(user_muted);
@@ -967,7 +967,12 @@ static void do_factory_reset(void) {
     audio_engine_status_t st;
     audio_engine_get_status(&st);
     const bool user_muted = st.muted;
-    audio_engine_flash_guard(true);
+    if (!audio_engine_flash_guard(true)) {
+        audio_engine_flash_guard(false);
+        audio_engine_set_mute(user_muted);
+        printf("ERROR: Core 1 still busy, flash unchanged.\n");
+        return;
+    }
     (void)config_store_factory_reset();
     audio_engine_flash_guard(false);
     audio_engine_set_mute(user_muted);
@@ -1241,8 +1246,8 @@ static void menu_activate_item(uint8_t idx, bool echo_uart) {
         }
 
         case MENU_STATE_FILTER:
-            audio_engine_set_filter((dspmax_filter_mode_t)idx);
-            printf("OK: Filter = %s\n", filter_short((dspmax_filter_mode_t)idx));
+            audio_engine_set_filter(filter_profiles[idx].id);
+            printf("OK: Filter = %s\n", filter_profiles[idx].label);
             menu_transition(MENU_STATE_MAIN, echo_uart);
             break;
 
