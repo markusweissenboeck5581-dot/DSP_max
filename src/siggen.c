@@ -16,55 +16,56 @@
 
 #define SIGGEN_LUT_SIZE     512u
 #define SIGGEN_LUT_MASK     (SIGGEN_LUT_SIZE - 1u)
-#define SIGGEN_SWEEP_START  20.0
-#define SIGGEN_SWEEP_END    20000.0
+#define SIGGEN_SWEEP_START  20.0f
+#define SIGGEN_SWEEP_END    20000.0f
 #define SIGGEN_SWEEP_SEC    5.0
 
-static double g_sin_lut[SIGGEN_LUT_SIZE];
+static float g_sin_lut[SIGGEN_LUT_SIZE];
 
-/* Einmalige Berechnung der 512-Punkt-Sinus-LUT (4 KB SRAM) */
+/* Einmalige Berechnung der 512-Punkt-Sinus-LUT (2 KB SRAM) */
 void siggen_lut_init(void) {
     for (uint32_t i = 0u; i < SIGGEN_LUT_SIZE; ++i) {
-        g_sin_lut[i] = sin((2.0 * M_PI * (double)i) / (double)SIGGEN_LUT_SIZE);
+        g_sin_lut[i] = (float)sin((2.0 * M_PI * (double)i) / (double)SIGGEN_LUT_SIZE);
     }
 }
 
-/* Hochpraeziser RAM-Sinus (phase01 in [0, 1)): 512er-LUT + Taylor 3. Ordnung -> <-180 dB THD */
-static inline double __not_in_flash_func(fast_sin_2pi)(double phase01) {
-    const double   pos  = phase01 * (double)SIGGEN_LUT_SIZE;
+/* Hochpraeziser RAM-Sinus (phase01 in [0, 1)): 512er-LUT + Taylor 3. Ordnung in Hardware-FPU */
+static inline float __not_in_flash_func(fast_sin_2pi)(float phase01) {
+    const float    pos  = phase01 * (float)SIGGEN_LUT_SIZE;
     const uint32_t ipos = (uint32_t)pos;
     const uint32_t idx  = ipos & SIGGEN_LUT_MASK;
-    const double   frac = (pos - (double)ipos) * ((2.0 * M_PI) / (double)SIGGEN_LUT_SIZE);
+    const float    frac = (pos - (float)ipos) * ((2.0f * (float)M_PI) / (float)SIGGEN_LUT_SIZE);
 
-    const double s0 = g_sin_lut[idx];
-    const double c0 = g_sin_lut[(idx + (SIGGEN_LUT_SIZE / 4u)) & SIGGEN_LUT_MASK];
-    return s0 + frac * (c0 + frac * (-0.5 * s0 - (1.0 / 6.0) * frac * c0));
+    const float s0 = g_sin_lut[idx];
+    const float c0 = g_sin_lut[(idx + (SIGGEN_LUT_SIZE / 4u)) & SIGGEN_LUT_MASK];
+    return s0 + frac * (c0 + frac * (-0.5f * s0 - (1.0f / 6.0f) * frac * c0));
 }
 
-static inline double __not_in_flash_func(prng_bipolar)(uint32_t *state) {
+static inline float __not_in_flash_func(prng_bipolar)(uint32_t *state) {
     uint32_t x = *state;
     x ^= x << 13;
     x ^= x >> 17;
     x ^= x << 5;
     *state = x;
-    return (double)(int32_t)x * (1.0 / 2147483648.0);
+    return (float)(int32_t)x * (1.0f / 2147483648.0f);
 }
 
-static inline int32_t __not_in_flash_func(double_to_pcm32)(double v) {
-    if (v >=  0.999999999) return  2147483647;
-    if (v <= -1.0)         return -2147483647 - 1;
-    return (int32_t)(v * 2147483647.0);
+static inline int32_t __not_in_flash_func(float_to_pcm32)(float v) {
+    if (v >=  0.99999994f) return  2147483647;
+    if (v <= -1.0f)        return -2147483647 - 1;
+    return (int32_t)(v * 2147483647.0f);
 }
 
 static void update_derived_params(siggen_t *sg) {
-    sg->inv_fs         = 1.0 / (double)sg->fs_hz;
-    sg->amp_linear     = pow(10.0, (double)sg->cfg.level_dbfs / 20.0);
+    sg->inv_fs         = (float)(1.0 / (double)sg->fs_hz);
+    sg->amp_linear     = (float)pow(10.0, (double)sg->cfg.level_dbfs / 20.0);
     sg->impulse_period = sg->fs_hz / 20u; /* Alle 50 ms ein Dirac-Impuls */
     if (sg->impulse_period < 64u) {
         sg->impulse_period = 64u;
     }
     const double total_sweep_samples = SIGGEN_SWEEP_SEC * (double)sg->fs_hz;
-    sg->sweep_mul = pow(SIGGEN_SWEEP_END / SIGGEN_SWEEP_START, 1.0 / total_sweep_samples);
+    sg->sweep_mul = (float)pow((double)SIGGEN_SWEEP_END / (double)SIGGEN_SWEEP_START,
+                               1.0 / total_sweep_samples);
 
     const float max_freq = 0.49f * (float)sg->fs_hz;
     if (sg->cfg.freq_hz > max_freq) {
@@ -92,8 +93,8 @@ void siggen_set_sample_rate(siggen_t *sg, uint32_t fs_hz) {
 
 void siggen_set_wave(siggen_t *sg, siggen_wave_t wave) {
     sg->cfg.wave   = wave;
-    sg->phase1     = 0.0;
-    sg->phase2     = 0.0;
+    sg->phase1     = 0.0f;
+    sg->phase2     = 0.0f;
     sg->sweep_freq = SIGGEN_SWEEP_START;
     sg->sample_idx = 0u;
 }
@@ -109,7 +110,7 @@ void siggen_set_level_db(siggen_t *sg, float level_dbfs) {
     if (level_dbfs > 0.0f)    level_dbfs = 0.0f;
     if (level_dbfs < -120.0f) level_dbfs = -120.0f;
     sg->cfg.level_dbfs = level_dbfs;
-    sg->amp_linear     = pow(10.0, (double)level_dbfs / 20.0);
+    sg->amp_linear     = (float)pow(10.0, (double)level_dbfs / 20.0);
 }
 
 void siggen_set_channel(siggen_t *sg, siggen_channel_t ch) {
@@ -117,24 +118,24 @@ void siggen_set_channel(siggen_t *sg, siggen_channel_t ch) {
 }
 
 void __not_in_flash_func(siggen_next_frame)(siggen_t *sg, int32_t *out_left, int32_t *out_right) {
-    double l = 0.0;
-    double r = 0.0;
-    const double amp = sg->amp_linear;
+    float l = 0.0f;
+    float r = 0.0f;
+    const float amp = sg->amp_linear;
 
     switch (sg->cfg.wave) {
         case SIGGEN_WAVE_SINE: {
-            const double s = amp * fast_sin_2pi(sg->phase1);
-            sg->phase1 += (double)sg->cfg.freq_hz * sg->inv_fs;
-            if (sg->phase1 >= 1.0) sg->phase1 -= 1.0;
+            const float s = amp * fast_sin_2pi(sg->phase1);
+            sg->phase1 += sg->cfg.freq_hz * sg->inv_fs;
+            if (sg->phase1 >= 1.0f) sg->phase1 -= 1.0f;
             l = s;
             r = s;
             break;
         }
 
         case SIGGEN_WAVE_SWEEP: {
-            const double s = amp * fast_sin_2pi(sg->phase1);
+            const float s = amp * fast_sin_2pi(sg->phase1);
             sg->phase1 += sg->sweep_freq * sg->inv_fs;
-            if (sg->phase1 >= 1.0) sg->phase1 -= 1.0;
+            if (sg->phase1 >= 1.0f) sg->phase1 -= 1.0f;
             sg->sweep_freq *= sg->sweep_mul;
             if (sg->sweep_freq >= SIGGEN_SWEEP_END) {
                 sg->sweep_freq = SIGGEN_SWEEP_START;
@@ -153,7 +154,7 @@ void __not_in_flash_func(siggen_next_frame)(siggen_t *sg, int32_t *out_left, int
 
         case SIGGEN_WAVE_IMPULSE: {
             /* Einzelner Dirac-Impuls alle 50 ms -> ideale FIR-Impulsantwort am Oszilloskop */
-            const double imp = (sg->sample_idx == 0u) ? amp : 0.0;
+            const float imp = (sg->sample_idx == 0u) ? amp : 0.0f;
             if (++sg->sample_idx >= sg->impulse_period) {
                 sg->sample_idx = 0u;
             }
@@ -163,9 +164,9 @@ void __not_in_flash_func(siggen_next_frame)(siggen_t *sg, int32_t *out_left, int
         }
 
         case SIGGEN_WAVE_SQUARE: {
-            const double sq = (sg->phase1 < 0.5) ? amp : -amp;
-            sg->phase1 += (double)sg->cfg.freq_hz * sg->inv_fs;
-            if (sg->phase1 >= 1.0) sg->phase1 -= 1.0;
+            const float sq = (sg->phase1 < 0.5f) ? amp : -amp;
+            sg->phase1 += sg->cfg.freq_hz * sg->inv_fs;
+            if (sg->phase1 >= 1.0f) sg->phase1 -= 1.0f;
             l = sq;
             r = sq;
             break;
@@ -173,11 +174,11 @@ void __not_in_flash_func(siggen_next_frame)(siggen_t *sg, int32_t *out_left, int
 
         case SIGGEN_WAVE_IMD: {
             /* CCIF-Zweiton-IMD: 19 kHz + 20 kHz (je 0,5 * amp -> kein Clipping bei 0 dBFS) */
-            const double s = 0.5 * amp * (fast_sin_2pi(sg->phase1) + fast_sin_2pi(sg->phase2));
-            sg->phase1 += 19000.0 * sg->inv_fs;
-            sg->phase2 += 20000.0 * sg->inv_fs;
-            if (sg->phase1 >= 1.0) sg->phase1 -= 1.0;
-            if (sg->phase2 >= 1.0) sg->phase2 -= 1.0;
+            const float s = 0.5f * amp * (fast_sin_2pi(sg->phase1) + fast_sin_2pi(sg->phase2));
+            sg->phase1 += 19000.0f * sg->inv_fs;
+            sg->phase2 += 20000.0f * sg->inv_fs;
+            if (sg->phase1 >= 1.0f) sg->phase1 -= 1.0f;
+            if (sg->phase2 >= 1.0f) sg->phase2 -= 1.0f;
             l = s;
             r = s;
             break;
@@ -185,12 +186,12 @@ void __not_in_flash_func(siggen_next_frame)(siggen_t *sg, int32_t *out_left, int
 
         case SIGGEN_WAVE_JTEST: {
             /* J-Test: Fs/4 (-6 dBFS = 0,5) + 16-Bit-LSB-Rechteck bei Fs/192 */
-            static const double k_qsin[4] = { 0.0, 0.5, 0.0, -0.5 };
-            const double main_tone = k_qsin[sg->sample_idx & 3u];
-            const double lsb_step  = (((sg->sample_idx / 96u) & 1u) == 0u)
-                                         ? (1.0 / 32768.0)
-                                         : (-1.0 / 32768.0);
-            const double s = amp * (main_tone + lsb_step);
+            static const float k_qsin[4] = { 0.0f, 0.5f, 0.0f, -0.5f };
+            const float main_tone = k_qsin[sg->sample_idx & 3u];
+            const float lsb_step  = (((sg->sample_idx / 96u) & 1u) == 0u)
+                                        ? (1.0f / 32768.0f)
+                                        : (-1.0f / 32768.0f);
+            const float s = amp * (main_tone + lsb_step);
             if (++sg->sample_idx >= 192u) {
                 sg->sample_idx = 0u;
             }
@@ -206,13 +207,13 @@ void __not_in_flash_func(siggen_next_frame)(siggen_t *sg, int32_t *out_left, int
 
     /* Kanal-Routing anwenden */
     if (sg->cfg.channel == SIGGEN_CH_LEFT) {
-        r = 0.0;
+        r = 0.0f;
     } else if (sg->cfg.channel == SIGGEN_CH_RIGHT) {
-        l = 0.0;
+        l = 0.0f;
     } else if (sg->cfg.channel == SIGGEN_CH_INVERT) {
         r = -l;
     }
 
-    *out_left  = double_to_pcm32(l);
-    *out_right = double_to_pcm32(r);
+    *out_left  = float_to_pcm32(l);
+    *out_right = float_to_pcm32(r);
 }

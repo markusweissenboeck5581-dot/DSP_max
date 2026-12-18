@@ -8,7 +8,9 @@
 #include "ssd1309.h"
 #include <string.h>
 
-#define SSD1309_I2C_TIMEOUT_US  2500u
+/* 129 Byte/Page + 1 Addr-Byte = 1170 Bit -> ~2,93 ms @ 400 kHz (plus DMA_IRQ_0-Pause).
+ * 25 ms Timeout gibt reichlich Reserve; bei fehlendem Display bricht NACK sofort ab. */
+#define SSD1309_I2C_TIMEOUT_US  25000u
 
 /* Kompakte 5x7-Font-Tabelle fuer druckbare ASCII-Zeichen 0x20 (' ') bis 0x7E ('~') */
 static const uint8_t k_font5x7[95][5] = {
@@ -141,14 +143,15 @@ bool ssd1309_init(ssd1309_t *disp, i2c_inst_t *i2c, uint8_t i2c_addr) {
         0xD9u, 0x25u, /* Pre-charge Period */
         0xDBu, 0x34u, /* VCOMH Deselect Level */
         0xA4u,        /* Entire Display ON folgt RAM */
-        0xA6u,        /* Normal Display (nicht invertiert) */
-        0xAFu         /* Display ON */
+        0xA6u         /* Normal Display (nicht invertiert) */
     };
+    static const uint8_t k_disp_on[] = { 0xAFu }; /* Display ON */
 
     disp->present = send_cmds(disp, k_init_seq, sizeof(k_init_seq));
     if (disp->present) {
         ssd1309_clear(disp);
         ssd1309_flush(disp);
+        (void)send_cmds(disp, k_disp_on, sizeof(k_disp_on));
     }
     return disp->present;
 }

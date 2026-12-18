@@ -25,11 +25,38 @@
 #include "fir_filter.h"
 #include <string.h>
 #include <math.h>
+#include <limits.h>
 #include "pico.h"
 
-#define DESIGN_FFT_N 512u
-#define FIR_NS2_C1   1.60
-#define FIR_NS2_C2   (-0.70)
+#define DESIGN_FFT_N    512u
+#define FIR_NS2_C1_Q16  104858LL        /* 1.60 * 65536 */
+#define FIR_NS2_C2_Q16  (-45875LL)      /* -0.70 * 65536 */
+#define FIR_Q30_SCALE   1073741824.0    /* 2^30 (Koeffizienten Q2.30, Bereich [-2, +2)) */
+
+/* --- Q2.30 Echtzeit-Koeffizientenspeicher (1-Takt Cortex-M33 SMLAL, 64-Bit Akkumulator) --- */
+static int32_t g_q_s1_sharp[FIR_HB_HIST(FIR_S1_SHARP_TAPS)];
+static int32_t g_q_s1_slow[FIR_HB_HIST(FIR_S1_SLOW_TAPS)];
+static int32_t g_q0_apod[FIR_HB_HIST(FIR_S1_APOD_TAPS)];
+static int32_t g_q1_apod[FIR_HB_HIST(FIR_S1_APOD_TAPS)];
+static int32_t g_q0_min_sharp[FIR_S1_MIN_SHARP_TAPS / 2u];
+static int32_t g_q1_min_sharp[FIR_S1_MIN_SHARP_TAPS / 2u];
+static int32_t g_q0_min_slow[FIR_S1_MIN_SLOW_TAPS / 2u];
+static int32_t g_q1_min_slow[FIR_S1_MIN_SLOW_TAPS / 2u];
+static int32_t g_q0_low_disp[FIR_S1_LOW_DISP_TAPS / 2u];
+static int32_t g_q1_low_disp[FIR_S1_LOW_DISP_TAPS / 2u];
+static int32_t g_q0_super_slow[FIR_S1_SUPER_SLOW_TAPS / 2u];
+static int32_t g_q1_super_slow[FIR_S1_SUPER_SLOW_TAPS / 2u];
+static int32_t g_q_s2[FIR_S2_HIST];
+static int32_t g_q_s3[FIR_S3_HIST];
+
+static void convert_to_q30(const double *src, int32_t *dst, uint32_t len) {
+    for (uint32_t i = 0u; i < len; ++i) {
+        double v = src[i] * FIR_Q30_SCALE;
+        if (v >  2147483647.0) v =  2147483647.0;
+        if (v < -2147483647.0) v = -2147483647.0;
+        dst[i] = (int32_t)llround(v);
+    }
+}
 
 /* --- Half-Band-Descriptor (e1 ist Einzel-Tap 1.0 bei `center`, e0 symmetrisch) --- */
 typedef struct {
@@ -310,116 +337,140 @@ void dspmax_filter_design_init(void) {
     /* 7. Stufe 2 (43 Taps) & Stufe 3 (23 Taps) - YSF210B-Klasse */
     design_halfband(g_e_s2, FIR_S2_TAPS, 11.0, &g_hb_s2);
     design_halfband(g_e_s3, FIR_S3_TAPS, 10.5, &g_hb_s3);
+
+    /* 8. Exakte 64-Bit-Double-Koeffizienten nach Q2.30 (30 Bit) fuer 1-Takt SMLAL uebernehmen */
+    convert_to_q30(g_e_s1_sharp,    g_q_s1_sharp,    FIR_HB_HIST(FIR_S1_SHARP_TAPS));
+    convert_to_q30(g_e_s1_slow,     g_q_s1_slow,     FIR_HB_HIST(FIR_S1_SLOW_TAPS));
+    convert_to_q30(g_e0_apod,       g_q0_apod,       FIR_HB_HIST(FIR_S1_APOD_TAPS));
+    convert_to_q30(g_e1_apod,       g_q1_apod,       FIR_HB_HIST(FIR_S1_APOD_TAPS));
+    convert_to_q30(g_e0_min_sharp,  g_q0_min_sharp,  FIR_S1_MIN_SHARP_TAPS / 2u);
+    convert_to_q30(g_e1_min_sharp,  g_q1_min_sharp,  FIR_S1_MIN_SHARP_TAPS / 2u);
+    convert_to_q30(g_e0_min_slow,   g_q0_min_slow,   FIR_S1_MIN_SLOW_TAPS / 2u);
+    convert_to_q30(g_e1_min_slow,   g_q1_min_slow,   FIR_S1_MIN_SLOW_TAPS / 2u);
+    convert_to_q30(g_e0_low_disp,   g_q0_low_disp,   FIR_S1_LOW_DISP_TAPS / 2u);
+    convert_to_q30(g_e1_low_disp,   g_q1_low_disp,   FIR_S1_LOW_DISP_TAPS / 2u);
+    convert_to_q30(g_e0_super_slow, g_q0_super_slow, FIR_S1_SUPER_SLOW_TAPS / 2u);
+    convert_to_q30(g_e1_super_slow, g_q1_super_slow, FIR_S1_SUPER_SLOW_TAPS / 2u);
+    convert_to_q30(g_e_s2,          g_q_s2,          FIR_S2_HIST);
+    convert_to_q30(g_e_s3,          g_q_s3,          FIR_S3_HIST);
 }
 
 /* ============================================================================
- * 64-Bit-Double Echtzeit-Kern (100 % SRAM inkl. PICO_DOUBLE_IN_RAM=1)
+ * 64-Bit-Akkumulator Echtzeit-Kern (Q3.29 x Q2.30 -> int64_t, 1-Takt SMLAL)
  * ============================================================================ */
-static inline void hb_push(double *buf, uint32_t *pos, uint32_t hist_len, double x) {
+static inline int32_t q59_to_q29(int64_t acc) {
+    int64_t r = (acc + (1LL << 29)) >> 30;
+    if (r >  2147483647LL) r =  2147483647LL;
+    if (r < -2147483647LL) r = -2147483647LL;
+    return (int32_t)r;
+}
+
+static inline void hb_push(int32_t *buf, uint32_t *pos, uint32_t hist_len, int32_t x) {
     uint32_t p = (*pos == 0u) ? (hist_len - 1u) : (*pos - 1u);
     buf[p]            = x;
     buf[p + hist_len] = x;
     *pos = p;
 }
 
-static inline void hb_interp2(const double *buf, uint32_t pos, const hb_coeffs_t *hb,
-                              double *y0, double *y1) {
-    const double  *x    = &buf[pos];
-    const double  *e    = hb->e;
-    const uint32_t len  = hb->len;
-    const uint32_t half = len / 2u;
-    double acc = 0.0;
+static inline void hb_interp2(const int32_t *buf, uint32_t pos, const int32_t *e,
+                              uint32_t len, uint32_t center,
+                              int32_t *y0, int32_t *y1) {
+    const int32_t *x    = &buf[pos];
+    const uint32_t half = len >> 1;
+    int64_t acc = 0;
 
     for (uint32_t i = 0u; i < half; ++i) {
-        acc += e[i] * (x[i] + x[len - 1u - i]);
+        const int32_t sum = x[i] + x[len - 1u - i];
+        acc += (int64_t)e[i] * (int64_t)sum;
     }
 
-    *y0 = acc;
-    *y1 = x[hb->center];
+    *y0 = q59_to_q29(acc);
+    *y1 = x[center];
 }
 
 /* Symmetrisch gefaltete 2x-Polyphasen-Interpolation (halbiert MACs fuer Apodizing!) */
-static inline void sym_poly2_interp2(const double *buf, uint32_t pos,
-                                     const sym_poly2_coeffs_t *sp,
-                                     double *y0, double *y1) {
-    const double  *x     = &buf[pos];
-    const double  *e0    = sp->e0;
-    const double  *e1    = sp->e1;
-    const uint32_t len   = sp->len;         /* 64 (gerade) */
-    const uint32_t half0 = len / 2u;        /* 32 Paare fuer e0 */
-    const uint32_t len1  = len - 1u;        /* 63 (ungerade) */
-    const uint32_t half1 = len1 / 2u;       /* 31 Paare + 1 Mittel-Tap fuer e1 */
+static inline void sym_poly2_interp2(const int32_t *buf, uint32_t pos,
+                                     const int32_t *e0, const int32_t *e1, uint32_t len,
+                                     int32_t *y0, int32_t *y1) {
+    const int32_t *x     = &buf[pos];
+    const uint32_t half0 = len >> 1;
+    const uint32_t len1  = len - 1u;
+    const uint32_t half1 = len1 >> 1;
 
-    double a0 = 0.0;
+    int64_t a0 = 0;
     for (uint32_t i = 0u; i < half0; ++i) {
-        a0 += e0[i] * (x[i] + x[len - 1u - i]);
+        a0 += (int64_t)e0[i] * (int64_t)(x[i] + x[len - 1u - i]);
     }
 
-    double a1 = e1[half1] * x[half1];
+    int64_t a1 = (int64_t)e1[half1] * (int64_t)x[half1];
     for (uint32_t i = 0u; i < half1; ++i) {
-        a1 += e1[i] * (x[i] + x[len1 - 1u - i]);
+        a1 += (int64_t)e1[i] * (int64_t)(x[i] + x[len1 - 1u - i]);
     }
 
-    *y0 = a0;
-    *y1 = a1;
+    *y0 = q59_to_q29(a0);
+    *y1 = q59_to_q29(a1);
 }
 
-static inline void poly2_interp2(const double *buf, uint32_t pos, const poly2_coeffs_t *p2,
-                                 double *y0, double *y1) {
-    const double  *x   = &buf[pos];
-    const double  *e0  = p2->e0;
-    const double  *e1  = p2->e1;
-    const uint32_t len = p2->len;
-    double a0 = 0.0;
-    double a1 = 0.0;
+static inline void poly2_interp2(const int32_t *buf, uint32_t pos,
+                                 const int32_t *e0, const int32_t *e1, uint32_t len,
+                                 int32_t *y0, int32_t *y1) {
+    const int32_t *x = &buf[pos];
+    int64_t a0 = 0;
+    int64_t a1 = 0;
 
     for (uint32_t i = 0u; i < len; ++i) {
-        const double xi = x[i];
-        a0 += e0[i] * xi;
-        a1 += e1[i] * xi;
+        const int64_t xi = (int64_t)x[i];
+        a0 += (int64_t)e0[i] * xi;
+        a1 += (int64_t)e1[i] * xi;
     }
 
-    *y0 = a0;
-    *y1 = a1;
+    *y0 = q59_to_q29(a0);
+    *y1 = q59_to_q29(a1);
 }
 
-static inline double prng_next_unit(uint32_t *state) {
+static inline uint32_t prng_next_u32(uint32_t *state) {
     uint32_t x = *state;
     x ^= x << 13;
     x ^= x >> 17;
     x ^= x << 5;
     *state = x;
-    return (double)(int32_t)x * (1.0 / 4294967296.0);
+    return x;
 }
 
 void dspmax_channel_init(dspmax_channel_state_t *ch, uint32_t prng_seed) {
     memset(ch, 0, sizeof(*ch));
-    ch->prng_state = (prng_seed != 0u) ? prng_seed : 0xA5A55A5Au;
-    ch->vol_gain   = 0.0; /* Sanftes Hochfahren ab 0 beim Systemstart */
+    ch->prng_state   = (prng_seed != 0u) ? prng_seed : 0xA5A55A5Au;
+    ch->vol_gain_q31 = 0; /* Sanftes Hochfahren ab 0 beim Systemstart */
 }
 
-static inline double __not_in_flash_func(apply_smooth_volume)(dspmax_channel_state_t *ch,
-                                                              double sample,
-                                                              double target,
-                                                              double alpha) {
-    double g = ch->vol_gain;
-    if (g != target) {
-        g += alpha * (target - g);
-        if (fabs(target - g) < 1e-7) {
-            g = target;
+static inline int32_t __not_in_flash_func(apply_smooth_volume_q29)(dspmax_channel_state_t *ch,
+                                                                   int32_t sample_q29,
+                                                                   int32_t target_q31,
+                                                                   int32_t alpha_q31) {
+    int32_t g = ch->vol_gain_q31;
+    if (g != target_q31) {
+        int32_t diff = target_q31 - g;
+        int32_t step = (int32_t)(((int64_t)diff * (int64_t)alpha_q31) >> 31);
+        if (step == 0) {
+            g = target_q31;
+        } else {
+            g += step;
         }
-        ch->vol_gain = g;
+        ch->vol_gain_q31 = g;
     }
-    return (g == 1.0) ? sample : (sample * g);
+    if (g == INT32_MAX) {
+        return sample_q29;
+    }
+    return (int32_t)(((int64_t)sample_q29 * (int64_t)g) >> 31);
 }
 
 void __not_in_flash_func(dspmax_channel_reset_shaper)(dspmax_channel_state_t *ch) {
-    ch->ns_err1 = 0.0;
-    ch->ns_err2 = 0.0;
+    ch->ns_err1_q32 = 0;
+    ch->ns_err2_q32 = 0;
 }
 
 int32_t __not_in_flash_func(dspmax_quantize_dither)(dspmax_channel_state_t *ch,
-                                                    double sample,
+                                                    int32_t sample_q29,
                                                     uint8_t target_bits,
                                                     bool enable_dither,
                                                     uint8_t shaper_order,
@@ -431,143 +482,141 @@ int32_t __not_in_flash_func(dspmax_quantize_dither)(dspmax_channel_state_t *ch,
      * Hoerband (12-22 kHz) heben -> automatisch auf reines TPDF zurueckfallen! */
     uint8_t eff_shaper = (osr_factor <= DSPMAX_OSR_1X) ? DSPMAX_SHAPER_OFF : shaper_order;
 
-    const double full_scale = (double)(1u << (target_bits - 1u));
-    const double q_max      = full_scale - 1.0;
-    const double q_min      = -full_scale;
-
     /* Pflicht-Invariante gegen Idle Tones / Grenzzyklen:
      * Im 2.-Ordnung-Error-Feedback-Pfad bleibt TPDF-Dither (+/-1 LSB dreieckig)
      * IMMER unmittelbar vor dem Quantisierer aktiv. */
-    const bool   eff_dither = enable_dither || (eff_shaper >= DSPMAX_SHAPER_2ND);
+    const bool eff_dither = enable_dither || (eff_shaper >= DSPMAX_SHAPER_2ND);
 
     /* Quantisierer-Sicherheitsabstand gegen 0-dBFS-Grenzclipping durch Dither/Shaper:
      *   - 2nd-Order: 4 LSB | 1st-Order: 2 LSB | reines TPDF: 1 LSB | ungedithert: 0 LSB */
-    double lsb_margin = 0.0;
+    uint32_t lsb_margin_u = 0u;
     if (eff_shaper >= DSPMAX_SHAPER_2ND) {
-        lsb_margin = 4.0;
+        lsb_margin_u = 4u;
     } else if (eff_shaper == DSPMAX_SHAPER_1ST) {
-        lsb_margin = 2.0;
+        lsb_margin_u = 2u;
     } else if (eff_dither) {
-        lsb_margin = 1.0;
+        lsb_margin_u = 1u;
     }
 
-    const double scale = full_scale - lsb_margin;
-    const double v     = sample * scale;
+    const int64_t fs_i    = (int64_t)(1u << (target_bits - 1u));
+    const int64_t q_max_i = fs_i - 1;
+    const int64_t q_min_i = -fs_i;
+    const int64_t scale   = fs_i - (int64_t)lsb_margin_u;
+    const int64_t v_q32   = ((int64_t)sample_q29 * scale) << 3;
 
-    const double d          = eff_dither
-                                  ? (prng_next_unit(&ch->prng_state) + prng_next_unit(&ch->prng_state))
-                                  : 0.0;
+    const int64_t d_q32 = eff_dither
+                              ? ((int64_t)(int32_t)prng_next_u32(&ch->prng_state) +
+                                 (int64_t)(int32_t)prng_next_u32(&ch->prng_state))
+                              : 0;
 
-    double shaped = v;
+    int64_t shaped = v_q32;
     if (eff_shaper == DSPMAX_SHAPER_1ST) {
-        /* 1. Ordnung: NTF(z) = 1 - z^-1 */
-        shaped = v - ch->ns_err1;
+        shaped = v_q32 - ch->ns_err1_q32;
     } else if (eff_shaper >= DSPMAX_SHAPER_2ND) {
-        /* Moderat gedaempfte 2. Ordnung (c1=1.60, c2=-0.70): H_NTF(z) = 1 - 1.60*z^-1 + 0.70*z^-2 */
-        shaped = v - (FIR_NS2_C1 * ch->ns_err1) - (FIR_NS2_C2 * ch->ns_err2);
+        shaped = v_q32 -
+                 ((ch->ns_err1_q32 >> 16) * FIR_NS2_C1_Q16) -
+                 ((ch->ns_err2_q32 >> 16) * FIR_NS2_C2_Q16);
     }
 
-    /* Non-subtractive TPDF-Dithering vor dem Quantisierer -> e = q - shaped ist weiss & signalunabhaengig */
-    double q = floor(shaped + d + 0.5);
-    if (q > q_max) q = q_max;
-    if (q < q_min) q = q_min;
+    int64_t qi = (shaped + d_q32 + (1LL << 31)) >> 32;
+    if (qi > q_max_i) qi = q_max_i;
+    if (qi < q_min_i) qi = q_min_i;
 
     if (eff_shaper != DSPMAX_SHAPER_OFF) {
-        /* Normaler |q - shaped| liegt mit TPDF (+/-1 LSB) bei max. 1,5 LSB -> Limit 2,0 LSB
-         * klemmt nur echte Uebersteuerungen ab, ohne normales TPDF zu verzerren. */
-        double err = q - shaped;
-        if (err >  2.0) err =  2.0;
-        if (err < -2.0) err = -2.0;
-        ch->ns_err2 = ch->ns_err1;
-        ch->ns_err1 = err;
+        int64_t err_q32 = (qi << 32) - shaped;
+        const int64_t max_err_q32 = (2LL << 32);
+        if (err_q32 >  max_err_q32) err_q32 =  max_err_q32;
+        if (err_q32 < -max_err_q32) err_q32 = -max_err_q32;
+        ch->ns_err2_q32 = ch->ns_err1_q32;
+        ch->ns_err1_q32 = err_q32;
     } else {
-        ch->ns_err1 = 0.0;
-        ch->ns_err2 = 0.0;
+        ch->ns_err1_q32 = 0;
+        ch->ns_err2_q32 = 0;
     }
 
-    return (int32_t)q * (int32_t)(1u << (24u - target_bits));
+    return (int32_t)qi * (int32_t)(1u << (24u - target_bits));
 }
 
 void __not_in_flash_func(dspmax_process_sample)(dspmax_channel_state_t *ch,
                                                 int32_t in_sample_32,
                                                 const dspmax_runtime_config_t *cfg,
-                                                double target_gain,
-                                                double gain_alpha,
+                                                int32_t target_gain_q31,
+                                                int32_t gain_alpha_q31,
                                                 int32_t *out_samples) {
-    const double  x      = (double)in_sample_32 * (1.0 / 2147483648.0);
     const uint8_t bits   = cfg->output_bits;
     const bool    dither = cfg->dither_enabled;
     const uint8_t shaper = cfg->shaper_order;
     const uint8_t osr    = cfg->osr_factor;
+    const int32_t x_q29  = in_sample_32 >> 2;
 
-    /* 1x NOS (oder NOS-Filter-Bypass): 64-Bit Volume direkt vor Quantisierung */
+    /* 1x NOS (oder NOS-Filter-Bypass): Q32.32 Volume direkt vor Quantisierung */
     if (osr <= DSPMAX_OSR_1X || cfg->filter_mode == DSPMAX_FILTER_NOS) {
         for (uint32_t i = 0u; i < (uint32_t)osr; ++i) {
-            const double v = apply_smooth_volume(ch, x, target_gain, gain_alpha);
+            const int32_t v = apply_smooth_volume_q29(ch, x_q29, target_gain_q31, gain_alpha_q31);
             out_samples[i] = dspmax_quantize_dither(ch, v, bits, dither, shaper, osr);
         }
         return;
     }
 
-    /* Stufe 1: 1x -> 2x in 64-Bit double */
-    double s1[2];
-    hb_push(ch->s1, &ch->s1_pos, FIR_S1_HIST, x);
+    /* Stufe 1: 1x -> 2x in Q3.29 x Q2.30 -> 64-Bit Akkumulator */
+    int32_t s1[2];
+    hb_push(ch->s1, &ch->s1_pos, FIR_S1_HIST, x_q29);
 
     switch (cfg->filter_mode) {
         case DSPMAX_FILTER_SLOW:
-            hb_interp2(ch->s1, ch->s1_pos, &g_hb_s1_slow, &s1[0], &s1[1]);
+            hb_interp2(ch->s1, ch->s1_pos, g_q_s1_slow, g_hb_s1_slow.len, g_hb_s1_slow.center, &s1[0], &s1[1]);
             break;
         case DSPMAX_FILTER_APODIZING:
-            sym_poly2_interp2(ch->s1, ch->s1_pos, &g_sym_apod, &s1[0], &s1[1]);
+            sym_poly2_interp2(ch->s1, ch->s1_pos, g_q0_apod, g_q1_apod, g_sym_apod.len, &s1[0], &s1[1]);
             break;
         case DSPMAX_FILTER_MIN_SHARP:
-            poly2_interp2(ch->s1, ch->s1_pos, &g_p2_min_sharp, &s1[0], &s1[1]);
+            poly2_interp2(ch->s1, ch->s1_pos, g_q0_min_sharp, g_q1_min_sharp, g_p2_min_sharp.len, &s1[0], &s1[1]);
             break;
         case DSPMAX_FILTER_MIN_SLOW:
-            poly2_interp2(ch->s1, ch->s1_pos, &g_p2_min_slow, &s1[0], &s1[1]);
+            poly2_interp2(ch->s1, ch->s1_pos, g_q0_min_slow, g_q1_min_slow, g_p2_min_slow.len, &s1[0], &s1[1]);
             break;
         case DSPMAX_FILTER_LOW_DISP:
-            poly2_interp2(ch->s1, ch->s1_pos, &g_p2_low_disp, &s1[0], &s1[1]);
+            poly2_interp2(ch->s1, ch->s1_pos, g_q0_low_disp, g_q1_low_disp, g_p2_low_disp.len, &s1[0], &s1[1]);
             break;
         case DSPMAX_FILTER_SUPER_SLOW:
-            poly2_interp2(ch->s1, ch->s1_pos, &g_p2_super_slow, &s1[0], &s1[1]);
+            poly2_interp2(ch->s1, ch->s1_pos, g_q0_super_slow, g_q1_super_slow, g_p2_super_slow.len, &s1[0], &s1[1]);
             break;
         case DSPMAX_FILTER_SHARP:
         default:
-            hb_interp2(ch->s1, ch->s1_pos, &g_hb_s1_sharp, &s1[0], &s1[1]);
+            hb_interp2(ch->s1, ch->s1_pos, g_q_s1_sharp, g_hb_s1_sharp.len, g_hb_s1_sharp.center, &s1[0], &s1[1]);
             break;
     }
 
     if (osr == DSPMAX_OSR_2X) {
         for (uint32_t i = 0u; i < 2u; ++i) {
-            const double v = apply_smooth_volume(ch, s1[i], target_gain, gain_alpha);
+            const int32_t v = apply_smooth_volume_q29(ch, s1[i], target_gain_q31, gain_alpha_q31);
             out_samples[i] = dspmax_quantize_dither(ch, v, bits, dither, shaper, osr);
         }
         return;
     }
 
-    /* Stufe 2: 2x -> 4x (43-Tap Half-Band in 64-Bit double) */
-    double s2[4];
+    /* Stufe 2: 2x -> 4x (43-Tap Half-Band) */
+    int32_t s2[4];
     for (uint32_t i = 0u; i < 2u; ++i) {
         hb_push(ch->s2, &ch->s2_pos, FIR_S2_HIST, s1[i]);
-        hb_interp2(ch->s2, ch->s2_pos, &g_hb_s2, &s2[2u * i], &s2[2u * i + 1u]);
+        hb_interp2(ch->s2, ch->s2_pos, g_q_s2, g_hb_s2.len, g_hb_s2.center, &s2[2u * i], &s2[2u * i + 1u]);
     }
 
     if (osr == DSPMAX_OSR_4X) {
         for (uint32_t i = 0u; i < 4u; ++i) {
-            const double v = apply_smooth_volume(ch, s2[i], target_gain, gain_alpha);
+            const int32_t v = apply_smooth_volume_q29(ch, s2[i], target_gain_q31, gain_alpha_q31);
             out_samples[i] = dspmax_quantize_dither(ch, v, bits, dither, shaper, osr);
         }
         return;
     }
 
-    /* Stufe 3: 4x -> 8x (23-Tap Half-Band in 64-Bit double) + 64-Bit Volume + Quantisierung */
+    /* Stufe 3: 4x -> 8x (23-Tap Half-Band) + Volume + Quantisierung */
     for (uint32_t i = 0u; i < 4u; ++i) {
-        double y0, y1;
+        int32_t q0, q1;
         hb_push(ch->s3, &ch->s3_pos, FIR_S3_HIST, s2[i]);
-        hb_interp2(ch->s3, ch->s3_pos, &g_hb_s3, &y0, &y1);
-        y0 = apply_smooth_volume(ch, y0, target_gain, gain_alpha);
-        y1 = apply_smooth_volume(ch, y1, target_gain, gain_alpha);
+        hb_interp2(ch->s3, ch->s3_pos, g_q_s3, g_hb_s3.len, g_hb_s3.center, &q0, &q1);
+        const int32_t y0 = apply_smooth_volume_q29(ch, q0, target_gain_q31, gain_alpha_q31);
+        const int32_t y1 = apply_smooth_volume_q29(ch, q1, target_gain_q31, gain_alpha_q31);
         out_samples[2u * i]      = dspmax_quantize_dither(ch, y0, bits, dither, shaper, osr);
         out_samples[2u * i + 1u] = dspmax_quantize_dither(ch, y1, bits, dither, shaper, osr);
     }

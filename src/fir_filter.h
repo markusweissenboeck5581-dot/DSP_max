@@ -33,19 +33,20 @@
 #define FIR_S3_HIST            FIR_HB_HIST(FIR_S3_TAPS)       /*  12 Samples */
 
 typedef struct {
-    /* 64-Bit-Double Delay-Lines (doppelt lang fuer modulo-freies lineares Lesen) */
-    double   s1[2u * FIR_S1_HIST];
+    /* Q3.29 Delay-Lines (doppelt lang fuer modulo-freies Lesen, +12 dB ISO-Headroom,
+     * 32x32->64-Bit SMLAL-Akkumulation = 174 dB interne Dynamik) */
+    int32_t  s1[2u * FIR_S1_HIST];
     uint32_t s1_pos;
-    double   s2[2u * FIR_S2_HIST];
+    int32_t  s2[2u * FIR_S2_HIST];
     uint32_t s2_pos;
-    double   s3[2u * FIR_S3_HIST];
+    int32_t  s3[2u * FIR_S3_HIST];
     uint32_t s3_pos;
 
-    /* TPDF-Dither-PRNG, 2-Tap-Fehlerzustand & 64-Bit geglaetteter Lautstaerke-Gain */
+    /* TPDF-Dither-PRNG, Q32.32 2-Tap-Fehlerzustand & Q0.31 geglaetteter Lautstaerke-Gain */
     uint32_t prng_state;
-    double   ns_err1;
-    double   ns_err2;
-    double   vol_gain;
+    int64_t  ns_err1_q32;
+    int64_t  ns_err2_q32;
+    int32_t  vol_gain_q31;
 } dspmax_channel_state_t;
 
 /* Einmalig beim Start aufrufen: berechnet alle 8 Filterprofile in 64-Bit double */
@@ -62,16 +63,16 @@ void    dspmax_channel_reset_shaper(dspmax_channel_state_t *ch);
 void    dspmax_process_sample(dspmax_channel_state_t *ch,
                               int32_t in_sample_32,
                               const dspmax_runtime_config_t *cfg,
-                              double target_gain,
-                              double gain_alpha,
+                              int32_t target_gain_q31,
+                              int32_t gain_alpha_q31,
                               int32_t *out_samples);
 
 /* Exakte Gruppenlaufzeit der aktiven FIR-Kaskade in Eingangs-Samples (fuer Latenzbudget) */
 float   dspmax_filter_group_delay_samples(dspmax_filter_mode_t mode, uint8_t osr_factor);
 
-/* 64-Bit Double [-1, +1) -> Ziel-Wortbreite (TPDF + 0./1./2.-Ordnung-Noise-Shaping) */
+/* Q3.29 [-1, +1) -> Ziel-Wortbreite (TPDF + 0./1./2.-Ordnung-Noise-Shaping, 64-Bit Q32.32) */
 int32_t dspmax_quantize_dither(dspmax_channel_state_t *ch,
-                               double sample,
+                               int32_t sample_q29,
                                uint8_t target_bits,
                                bool enable_dither,
                                uint8_t shaper_order,

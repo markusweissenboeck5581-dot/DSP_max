@@ -73,12 +73,12 @@ pico_enable_stdio_uart(DSP_max 1)
 pico_enable_stdio_usb(DSP_max 0)
 
 # Hardware-Absicherung:
-# - PICO_FLASH_SPI_CLKDIV=4: QSPI-Flash laeuft bei 307,2 MHz sicher mit 76,8 MHz
+# - PICO_FLASH_SPI_CLKDIV=5: QSPI-Flash laeuft bei 381 MHz sicher mit 76,2 MHz
 # - PICO_DOUBLE_IN_RAM=1 / PICO_FLOAT_IN_RAM=1: DCP-Double- & Float-Routinen im SRAM
 #   (keine XIP-Flash-Stalls waehrend der 64-Bit-FIR-Berechnung im DMA_IRQ_0)
 # - UART0 auf GPIO 16 (TX) / GPIO 17 (RX), damit kein Konflikt mit I2S_IN_DATA (GPIO 1) entsteht
 target_compile_definitions(DSP_max PRIVATE
-        PICO_FLASH_SPI_CLKDIV=4
+        PICO_FLASH_SPI_CLKDIV=5
         PICO_DOUBLE_IN_RAM=1
         PICO_FLOAT_IN_RAM=1
         PICO_DEFAULT_UART_TX_PIN=16

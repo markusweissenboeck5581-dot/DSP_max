@@ -13,10 +13,13 @@ typedef struct {
     float ki;
     float integral;
     float trim_ppm;
-    float base_mclk_div;
-    float base_dac_div;
-    float base_dem_div;
-    float dem_spread_scale;
+    float    base_mclk_div;
+    float    base_dac_div;
+    float    base_dem_div;
+    float    dem_spread_scale;
+    uint32_t last_mclk_fixed;   /* Cached 16.8 divider to avoid redundant PIO writes */
+    uint32_t last_dac_fixed;
+    uint32_t last_dem_fixed;
     PIO   mclk_pio;
     uint  mclk_sm;
     bool  mclk_pio_enabled;

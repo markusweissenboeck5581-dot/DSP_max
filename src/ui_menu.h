@@ -15,10 +15,11 @@
  * ============================================================================ */
 
 typedef enum {
-    MENU_STATE_IDLE = 0,        /* Start-/Statusbildschirm (2 Seiten via Drehencoder) */
-    MENU_STATE_MAIN,            /* Hauptmenue */
-    MENU_STATE_INPUT,           /* Eingangsquelle (I2S / S/PDIF / SigGen) */
-    MENU_STATE_FILTER,          /* Digitalfilter (alle 8 Profile) */
+    MENU_STATE_IDLE = 0,        /* Start-/Statusbildschirm (3 Seiten via Drehencoder) */
+    MENU_STATE_MAIN,            /* Main menu */
+    MENU_STATE_INPUT,           /* Input source (I2S / S/PDIF / SigGen) */
+    MENU_STATE_VOLUME,          /* Volume control, taper curve, adaptive pot filter */
+    MENU_STATE_FILTER,          /* Digital filter (all 8 profiles) */
     MENU_STATE_DAC,             /* DAC-Modus (alle 9 Formate) */
     MENU_STATE_AUDIO_OPTS,      /* Wortbreite / Dither / Shaper / Soft-Mute */
     MENU_STATE_SAMPLERATE,      /* Abtastrate (44.1 / 48 / 96 kHz) */
@@ -28,7 +29,7 @@ typedef enum {
     MENU_STATE_DEM,             /* Dual DEM-Oszillator (OFF, 1/8 .. 3x Wordclock) */
     MENU_STATE_SLEW,            /* PIO Slew-Rate / Drive-Strength (OFF / LIM) */
     MENU_STATE_CLOCKING,        /* Clocking (Quelle AUTO/INT/EXT, VCXO, MCLK, Auto-Fs) */
-    MENU_STATE_PINOUT,          /* Dynamische GPIO- & Pico-2-Pinbelegung (4 Seiten) */
+    MENU_STATE_PINOUT,          /* Dynamic GPIO & Pico 2 pinout (5 pages) */
     MENU_STATE_EVENTS           /* Event-/Error-Log Viewer (OLED) */
 } menu_state_t;
 

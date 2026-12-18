@@ -4,11 +4,13 @@
 ; =============================================================================
 ; DSPMax - Simultaner Burr-Brown Right-Justified Ausgang (24 / 20 / 18 / 16 Bit)
 ;
-; Ganzzahlige PIO-Taktteiler bei 307,2 MHz (384 kHz = 800 Takte/Sample -> 0 Fractional-Jitter!):
-;   - BurrBrown_24 (PCM1704):          24 Bit (48 +  2 Latch) = 50 Takte -> div 16,000 exakt
-;   - BurrBrown_20 (PCM1702 / PCM63):  20 Bit (40 + 10 Latch) = 50 Takte -> div 16,000 exakt
-;   - BurrBrown_18 (AD1865 / PCM1701): 18 Bit (36 +  4 Latch) = 40 Takte -> div 20,000 exakt
-;   - BurrBrown_16 (PCM56 / PCM58):    16 Bit (32 +  8 Latch) = 40 Takte -> div 20,000 exakt
+; Ganzzahlige / kohaerente PIO-Taktteiler bei 381 MHz:
+;   - 44,1-kHz-Familie (352,8 kHz = 1080 Systemtakte/Sample, -62,988 ppm kohaerent):
+;       * BurrBrown_24 (PCM1704):         24 Bit (48 + 12 Latch) = 60 Takte -> div 18,000 exakt
+;       * BurrBrown_20 (PCM1702 / PCM63): 20 Bit (40 + 20 Latch) = 60 Takte -> div 18,000 exakt
+;       * BurrBrown_18 (AD1865/PCM1701):  18 Bit (36 +  4 Latch) = 40 Takte -> div 27,000 exakt
+;       * BurrBrown_16 (PCM56 / PCM58):   16 Bit (32 +  8 Latch) = 40 Takte -> div 27,000 exakt
+;   - 48-kHz-Familie (384 kHz): div = 381 MHz / (384 kHz * Zyklen) -> 16,536 / 24,805
 ;
 ; Format: Two's Complement, MSB first, BCKO steigende Flanke uebernimmt Daten,
 ;         WCKO fallende Flanke uebernimmt das Wort in den DAC-Latch.
@@ -38,8 +40,8 @@ bitloop:
 #include "hardware/clocks.h"
 
 static inline uint32_t dac_out_burrbrown_cycles_per_sample(uint8_t bits) {
-    /* 50 Takte (24/20 Bit) bzw. 40 Takte (18/16 Bit) -> exakte Teiler von 800 @ 384 kHz */
-    return (bits >= 20u) ? 50u : 40u;
+    /* 60 Takte (24/20 Bit -> div 18 @ 352,8 kHz) bzw. 40 Takte (18/16 Bit -> div 27 @ 352,8 kHz) */
+    return (bits >= 20u) ? 60u : 40u;
 }
 
 static inline void dac_out_burrbrown_program_init(PIO pio, uint sm, uint offset,

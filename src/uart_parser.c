@@ -96,7 +96,48 @@ static bool parse_strict_long(const char *s, const char *opt_suffix, long *out_v
     return true;
 }
 
-static bool parse_vol_cmd(const char *tok2, uart_cmd_t *cmd) {
+static bool parse_vol_cmd(const char *tok2, const char *tok3, uart_cmd_t *cmd) {
+    if (strcmp(tok2, "curve") == 0 && tok3 != NULL) {
+        static const cmd_map_entry_t k_curve_map[] = {
+            { "perc", DSPMAX_VOL_CURVE_PERC }, { "perceptual", DSPMAX_VOL_CURVE_PERC },
+            { "log",  DSPMAX_VOL_CURVE_LOG  }, { "logarithmic", DSPMAX_VOL_CURVE_LOG },
+            { "lin",  DSPMAX_VOL_CURVE_LIN  }, { "linear",     DSPMAX_VOL_CURVE_LIN  }
+        };
+        int v = 0;
+        if (lookup_map(k_curve_map, sizeof(k_curve_map) / sizeof(k_curve_map[0]), tok3, &v)) {
+            cmd->id            = UART_CMD_SET_VOL_CURVE;
+            cmd->arg.vol_curve = (dspmax_vol_curve_t)v;
+            return true;
+        }
+        return false;
+    }
+    if (strcmp(tok2, "pot") == 0 && tok3 != NULL && parse_on_off(tok3, &cmd->arg.flag)) {
+        cmd->id = UART_CMD_SET_VOL_POT;
+        return true;
+    }
+    if ((strcmp(tok2, "filter") == 0 || strcmp(tok2, "flt") == 0) && tok3 != NULL) {
+        static const cmd_map_entry_t k_flt_map[] = {
+            { "off",   DSPMAX_POT_FLT_OFF   }, { "0", DSPMAX_POT_FLT_OFF   },
+            { "med",   DSPMAX_POT_FLT_MED   }, { "medium", DSPMAX_POT_FLT_MED }, { "1", DSPMAX_POT_FLT_MED },
+            { "steep", DSPMAX_POT_FLT_STEEP }, { "high", DSPMAX_POT_FLT_STEEP   }, { "2", DSPMAX_POT_FLT_STEEP }
+        };
+        int v = 0;
+        if (lookup_map(k_flt_map, sizeof(k_flt_map) / sizeof(k_flt_map[0]), tok3, &v)) {
+            cmd->id             = UART_CMD_SET_VOL_FILTER;
+            cmd->arg.pot_filter = (dspmax_pot_flt_t)v;
+            return true;
+        }
+        return false;
+    }
+    if (strcmp(tok2, "ramp") == 0 && tok3 != NULL) {
+        long ms = 0;
+        if (parse_strict_long(tok3, "ms", &ms) && (ms == 12 || ms == 25 || ms == 50)) {
+            cmd->id              = UART_CMD_SET_VOL_RAMP;
+            cmd->arg.vol_ramp_ms = (uint8_t)ms;
+            return true;
+        }
+        return false;
+    }
     if (strcmp(tok2, "max") == 0 || strcmp(tok2, "bypass") == 0 || strcmp(tok2, "0db") == 0) {
         cmd->id           = UART_CMD_SET_VOL_STEP;
         cmd->arg.vol_step = DSPMAX_VOL_STEPS_MAX;
@@ -414,7 +455,7 @@ static void parse_line(const char *line, uart_cmd_t *cmd) {
     } else if (strcmp(tok1, "dem") == 0 && parse_dem_cmd(tok2, tok3, cmd)) {
         return;
     } else if ((strcmp(tok1, "vol") == 0 || strcmp(tok1, "volume") == 0) &&
-               parse_vol_cmd(tok2, cmd)) {
+               parse_vol_cmd(tok2, tok3, cmd)) {
         return;
     } else if (strcmp(tok1, "pot") == 0) {
         if (strcmp(tok2, "status") == 0 || strcmp(tok2, "s") == 0) {
@@ -484,37 +525,38 @@ bool uart_parser_poll(uart_parser_t *parser, uart_cmd_t *out_cmd) {
 }
 
 void uart_parser_print_help(void) {
-    printf("\n--- DSPMax USART Befehlsreferenz ---\n");
-    printf("  menu                         : Interaktives Bedienmenue oeffnen\n");
-    printf("  status                       : Aktuelle Parameter & Diagnose anzeigen\n");
-    printf("  pinout                       : Aktive Pico-2-Pin- & GPIO-Belegung anzeigen\n");
-    printf("  log | events                 : Event-/Error-Log anzeigen\n");
-    printf("  save | factory               : Config im Flash sichern / Factory-Reset\n");
-    printf("  input  <i2s|spdif|siggen>    : Eingangsquelle waehlen\n");
+    printf("\n--- DSPMax USART Command Reference ---\n");
+    printf("  menu                         : Open interactive menu\n");
+    printf("  status                       : Show current parameters & diagnostics\n");
+    printf("  pinout                       : Show active Pico 2 & GPIO pinout\n");
+    printf("  log | events                 : Show event / error log\n");
+    printf("  save | factory               : Save config to Flash / factory reset\n");
+    printf("  input  <i2s|spdif|siggen>    : Select audio input source\n");
     printf("  filter <sharp|slow|apodizing|min_sharp|min_slow|low_disp|super_slow|nos>\n");
-    printf("                               : Digitalfilter-Profil waehlen\n");
-    printf("  osr    <8|4|2|1>             : Oversampling-Faktor (8x, 4x, 2x, 1x NOS)\n");
+    printf("                               : Select digital filter profile\n");
+    printf("  osr    <8|4|2|1>             : Oversampling factor (8x, 4x, 2x, 1x NOS)\n");
     printf("  dac    <bb24|bb20|bb18|bb16|tda1387|tda1541_sim|tda1541_bal|tda1540|tda1541_staggered>\n");
-    printf("                               : Ziel-DAC-Format live umschalten\n");
-    printf("  bits   <14|16|18|20|24>      : Ausgangs-Wortbreite setzen\n");
-    printf("  dither <on|off>              : TPDF-Dithering ein/aus\n");
-    printf("  shaper <0|1|2>               : Noise-Shaper (0=OFF, 1=1st, 2=2nd-Order)\n");
-    printf("  slew   <off|lim>             : PIO Slew/Drive (off=FAST/12mA, lim=SLOW 2/4mA)\n");
+    printf("                               : Switch target DAC output format live\n");
+    printf("  bits   <14|16|18|20|24>      : Set output word width\n");
+    printf("  dither <on|off>              : TPDF dithering on/off\n");
+    printf("  shaper <0|1|2>               : Noise shaper (0=OFF, 1=1st, 2=2nd-Order)\n");
+    printf("  slew   <off|lim>             : PIO slew/drive (off=FAST/12mA, lim=SLOW 2/4mA)\n");
     printf("  dem    <off|1/8|1/4|1/2|1x|2x|3x> | dem spread <off|sin|cos>\n");
-    printf("                               : Dual DEM-Takt (bezogen auf Fs) & +/-10 Hz Spread\n");
+    printf("                               : Dual DEM clock (relative to Fs) & +/-10 Hz spread\n");
     printf("  fs     <44100|48000|88200|96000|176400|192000> | fs auto <on|off>\n");
-    printf("                               : Abtastrate + Dual-TCXO-Familie (22,58/24,58 MHz)\n");
+    printf("                               : Sample rate + Dual-TCXO family (22.58/24.58 MHz)\n");
     printf("  clk    <async|sync> | clk src <auto|int|ext> | clk bw <slow|normal|fast>\n");
     printf("         clk mclk <on|off> | clk fifo <64|128|256|1024|2048> | clk rescan\n");
-    printf("  vol    <0..100|-80..0dB|max|dim|mute>\n");
-    printf("                               : 64-Bit Lautstaerke (max = -4 dB ISO-Headroom @ OSR)\n");
+    printf("  vol    <0..100|-80..0dB|max|dim|mute> | vol curve <perc|log|lin>\n");
+    printf("         vol pot <on|off> | vol filter <steep|med|off> | vol ramp <12|25|50>\n");
+    printf("                               : 64-bit volume control, pot filter & taper curve\n");
     printf("  pot    <status|cal min|max|mid|reset>\n");
-    printf("                               : ADC2-Poti-Kalibrierung (Endpunkte & Kurven-Gamma)\n");
-    printf("  mute   <on|off>              : Ausgang stummschalten\n");
-    printf("  diag   <on|off>              : Periodische 2s-Diagnose ein/aus\n");
+    printf("                               : ADC2 pot calibration (endpoints & curve gamma)\n");
+    printf("  mute   <on|off>              : Soft-mute audio output\n");
+    printf("  diag   <on|off>              : Periodic 2s diagnostics on/off\n");
     printf("  gen    <off|sine|sweep|white|impulse|square|imd|jtest>\n");
-    printf("                               : Signalgenerator ein-/umschalten\n");
+    printf("                               : Control internal 64-bit signal generator\n");
     printf("  gen freq <Hz> | gen level <dBFS> | gen ch <both|left|right|invert>\n");
-    printf("                               : Generator-Frequenz, Pegel (-120..0), Kanal\n");
-    printf("  back | exit | help           : Menue-Navigation / Hilfe\n\n");
+    printf("                               : Generator frequency, level (-120..0), channel\n");
+    printf("  back | exit | help           : Menu navigation / help\n\n");
 }

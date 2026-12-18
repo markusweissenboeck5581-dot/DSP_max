@@ -47,6 +47,10 @@ typedef enum {
     UART_CMD_TCXO_RESCAN,       /* clk rescan */
     UART_CMD_SET_VOL_STEP,      /* vol <0..100 | max | dim | mute> */
     UART_CMD_SET_VOL_DB,        /* vol <-XX.X[dB]> */
+    UART_CMD_SET_VOL_CURVE,     /* vol curve <perc | log | lin> */
+    UART_CMD_SET_VOL_POT,       /* vol pot <on | off> */
+    UART_CMD_SET_VOL_FILTER,    /* vol filter <steep | med | off> */
+    UART_CMD_SET_VOL_RAMP,      /* vol ramp <12 | 25 | 50> */
     UART_CMD_POT_CAL,           /* pot <status | cal min|max|mid|reset> */
     UART_CMD_SET_MUTE,          /* mute <on|off> */
     UART_CMD_SET_DIAG,          /* diag <on|off> */
@@ -69,10 +73,13 @@ typedef struct {
         dspmax_clk_mode_t     clk_mode;
         dspmax_clk_source_t   clk_source;
         dspmax_vcxo_bw_t      vcxo_bw;
+        dspmax_vol_curve_t    vol_curve;
+        dspmax_pot_flt_t      pot_filter;
         uint8_t               bits;
         uint8_t               osr;
         uint8_t               shaper;
         uint8_t               vol_step;
+        uint8_t               vol_ramp_ms;
         uint16_t              fifo_frames;
         uint8_t               pot_op; /* 0=status, 1=min, 2=max, 3=mid, 4=reset */
         uint32_t              fs_hz;

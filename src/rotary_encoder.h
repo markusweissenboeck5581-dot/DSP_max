@@ -25,9 +25,11 @@ typedef struct {
     uint            pin_b;
     uint            pin_btn;
 
-    /* Quadratur-Zustandsautomat */
-    uint8_t         ab_state;
-    int8_t          quarter_steps;
+    /* Quadratur-Zustandsautomat (1 kHz Timer-IRQ -> uebersteht I2C OLED-Flush) */
+    volatile uint8_t  ab_state;
+    volatile int8_t   quarter_steps;
+    volatile int32_t  detent_accum;
+    repeating_timer_t timer;
 
     /* Entprellung & Kurz-/Langdruck-Erkennung des Pushbuttons */
     bool            btn_raw_last;

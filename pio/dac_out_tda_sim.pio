@@ -4,9 +4,9 @@
 ; =============================================================================
 ; DSPMax - Philips Simultaneous Offset-Binary Ausgang (TDA1541A SIM & TDA1540)
 ;
-; Ganzzahlige PIO-Taktteiler bei 307,2 MHz (384 kHz = 800 Takte/Sample -> 0 Fractional-Jitter!):
-;   - TDA1541_SIM / BAL (16 Bit): 32 Bit- + 8 LE-Takte = 40 Takte -> div 20,000 exakt
-;   - TDA1540           (14 Bit): 28 Bit- + 4 LE-Takte = 32 Takte -> div 25,000 exakt (BCK=6,144 MHz)
+; Kohaerente ganzzahlige PIO-Taktteiler bei 381 MHz (44,1-kHz-Familie, 352,8 kHz = 1080 Takte/Sample):
+;   - TDA1541_SIM / BAL (16 Bit): 32 Bit- + 8 LE-Takte = 40 Takte -> div 27,000 exakt
+;   - TDA1540           (14 Bit): 28 Bit- + 4 LE-Takte = 32 Takte -> div 33,750 kohaerent (BCK=5,644 MHz)
 ;
 ; Format: Offset Binary (MSB invertiert!), MSB first.
 ;   - Waehrend LE=0 werden alle Bits simultan auf DATA_L/DATA_R mit steigender

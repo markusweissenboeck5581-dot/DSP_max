@@ -18,9 +18,13 @@
 #define VOL_POT_DEFAULT_MAX_RAW  4055.0f  /* ~1 % Totzone am oberen Endanschlag */
 #define VOL_POT_END_GUARD_COUNTS 20.0f    /* Sicherheits-Totzone bei manueller Kalibrierung */
 #define VOL_POT_MIN_SPAN_COUNTS  512.0f   /* Mindest-Hub zwischen cal_min und cal_max */
-#define VOL_POT_HYST_IDLE        18.0f    /* ~0,45 % Hysterese bei Stillstand / Richtungswechsel */
-#define VOL_POT_HYST_TRACK       10.0f    /* ~0,25 % feinere Hysterese bei laufender Drehung */
-#define VOL_POT_EMA_ALPHA        0.25f
+#define VOL_POT_HYST_IDLE        18.0f    /* ~0.45% hysteresis when idle or reversing */
+#define VOL_POT_HYST_TRACK       10.0f    /* ~0.25% finer hysteresis while turning */
+#define VOL_POT_EMA_ALPHA_FAST   0.35f    /* Responsive 2nd-order tracking for >= 1% changes */
+#define VOL_POT_EMA_ALPHA_OFF    0.15f    /* Light filter mode (< 1%) */
+#define VOL_POT_EMA_ALPHA_MED    0.020f   /* Medium 2nd-order LPF (< 1%) */
+#define VOL_POT_EMA_ALPHA_STEEP  0.008f   /* Steep 2nd-order LPF (< 1% jitter lock) */
+#define VOL_POT_SMALL_SETTLE     4u       /* Consecutive polls (~40 ms) before < 2% step */
 
 static float read_adc_avg(uint adc_ch) {
     adc_select_input(adc_ch);
@@ -65,20 +69,52 @@ void volume_pot_init(volume_pot_t *pot, uint gpio_pin, uint adc_channel) {
     pot->cal_min_raw = VOL_POT_DEFAULT_MIN_RAW;
     pot->cal_max_raw = VOL_POT_DEFAULT_MAX_RAW;
     pot->curve_gamma = 1.0f;
+    pot->enabled     = true;
+    pot->filter_mode = (uint8_t)DSPMAX_POT_FLT_STEEP;
 
     adc_init();
     adc_gpio_init(gpio_pin);
 
     const float initial    = read_adc_avg(adc_channel);
     pot->ema_raw           = initial;
+    pot->ema2_raw          = initial;
     pot->last_reported_raw = initial;
     pot->current_step      = raw_to_step(pot, initial);
     pot->next_poll_ms      = to_ms_since_boot(get_absolute_time()) + VOL_POT_POLL_MS;
     pot->initialized       = true;
 }
 
+void volume_pot_set_enabled(volume_pot_t *pot, bool enabled) {
+    if (!pot) {
+        return;
+    }
+    const bool reenable = (!pot->enabled && enabled && pot->initialized);
+    pot->enabled = enabled;
+    if (reenable) {
+        /* Resync filter state cleanly to current wiper voltage to prevent sudden jumps */
+        const float raw        = read_adc_avg(pot->adc_ch);
+        pot->ema_raw           = raw;
+        pot->ema2_raw          = raw;
+        pot->last_reported_raw = raw;
+        pot->last_dir          = 0;
+        pot->settle_count      = 0u;
+        pot->current_step      = raw_to_step(pot, raw);
+        pot->next_poll_ms      = to_ms_since_boot(get_absolute_time()) + VOL_POT_POLL_MS;
+    }
+}
+
+void volume_pot_set_filter_mode(volume_pot_t *pot, uint8_t mode) {
+    if (!pot) {
+        return;
+    }
+    pot->filter_mode  = (mode > (uint8_t)DSPMAX_POT_FLT_STEEP)
+                            ? (uint8_t)DSPMAX_POT_FLT_STEEP
+                            : mode;
+    pot->settle_count = 0u;
+}
+
 bool volume_pot_poll(volume_pot_t *pot, uint8_t *out_step) {
-    if (!pot || !pot->initialized) {
+    if (!pot || !pot->initialized || !pot->enabled) {
         return false;
     }
 
@@ -88,22 +124,56 @@ bool volume_pot_poll(volume_pot_t *pot, uint8_t *out_step) {
     }
     pot->next_poll_ms = now_ms + VOL_POT_POLL_MS;
 
-    const float raw = read_adc_avg(pot->adc_ch);
-    pot->ema_raw += VOL_POT_EMA_ALPHA * (raw - pot->ema_raw);
+    const float span = pot->cal_max_raw - pot->cal_min_raw;
+    if (span < 1.0f) {
+        return false;
+    }
 
-    const float  diff = pot->ema_raw - pot->last_reported_raw;
+    const float raw = read_adc_avg(pot->adc_ch);
+    const float delta_raw = fabsf(raw - pot->ema_raw);
+    const float thresh_1pct = 0.01f * span;
+
+    /* Adaptive cascaded 2nd-order LPF:
+     *   - < 1% change: steep LPF suppresses open/floating-wiper & ADC noise jitter
+     *   - >= 1% change: fast tracking so intentional knob turns feel instantaneous */
+    float alpha = VOL_POT_EMA_ALPHA_FAST;
+    if (delta_raw < thresh_1pct) {
+        if (pot->filter_mode >= (uint8_t)DSPMAX_POT_FLT_STEEP) {
+            alpha = VOL_POT_EMA_ALPHA_STEEP;
+        } else if (pot->filter_mode == (uint8_t)DSPMAX_POT_FLT_MED) {
+            alpha = VOL_POT_EMA_ALPHA_MED;
+        } else {
+            alpha = VOL_POT_EMA_ALPHA_OFF;
+        }
+    }
+    pot->ema_raw  += alpha * (raw - pot->ema_raw);
+    pot->ema2_raw += alpha * (pot->ema_raw - pot->ema2_raw);
+
+    const float  diff = pot->ema2_raw - pot->last_reported_raw;
     const int8_t dir  = (diff > 0.0f) ? 1 : ((diff < 0.0f) ? -1 : 0);
     const float  hyst = (dir != 0 && dir == pot->last_dir)
                             ? VOL_POT_HYST_TRACK
                             : VOL_POT_HYST_IDLE;
 
     if (fabsf(diff) < hyst) {
+        pot->settle_count = 0u;
         return false;
     }
 
+    /* Require multiple consecutive polls beyond hysteresis for small < 2% drifts */
+    if (pot->filter_mode != (uint8_t)DSPMAX_POT_FLT_OFF && fabsf(diff) < (0.02f * span)) {
+        if (pot->settle_count < VOL_POT_SMALL_SETTLE) {
+            pot->settle_count++;
+            if (pot->settle_count < VOL_POT_SMALL_SETTLE) {
+                return false;
+            }
+        }
+    }
+
+    pot->settle_count      = 0u;
     pot->last_dir          = dir;
-    pot->last_reported_raw = pot->ema_raw;
-    const uint8_t step     = raw_to_step(pot, pot->ema_raw);
+    pot->last_reported_raw = pot->ema2_raw;
+    const uint8_t step     = raw_to_step(pot, pot->ema2_raw);
     if (step != pot->current_step) {
         pot->current_step = step;
         if (out_step) {
@@ -128,7 +198,9 @@ bool volume_pot_cal_min(volume_pot_t *pot) {
     }
     pot->cal_min_raw       = raw;
     pot->ema_raw           = raw;
+    pot->ema2_raw          = raw;
     pot->last_reported_raw = raw;
+    pot->settle_count      = 0u;
     pot->current_step      = 0u;
     return true;
 }
@@ -143,7 +215,9 @@ bool volume_pot_cal_max(volume_pot_t *pot) {
     }
     pot->cal_max_raw       = raw;
     pot->ema_raw           = raw;
+    pot->ema2_raw          = raw;
     pot->last_reported_raw = raw;
+    pot->settle_count      = 0u;
     pot->current_step      = DSPMAX_VOL_STEPS_MAX;
     return true;
 }
@@ -169,7 +243,9 @@ bool volume_pot_cal_mid(volume_pot_t *pot) {
     }
     pot->curve_gamma       = gamma;
     pot->ema_raw           = raw;
+    pot->ema2_raw          = raw;
     pot->last_reported_raw = raw;
+    pot->settle_count      = 0u;
     pot->current_step      = raw_to_step(pot, raw);
     return true;
 }
@@ -184,7 +260,9 @@ void volume_pot_cal_reset(volume_pot_t *pot) {
     pot->last_dir    = 0;
     const float raw        = read_adc_avg(pot->adc_ch);
     pot->ema_raw           = raw;
+    pot->ema2_raw          = raw;
     pot->last_reported_raw = raw;
+    pot->settle_count      = 0u;
     pot->current_step      = raw_to_step(pot, raw);
 }
 
@@ -208,7 +286,9 @@ void volume_pot_set_cal(volume_pot_t *pot, const volume_pot_cal_t *in) {
     pot->cal_min_raw       = in->min_raw;
     pot->cal_max_raw       = in->max_raw;
     pot->curve_gamma       = in->gamma;
+    pot->ema2_raw          = pot->ema_raw;
     pot->last_reported_raw = pot->ema_raw;
+    pot->settle_count      = 0u;
     pot->current_step      = raw_to_step(pot, pot->ema_raw);
 }
 

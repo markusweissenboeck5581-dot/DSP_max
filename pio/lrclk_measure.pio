@@ -5,7 +5,7 @@
 ; DSPMax - Hardware I2S-LRCLK Perioden- & Samplerate-Detektor (PIO2 SM1)
 ;
 ; Misst die exakte Periodendauer von I2S_IN_LRCLK (GPIO 3) in Einheiten von
-; 2 x clk_sys-Takten (0,01 % Aufloesung bei 307,2 MHz ueber 44,1..192 kHz!),
+; 2 x clk_sys-Takten (<0,01 % Aufloesung bei 381 MHz ueber 44,1..192 kHz, dynamisch via clock_get_hz(clk_sys)),
 ; ohne CPU-Interrupts und ohne GPIO-FUNCSEL von PIO0 SM0 zu beeinflussen.
 ;
 ; Berechnung auf Core 0 (nicht-zeitkritisch):

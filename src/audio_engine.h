@@ -26,6 +26,7 @@ typedef struct {
     bool                muted;
     bool                relay_on;           /* Hardware-Mute-Relais (GP12) freigegeben */
     uint32_t            measured_tcxo_khz;  /* FC0-Messwert an GPIN0 (0 = kein TCXO) */
+    uint8_t             cpu_load_pct;       /* Gemessene DSP-Auslastung (0..100 %, 250 ms Fenster) */
 } audio_engine_status_t;
 
 /* Initialisiert FIR-Koeffizienten, Core 1, PIO0 (I2S-RX, MCLK), PIO1 (DAC-TX),
@@ -74,6 +75,10 @@ void    audio_engine_set_volume_db(float db);
 uint8_t audio_engine_get_volume_step(void);
 float   audio_engine_get_volume_db(void);
 bool    audio_engine_is_iso_headroom_active(void);
+void    audio_engine_set_vol_curve(dspmax_vol_curve_t curve);
+bool    audio_engine_set_vol_ramp_ms(uint8_t ramp_ms);
+void    audio_engine_set_vol_pot_enabled(bool enabled);
+void    audio_engine_set_vol_pot_filter(dspmax_pot_flt_t filter);
 
 /* Integrierter Signalgenerator (simuliert Quelle direkt nach I2S/SPDIF) */
 void    audio_engine_get_siggen_config(siggen_config_t *out_cfg);
@@ -88,5 +93,6 @@ uint8_t audio_engine_max_bits_for(dspmax_dac_mode_t mode);
 
 /* Aktuelle Diagnosewerte fuer Status-Ausgabe / UART-Parser abfragen */
 void    audio_engine_get_status(audio_engine_status_t *out_status);
+uint8_t audio_engine_get_cpu_load_pct(void);
 
 #endif /* DSPMAX_AUDIO_ENGINE_H */

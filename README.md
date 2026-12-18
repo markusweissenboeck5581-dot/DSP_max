@@ -2,7 +2,7 @@
 
 **Standalone 64-bit `double` Stereo Digital Audio Filter, Oversampler & Multi-DAC Engine for Raspberry Pi Pico 2 (RP2350)**
 
-DSPMax is a real-time, ultra-low-latency (`< 4 ms`) digital audio processor inspired by classic and modern reference digital filters (**PMD100**, **YSF210B**, **AK4191EQ**, **ES9039PRO**, and **Sony CXD1244S**). Running at **307.2 MHz** on the RP2350 dual-core Cortex-M33 with hardware double-precision coprocessor (DCP), all real-time DSP, FIR coefficients, and DMA handlers execute 100% from SRAM (`PICO_DOUBLE_IN_RAM=1`).
+DSPMax is a real-time, ultra-low-latency (`< 4 ms`) digital audio processor inspired by classic and modern reference digital filters (**PMD100**, **YSF210B**, **AK4191EQ**, **ES9039PRO**, and **Sony CXD1244S**). Running at **381.0 MHz** (`1.25 V`, `307.2 MHz @ 1.20 V` watchdog-safe fallback) on the RP2350 dual-core Cortex-M33 from its standard **12 MHz XOSC**, all real-time DSP, filter tables, and DMA handlers execute 100% from SRAM (`PICO_DOUBLE_IN_RAM=1`).
 
 ---
 
@@ -11,14 +11,14 @@ DSPMax is a real-time, ultra-low-latency (`< 4 ms`) digital audio processor insp
 - **64-bit IEEE-754 `double` 3-Stage FIR Engine:** 8 selectable filter profiles (up to 255 taps in Stage 1 + 43-tap Stage 2 + 23-tap Stage 3), dual-core parallel processing (Core 0 = Left, Core 1 = Right).
 - **Configurable De-Jittering RX FIFO (`< 4 ms` to `48 ms`):** 32 KB hardware-aligned SRAM ring buffer (`4096` stereo frames) with live-selectable target depth (`64 / 128 / 256 / 1024 / 2048` frames). Default `64` frames keeps total input-to-DAC latency between **0.71 ms (192 kHz)** and **3.25 ms (44.1 kHz, 255-tap Sharp)**.
 - **6 Input Sample Rates & Auto-Detection:** `44.1 / 48 / 88.2 / 96 / 176.4 / 192 kHz` with hardware `LRCLK` period measurement (`PIO2 SM1`) and adaptive oversampling (`8× / 4× / 2× / 1× NOS`) targeting `352.8 / 384 kHz`.
-- **Flexible Clocking (`AUTO` / `INT PLL` / `EXT TCXO`):** Optional Dual-TCXO (`22.5792 / 24.5760 MHz`, break-before-make OE, hardware `FC0` verification on `GPIN0`, zero-jitter `clk_gpout0 = GPIN0/2` MCLK) or pure internal RP2350 PLL + Soft-VCXO mode for testing without external oscillators, configurable VCXO bandwidth (`Slow / Normal / Fast`), and switchable `MCLK` output (`GPIO 13`).
+- **Flexible Clocking (`INT PLL` Default / `AUTO` / `EXT TCXO`):** Defaults to internal **12 MHz XOSC → 381 MHz** PLL + Soft-VCXO (zero external oscillators required). Optional Dual-TCXO (`22.5792 / 24.5760 MHz`, break-before-make OE, hardware `FC0` verification on `GPIN0`, hardware `clk_gpout0 = GPIN0/2` MCLK) remains selectable via menu/CLI, along with VCXO bandwidth (`Slow / Normal / Fast`) and switchable `MCLK` output (`GPIO 13`).
 - **9 Live-Selectable DAC Output Formats:** Burr-Brown 24/20/18/16-bit Right-Justified, Philips TDA1387 Dual-Mono Balanced I²S (`+L/!L` on `GP6`, `+R/!R` on `GP7`, up to 8× OSR), Philips TDA1541 (Simultaneous, Dual-Mono Balanced `DATA` & `!DATA`, Sony CXD1244S Overlap-Staggered 8Fs), and Philips TDA1540 (14-bit Simultaneous) with exact integer PIO dividers and atomic cross-PIO sync (`PIO0–PIO2`).
-- **64-bit Perceptual Volume & Hard-Wired `-4.0 dB` ISO Headroom:** Smooth $C^\infty$ psychoacoustic curve (`0..100%`) controlled via a **10 kΩ linear potentiometer (`ADC2`)** with 3-point calibration (`min / max / mid → gamma`) or CLI, applied post-FIR / pre-shaper with 12 ms one-pole smoothing and automatic `-4.0 dB` intersample-over headroom during oversampling (`0.0 dB` bit-perfect in `1× NOS`).
+- **64-bit Perceptual Volume & Hard-Wired `-4.0 dB` ISO Headroom:** Selectable volume taper curves (**Perceptual $C^\infty$ / Logarithmic dB / Linear**), configurable gain smoother ramp (`12 / 25 / 50 ms`), instant `-20 dB` Studio Dim, and dedicated **Volume** OLED menu (inline rotary encoder level adjustment + **Encoder-only** vs. **Pot+Encoder** source toggle). The **10 kΩ linear potentiometer (`ADC2`)** uses 3-point calibration (`min / max / mid → gamma`) and an **adaptive cascaded 2nd-order low-pass filter** (steep damping below `< 1%` delta to suppress floating/open-wiper display jitter, fast tracking for `≥ 1%` turns), with automatic `-4.0 dB` intersample-over headroom during oversampling (`0.0 dB` bit-perfect in `1× NOS`).
 - **TPDF Dither & 0/1st/2nd-Order Noise Shaper:** Lee-damped 2nd-order NTF (`c1 = 1.60, c2 = -0.70`) with mandatory pre-quantizer TPDF dither and automatic bypass in `1× NOS`.
 - **Dual DEM Clock Oscillator:** Synchronized outputs (`GPIO 10/11`, permanently locked to `SLOW` slew / `2 mA` drive) at `1/8, 1/4, 1/2, 1×, 2×, 3× Fs` plus optional **Spread-DEM** (`±10 Hz` `SIN` / `COS` modulation).
 - **Integrated 64-bit Signal Generator:** `sine`, `sweep`, `white`, `impulse`, `square`, `imd` (CCIF 19+20 kHz), and `jtest` injected directly after the input stage.
-- **Trouble-Free Setup & Diagnostics:** Persistent CRC32 Flash config store (`save` / `factory` + 3 s boot-button reset), 32-entry SRAM Event/Error Log (OLED viewer + `!` alert indicator + `log` CLI), Power-On Self-Test (TCXO, OLED, Pot), Hardware Mute Relay supervisor (`GPIO 12`, 300 ms lock delay + instant drop on signal loss), RP2350 Hardware Watchdog, and a dynamic **4-page Pico 2 Pinout menu (`P01–P40` + `GP0–GP28`)**.
-- **Standalone UI + USART CLI:** 128×64 landscape **SSD1309 I²C OLED** (`0x3C`) with always-visible top-right volume readout, rotary encoder with pushbutton, and synchronized `115200 8N1` USART command-line interface.
+- **Trouble-Free Setup & Diagnostics:** Persistent CRC32 Flash config store (`save` / `factory` + 3 s boot-button reset), 32-entry SRAM Event/Error Log (OLED viewer + `!` alert indicator + `log` CLI), Power-On Self-Test (TCXO, OLED, Pot), Hardware Mute Relay supervisor (`GPIO 12`, 300 ms lock delay + instant drop on signal loss), RP2350 Hardware Watchdog, on-board LED CPU-load heartbeat (`GPIO 25`: `0–10%` every 2 s, `<50%` every 1 s, `≥50%` 3×/s), and a dynamic **5-page Pico 2 Pinout menu (`P01–P40` + `GP0–GP28`)**.
+- **Standalone English UI + USART CLI:** 128×64 landscape **SSD1309 I²C OLED** (`0x3C`) with always-visible top-right volume readout, rotary encoder with pushbutton (including inline **Volume** level editing), and synchronized `115200 8N1` USART command-line interface.
 
 ---
 
@@ -61,19 +61,21 @@ Internal 64-bit Signal Generator        ─┼─► 32 KB SRAM De-Jitter Ring (
 
 ---
 
-## Supported DAC Output Formats (`PIO1`)
+## Supported DAC Output Formats (`PIO1` @ 381 MHz)
 
-| # | CLI Name | Format | Word Width | PIO Cycles/Sample | Notes |
-| :-: | :--- | :--- | :---: | :---: | :--- |
-| 1 | `bb24` | Burr-Brown Right-Justified | 24-bit | 50 (`div = 16` @ 384k) | PCM1704 |
-| 2 | `bb20` | Burr-Brown Right-Justified | 20-bit | 50 (`div = 16` @ 384k) | PCM1702 / PCM63 |
-| 3 | `bb18` | Burr-Brown Right-Justified | 18-bit | 40 (`div = 20` @ 384k) | AD1865 / PCM1701 |
-| 4 | `bb16` | Burr-Brown Right-Justified | 16-bit | 40 (`div = 20` @ 384k) | PCM56 / PCM58 |
-| 5 | `tda1387` | TDA1387 Dual-Mono Balanced I²S | 16-bit | 64 (`11.29/12.29 MHz` @ 8×) | 2× TDA1387 (`+L/!L` on GPIO 6, `+R/!R` on GPIO 7, ≤ 18.4 MHz) |
-| 6 | `tda1541_sim` | TDA1541 Simultaneous (OB) | 16-bit | 40 (`div = 20` @ 384k) | Offset Binary, `LE` latch |
-| 7 | `tda1541_bal` | TDA1541 Dual-Mono Balanced | 16-bit | 40 (`div = 20` @ 384k) | `DATA_L/R+` (SM0) + `!DATA_L/R` (SM1) lock-step |
-| 8 | `tda1540` | TDA1540 Simultaneous (OB) | 14-bit | 32 (`div = 25` @ 384k) | 2× Mono chips, 14-bit Offset Binary |
-| 9 | `tda1541_staggered` | Sony CXD1244S Staggered 8Fs | 16-bit | 32 (`div = 25` @ 384k) | 2× TDA1541 Dual-Mono (`BCK = 128× Fs`, `WS = 4× Fs`) |
+| # | CLI Name | Format | Word Width | Cycles/Sample | Div @ 352.8k (`44.1k` fam.) | Ideal / 16.8 Div @ 384k (`48k` fam.) | Notes |
+| :-: | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| 1 | `bb24` | Burr-Brown Right-Justified | 24-bit | **60** (`48+12`) | **18** (`1080` clk) | `16.5365` → `16.5352` (`+78.8 ppm`) | PCM1704 |
+| 2 | `bb20` | Burr-Brown Right-Justified | 20-bit | **60** (`40+20`) | **18** (`1080` clk) | `16.5365` → `16.5352` (`+78.8 ppm`) | PCM1702 / PCM63 |
+| 3 | `bb18` | Burr-Brown Right-Justified | 18-bit | 40 (`36+4`) | **27** (`1080` clk) | `24.8047` → `24.8047` (`0.0 ppm`) | AD1865 / PCM1701 |
+| 4 | `bb16` | Burr-Brown Right-Justified | 16-bit | 40 (`32+8`) | **27** (`1080` clk) | `24.8047` → `24.8047` (`0.0 ppm`) | PCM56 / PCM58 |
+| 5 | `tda1387` | TDA1387 Dual-Mono Balanced I²S | 16-bit | 64 | **16.875** (`1080` clk) | `15.5029` → `15.5039` (`-63.0 ppm`) | 2× TDA1387 (`+L/!L` GP6, `+R/!R` GP7, ≤ 18.4 MHz) |
+| 6 | `tda1541_sim` | TDA1541 Simultaneous (OB) | 16-bit | 40 (`32+8`) | **27** (`1080` clk) | `24.8047` → `24.8047` (`0.0 ppm`) | Offset Binary, `LE` latch |
+| 7 | `tda1541_bal` | TDA1541 Dual-Mono Balanced | 16-bit | 40 (`32+8`) | **27** (`1080` clk) | `24.8047` → `24.8047` (`0.0 ppm`) | `DATA_L/R+` (SM0) + `!DATA_L/R` (SM1) lock-step |
+| 8 | `tda1540` | TDA1540 Simultaneous (OB) | 14-bit | 32 (`28+4`) | **33.75** (`1080` clk) | `31.0059` → `31.0078` (`-63.0 ppm`) | 2× Mono chips, 14-bit Offset Binary |
+| 9 | `tda1541_staggered` | Sony CXD1244S Staggered 8Fs | 16-bit | 32 | **33.75** (`1080` clk) | `31.0059` → `31.0078` (`-63.0 ppm`) | 2× TDA1541 Dual-Mono (`BCK = 128× Fs`, `WS = 4× Fs`) |
+
+> **44.1 kHz Coherent Mode:** All DAC formats & `PIO0` MCLK (`div = 16.875` → `11,288,888.89 Hz`) use **exactly 1080 `clk_sys` cycles/sample** at `352.8 kHz` (`352,777.78 Hz` / `44,097.22 Hz` base, **`-62.988 ppm`** coherent offset, tracked cleanly by the Soft-VCXO). At `48 kHz` (`384 kHz`), `PIO0` MCLK uses `15.5039` (`12,287,226.0 Hz`, `-62.99 ppm`).
 
 ---
 
@@ -102,9 +104,9 @@ All signals are **3.3 V logic only**. See [`GPIO_PINOUT.md`](GPIO_PINOUT.md) for
 
 ### Hardware Controls
 - **Menu Encoder (`GPIO 18/19/21`):**
-  - On Home Screen: Rotate switches Status Page `1/2` ↔ `2/2` · Short press opens Main Menu · Long press (`≥ 700 ms`) toggles Soft-Mute.
+  - On Home Screen: Rotate cycles Status Pages `1/3` → `2/3` → `3/3` (RP2350 System Info: `clk_sys`, `VREG`, QSPI Flash clock, SRAM usage, `CPU%`, Relay & Uptime) in both directions · Short press opens Main Menu · Long press (`≥ 700 ms`) toggles Soft-Mute.
   - Inside Menus: Rotate scrolls · Short press selects · Long press goes back one level.
-- **Volume Potentiometer (`GPIO 28 / ADC2`):** Always active independently of the current menu; current dB / `MUTE` level is continuously displayed in the top-right corner of the OLED.
+- **Volume Potentiometer (`GPIO 28 / ADC2`):** Active in `Pot+Enc` mode independently of the current menu, or disabled via the **Volume** menu / CLI (`vol pot off`) for pure encoder control; current dB / `MUTE` level is continuously displayed in the top-right corner of the OLED.
 
 ### USART Commands (`115200 8N1`)
 ```text
@@ -121,7 +123,8 @@ dem    <off | 1/8 | 1/4 | 1/2 | 1x | 2x | 3x> | dem spread <off | sin | cos>
 fs     <44100 | 48000 | 88200 | 96000 | 176400 | 192000> | fs auto <on | off>
 clk    <async | sync> | clk src <auto | int | ext> | clk bw <slow | normal | fast>
 clk    mclk <on | off> | clk fifo <64 | 128 | 256 | 1024 | 2048> | clk rescan
-vol    <0..100 | -80..0dB | max | dim | mute>
+vol    <0..100 | -80..0dB | max | dim | mute> | vol curve <perc|log|lin>
+vol    pot <on|off> | vol filter <steep|med|off> | vol ramp <12|25|50>
 pot    <status | cal min | cal max | cal mid | cal reset>
 mute   <on | off>
 diag   <on | off>
@@ -133,15 +136,15 @@ gen    freq <Hz> | gen level <dBFS> | gen ch <both | left | right | invert>
 
 ## Latency & RP2350 Resource Budget
 
-| Input Rate | OSR → Output | Worst-Case Latency (`SHARP` 255T) | CPU Load / Core (`SHARP` @ 307.2 MHz) |
+| Input Rate | OSR → Output | Worst-Case Latency (`SHARP` 255T) | Target Clock / CPU Load (`@ 381 MHz`) |
 | :--- | :--- | :---: | :---: |
-| `44.1 / 48 kHz` | `8×` → `352.8 / 384 kHz` | **3.25 / 2.98 ms** | ~30–35 % |
-| `88.2 / 96 kHz` | `4×` → `352.8 / 384 kHz` | **1.61 / 1.48 ms** | ~45–50 % |
-| `176.4 / 192 kHz` | `2×` → `352.8 / 384 kHz` | **0.77 / 0.71 ms** | ~62–68 % |
+| `44.1 / 48 kHz` | `8×` → `352.8 / 384 kHz` | **3.25 / 2.98 ms** | *Pending HW measurement (~24% more headroom vs. 307.2 MHz)* |
+| `88.2 / 96 kHz` | `4×` → `352.8 / 384 kHz` | **1.61 / 1.48 ms** | *Pending HW measurement* |
+| `176.4 / 192 kHz` | `2×` → `352.8 / 384 kHz` | **0.77 / 0.71 ms** | *Pending HW measurement* |
 
 - **Flash:** ~124 KB / 4 MB (~3.0%)
 - **SRAM:** ~66 KB `.bss` (~80 KB total incl. stacks) / 520 KB (~15%, >440 KB free)
-- **DMA:** 5 / 16 channels · **PIO:** 6 / 12 state machines · **QSPI Flash Clock:** `76.8 MHz` (`PICO_FLASH_SPI_CLKDIV=4` at `307.2 MHz` `clk_sys`, `VREG 1.20 V`).
+- **DMA:** 5 / 16 channels · **PIO:** 6 / 12 state machines · **System Clock:** `381.0 MHz` (`1524 MHz VCO / 4`, `VREG 1.25 V`), **QSPI Flash Clock:** `76.2 MHz` (`PICO_FLASH_SPI_CLKDIV=5`). Automatic watchdog-safe fallback: `307.2 MHz` (`1536 MHz / 5`, `VREG 1.20 V`, `CLKDIV=4`).
 
 ---
 
@@ -167,13 +170,13 @@ Hold `BOOTSEL` on the Raspberry Pi Pico 2, connect USB, and copy `build/DSP_max.
 
 ```text
 DSP_max/
-├── DSP_max.c                  # Hardware init (QMI /4, 307.2 MHz PLL, I2C, UART) & main loop
-├── CMakeLists.txt             # Pico SDK 2.3.1 build config (-Wall -Wextra, RAM double/float)
+├── DSP_max.c                  # Hardware init (VREG 1.25V, QMI /5, 381 MHz PLL, 307.2M fallback) & main loop
+├── CMakeLists.txt             # Pico SDK 2.3.1 build config (-Wall -Wextra, Flash /5, RAM double/float)
 ├── GPIO_PINOUT.md             # Complete GPIO, PIO & DAC wiring reference
 ├── pio/
 │   ├── i2s_slave_in.pio       # PIO0 SM0: Philips I2S 64-BCK slave receiver
 │   ├── mclk_out.pio           # PIO0 SM1: Fallback 256x Fs_base MCLK generator
-│   ├── dac_out_burrbrown.pio  # PIO1 SM0: 24/20/18/16-bit Right-Justified (50/40 cyc)
+│   ├── dac_out_burrbrown.pio  # PIO1 SM0: 24/20/18/16-bit Right-Justified (60/40 cyc)
 │   ├── dac_out_tda1387_bal.pio# PIO1 SM0: TDA1387 Dual-Mono Balanced I2S (64 cyc, 2-pin)
 │   ├── dac_out_tda_sim.pio    # PIO1 SM0: 16/14-bit Offset Binary Simultaneous (40/32 cyc)
 │   ├── dac_out_tda_sim_bal_n.pio # PIO1 SM1: Lock-step inverted !DATA_L/!DATA_R
@@ -200,6 +203,17 @@ DSP_max/
 ---
 
 ## Changelog
+
+### 2026-12-18
+- **Pinout Menu & Documentation Update (`ui_menu.{h,c}`, `GPIO_PINOUT.md`):** Expanded the live OLED Pinout viewer from 4 to **5 pages** (`P01–P40`, `GP0–GP28`, internal `GP25` CPU-load LED, `GP12` Mute Relay state, `GP13` MCLK frequency & enable state, `GP0/GP4/GP20` internal PLL vs. external TCXO state, `GP28` pot enable state, power/GND & `25/26` used header IOs), synchronized the UART `pinout` output with live runtime states, and updated `GPIO_PINOUT.md` accordingly.
+- **English UI, Volume Menu & Adaptive Potentiometer LPF (`DSP_max.c`, `dspmax_config.h`, `volume_pot.{h,c}`, `audio_engine.{h,c}`, `ui_menu.{h,c}`, `uart_parser.{h,c}`, `event_log.c`):** Translated the entire OLED menu system, boot messages, and USART CLI to English; added an **adaptive cascaded 2nd-order low-pass filter** (`Off / Med / Steep`) on `ADC2` that applies heavy damping below `< 1%` delta and a 4-poll settling gate to stop floating/open-wiper display jitter while staying responsive above `1%`; added a dedicated **`Volume`** OLED menu with inline rotary encoder level control, `-20 dB` Dim toggle, `Pot+Enc` / `Encoder` source selection, `Perc / Log / Lin` taper curves, `Steep / Med / Off` pot filter, and `12 / 25 / 50 ms` gain ramp presets (with matching `vol curve|pot|filter|ramp` CLI commands and Flash config persistence).
+- **OLED UI & Encoder Navigation (`rotary_encoder.c`, `ui_menu.{h,c}`):** Reversed rotary encoder quadrature direction (`CW/CCW`), added bidirectional wrap-around navigation across all Status pages (`1/3..3/3`), menus, Pinout, and Events, added **Page 3/3 (RP2350 System Info)** showing live `clk_sys`, `VREG`, QSPI Flash clock, SRAM usage (`/ 520 KB`), CPU load, relay status, and uptime, and removed numeric prefixes from the Main Menu while reordering items by signal flow.
+- **381 MHz System Clock Architecture (`DSP_max.c`, `dspmax_config.h`, `CMakeLists.txt`, `audio_engine.c`, `soft_vcxo.{h,c}`, `dac_out_burrbrown.pio`):** Upgraded `clk_sys` to **381 MHz** (`1524 MHz VCO / 4`, `1.25 V VREG`, QSPI Flash `/5` = `76.2 MHz`, `PICO_FLASH_SPI_CLKDIV=5`) with automatic watchdog-safe **307.2 MHz (`1.20 V`, Flash `/4`) fallback** via `watchdog_hw->scratch[0]`. Changed Burr-Brown 20/24-bit PIO cycle count from 50 to **60** (`div = 18` @ 352.8 kHz), locked all `44.1 kHz`-family DAC modes and PIO MCLK to coherent **1080 `clk_sys`/sample** dividers (`-62.988 ppm`), cached Soft-VCXO PIO divider writes, set `INTERNAL` as default clock source, and hardened `audio_engine_flash_guard()` to stop TX DMA & PIOs before flash erase/program.
+- **Full Fixed-Point Real-Time DSP Path (`fir_filter.{h,c}`, `audio_engine.c`, `siggen.{h,c}`):** Converted volume smoothing (`Q0.31`), noise shaper & TPDF quantizer (`Q32.32 int64_t`) and `siggen_next_frame()` (`float` hardware FPU) to eliminate all remaining `double` (`__wrap___aeabi_d*`) calls inside `DMA_IRQ_0`, added a Core 1 startup ready handshake with Core 0 fallback, and added live `CPU:%` readout on OLED Home Page 2.
+- **1 kHz Timer-IRQ Rotary Encoder (`rotary_encoder.{h,c}`):** Moved quadrature A/B sampling to a 1 kHz RAM-resident repeating timer callback so fast turns never miss detents during ~24 ms I²C OLED page flushes.
+- **Fixed DSP IRQ Overload / Watchdog Freeze on SigGen & Active Audio (`fir_filter.{h,c}`):** Switched the real-time 3-stage FIR MAC loops from DCP `double` function calls (~115 µs/block > 90.7 µs budget at 44.1 kHz / 8× OSR `SHARP`, which starved `main()` and triggered a 4 s watchdog reset) to **Q3.29 × Q2.30 → 64-bit `int64_t` (`SMLAL`, 1-cycle MAC, 174 dB internal dynamic range, +12 dB headroom)** while retaining 64-bit `double` boot-time filter design, volume, and noise shaping. Also replaced Flash-resident `floor()` in `dspmax_quantize_dither()` with inline RAM rounding.
+- **Fixed SSD1309 OLED Flush Timeout (`ssd1309.c`):** Increased `SSD1309_I2C_TIMEOUT_US` from `2500 µs` to `25000 µs` (a single 129-byte page write at 400 kHz requires ~2.93 ms, causing `ssd1309_flush()` to abort after Page 0 and leave Pages 1–7 showing random GDDRAM) and moved Display ON (`0xAF`) after the initial clear/flush.
+- **On-Board LED CPU-Load Indicator (`GPIO 25`):** Added lightweight DSP busy-time measurement in `audio_engine.{h,c}` (1 µs hardware timer, 250 ms window, RAM-resident) and non-blocking on-board LED pulse feedback in `DSP_max.c` (`SLOW` slew / `2 mA`): `0–10%` → every 2 s, `11–49%` → every 1 s, `≥50%` → 3×/s.
 
 ### 2026-12-11
 - **License & Authorship:** Added `LICENSE` (Copyright © 2026 Markus Weissenböck — All Rights Reserved / Private, Non-Commercial Use Only) and SPDX headers across all `.c`, `.h`, `.pio`, and `CMakeLists.txt` files.

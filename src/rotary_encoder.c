@@ -11,7 +11,9 @@
 
 #include "rotary_encoder.h"
 #include <string.h>
+#include "pico.h"
 #include "hardware/gpio.h"
+#include "hardware/sync.h"
 
 #define ENC_BTN_DEBOUNCE_US  25000LL
 #define ENC_BTN_LONG_US      700000LL
@@ -28,6 +30,25 @@ static inline uint8_t read_ab(const rotary_encoder_t *enc) {
     uint8_t a = gpio_get(enc->pin_a) ? 1u : 0u;
     uint8_t b = gpio_get(enc->pin_b) ? 1u : 0u;
     return (uint8_t)((a << 1) | b);
+}
+
+static bool __not_in_flash_func(enc_timer_cb)(repeating_timer_t *rt) {
+    rotary_encoder_t *enc = (rotary_encoder_t *)rt->user_data;
+    const uint8_t ab      = read_ab(enc);
+    if (ab != enc->ab_state) {
+        const uint8_t idx = (uint8_t)((enc->ab_state << 2) | ab);
+        enc->ab_state     = ab;
+        enc->quarter_steps = (int8_t)(enc->quarter_steps + k_quad_table[idx]);
+
+        if (enc->quarter_steps >= 4) {
+            enc->quarter_steps = 0;
+            enc->detent_accum--;
+        } else if (enc->quarter_steps <= -4) {
+            enc->quarter_steps = 0;
+            enc->detent_accum++;
+        }
+    }
+    return true;
 }
 
 void rotary_encoder_init(rotary_encoder_t *enc, uint pin_a, uint pin_b, uint pin_btn) {
@@ -51,25 +72,26 @@ void rotary_encoder_init(rotary_encoder_t *enc, uint pin_a, uint pin_b, uint pin
     enc->btn_stable      = enc->btn_raw_last;
     enc->btn_change_time = get_absolute_time();
     enc->btn_press_time  = enc->btn_change_time;
+
+    /* 1-kHz-Timer-IRQ im RAM -> keine verpassten Schritte waehrend I2C-OLED-Flush */
+    (void)add_repeating_timer_us(-1000, enc_timer_cb, enc, &enc->timer);
 }
 
 rotary_event_t rotary_encoder_poll(rotary_encoder_t *enc) {
-    /* 1. Quadratur-Drehung auswerten */
-    const uint8_t ab = read_ab(enc);
-    if (ab != enc->ab_state) {
-        const uint8_t idx = (uint8_t)((enc->ab_state << 2) | ab);
-        enc->ab_state = ab;
-        enc->quarter_steps = (int8_t)(enc->quarter_steps + k_quad_table[idx]);
-
-        if (enc->quarter_steps >= 4) {
-            enc->quarter_steps = 0;
-            return ENC_EVENT_CW;
-        }
-        if (enc->quarter_steps <= -4) {
-            enc->quarter_steps = 0;
-            return ENC_EVENT_CCW;
-        }
+    /* 1. Aufgelaufene Rastungen atomar aus dem 1-kHz-Timer-Ring abholen */
+    const uint32_t save = save_and_disable_interrupts();
+    int32_t delta = 0;
+    if (enc->detent_accum > 0) {
+        enc->detent_accum--;
+        delta = 1;
+    } else if (enc->detent_accum < 0) {
+        enc->detent_accum++;
+        delta = -1;
     }
+    restore_interrupts(save);
+
+    if (delta > 0) return ENC_EVENT_CW;
+    if (delta < 0) return ENC_EVENT_CCW;
 
     /* 2. Pushbutton entprellen (aktiv LOW -> gedrueckt = true) */
     const absolute_time_t now = get_absolute_time();

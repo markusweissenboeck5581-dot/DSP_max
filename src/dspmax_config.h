@@ -6,10 +6,27 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "hardware/vreg.h"
 
 /* ============================================================================
  * DSPMax (PMD100-Edition) Hardware & System Configuration (RP2350 / Pico 2)
  * ============================================================================ */
+
+/* --- Systemtakt & PLL (Zielprofil: 381 MHz @ 1,25 V, Flash /5 = 76,2 MHz) --- */
+#define DSPMAX_SYS_CLOCK_HZ     381000000u
+#define DSPMAX_PLL_VCO_HZ       1524000000u
+#define DSPMAX_PLL_POSTDIV1     4u
+#define DSPMAX_PLL_POSTDIV2     1u
+#define DSPMAX_FLASH_CLKDIV     5u
+#define DSPMAX_VREG             VREG_VOLTAGE_1_25
+
+/* --- Rueckfallprofil (307,2 MHz @ 1,20 V, Flash /4 = 76,8 MHz) --- */
+#define DSPMAX_FB_SYS_CLOCK_HZ  307200000u
+#define DSPMAX_FB_PLL_VCO_HZ    1536000000u
+#define DSPMAX_FB_PLL_POSTDIV1  5u
+#define DSPMAX_FB_PLL_POSTDIV2  1u
+#define DSPMAX_FB_FLASH_CLKDIV  4u
+#define DSPMAX_FB_VREG          VREG_VOLTAGE_1_20
 
 /* --- I2S Slave Input (Priority 1, 3.3V logic only! Must be consecutive pins) --- */
 #define DSPMAX_I2S_IN_DATA_PIN      1u
@@ -50,8 +67,9 @@
 #define DSPMAX_VOL_STEPS_MAX        100u    /* 0 = Mute (-inf dB) .. 100 = Max */
 #define DSPMAX_VOL_DEFAULT_STEP     80u     /* Fallback-Startpegel */
 #define DSPMAX_VOL_DIM_STEP         54u     /* Studio-DIM-Pegel (~ -20 bis -24 dB) */
-#define DSPMAX_VOL_MIN_DB           (-80.0f) /* <= -80.0 dB entspricht Mute (Step 0) */
-#define DSPMAX_ISO_HEADROOM_DB      (-4.0f)  /* Hard-wired Intersample-Over Headroom bei 4x/8x OSR */
+#define DSPMAX_VOL_MIN_DB           (-80.0f) /* <= -80.0 dB corresponds to Mute (Step 0) */
+#define DSPMAX_ISO_HEADROOM_DB      (-4.0f)  /* Hard-wired Intersample-Over Headroom at 4x/8x OSR */
+#define DSPMAX_VOL_RAMP_DEFAULT_MS  12u      /* Default gain smoother time constant (ms) */
 
 /* --- Dual-TCXO (512x Fs_base, Low-Noise-LDO, Tri-State OE Break-Before-Make) ---
  *   - 22,5792 MHz (512x 44,1 kHz): 44,1 / 88,2 / 176,4 kHz -> 352,8 kHz Zielrate
@@ -177,6 +195,19 @@ typedef enum {
 /* --- Konfigurierbarer De-Jittering RX-FIFO Soll-Fuellstand (Frames) --- */
 #define DSPMAX_FIFO_DEFAULT_FRAMES  64u     /* Ultra-Low (< 4 ms Gesamtlatenz @ 44,1 kHz) */
 
+/* --- Volume Curves & Adaptive Potentiometer Low-Pass Filter --- */
+typedef enum {
+    DSPMAX_VOL_CURVE_PERC = 0,  /* Perceptual psychoacoustic C-inf curve */
+    DSPMAX_VOL_CURVE_LOG  = 1,  /* Constant dB/step (linear in dB, -80..0 dB) */
+    DSPMAX_VOL_CURVE_LIN  = 2   /* Linear amplitude gain (0..100%) */
+} dspmax_vol_curve_t;
+
+typedef enum {
+    DSPMAX_POT_FLT_OFF   = 0,   /* Light smoothing (fastest, no settling guard) */
+    DSPMAX_POT_FLT_MED   = 1,   /* Adaptive 2nd-order LPF (medium damping < 1%) */
+    DSPMAX_POT_FLT_STEEP = 2    /* Adaptive 2nd-order steep LPF (< 1% jitter lock) */
+} dspmax_pot_flt_t;
+
 typedef struct {
     dspmax_input_source_t input_source;
     dspmax_filter_mode_t  filter_mode;
@@ -195,6 +226,10 @@ typedef struct {
     uint16_t              fifo_target_frames; /* 64, 128, 256, 1024 oder 2048 Stereo-Frames */
     bool                  auto_fs;        /* Automatische Eingangsfamilien-/Samplerate-Erkennung */
     uint8_t               volume_step;    /* 0 (Mute) .. 100 (Max) */
+    dspmax_vol_curve_t    vol_curve;      /* Volume taper curve (Perc / Log / Lin) */
+    dspmax_pot_flt_t      vol_pot_filter; /* Adaptive pot LPF strength (Off / Med / Steep) */
+    bool                  vol_pot_enabled;/* True = ADC2 pot + encoder, false = encoder only */
+    uint8_t               vol_ramp_ms;    /* Gain smoother time constant (12 / 25 / 50 ms) */
     uint32_t              sample_rate_hz; /* 44100, 48000, 88200, 96000, 176400, oder 192000 */
 } dspmax_runtime_config_t;
 
@@ -210,13 +245,17 @@ typedef struct {
     .slew_limit         = true,                          \
     .dem_mode           = DSPMAX_DEM_OFF,                \
     .dem_spread         = DSPMAX_DEM_SPREAD_OFF,         \
-    .clk_source         = DSPMAX_CLK_SRC_AUTO,           \
+    .clk_source         = DSPMAX_CLK_SRC_INTERNAL,       \
     .clk_mode           = DSPMAX_CLK_ASYNC_VCXO,         \
     .vcxo_bw            = DSPMAX_VCXO_BW_NORMAL,         \
     .mclk_out_enabled   = true,                          \
     .fifo_target_frames = DSPMAX_FIFO_DEFAULT_FRAMES,    \
     .auto_fs            = true,                          \
     .volume_step        = DSPMAX_VOL_DEFAULT_STEP,       \
+    .vol_curve          = DSPMAX_VOL_CURVE_PERC,         \
+    .vol_pot_filter     = DSPMAX_POT_FLT_STEEP,          \
+    .vol_pot_enabled    = true,                          \
+    .vol_ramp_ms        = DSPMAX_VOL_RAMP_DEFAULT_MS,    \
     .sample_rate_hz     = DSPMAX_DEFAULT_FS_HZ           \
 }
 

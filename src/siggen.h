@@ -42,14 +42,14 @@ typedef struct {
 typedef struct {
     siggen_config_t cfg;
     uint32_t        fs_hz;
-    double          inv_fs;
-    double          amp_linear;
+    float           inv_fs;
+    float           amp_linear;
 
-    /* Phasen- & Zustandsvariablen */
-    double          phase1;
-    double          phase2;
-    double          sweep_freq;
-    double          sweep_mul;
+    /* Phasen- & Zustandsvariablen (Hardware-FPU float fuer 1-Takt-IRQ) */
+    float           phase1;
+    float           phase2;
+    float           sweep_freq;
+    float           sweep_mul;
     uint32_t        sample_idx;
     uint32_t        impulse_period;
     uint32_t        prng_l;

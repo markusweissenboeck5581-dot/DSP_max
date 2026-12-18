@@ -5,8 +5,9 @@
  * DSPMax (PMD100-Edition) - Hauptprogramm (DSP_max.c)
  *
  * Boot-Sequenz (Trouble-Free-Setup):
- *   1. QMI-Flash-Teiler /4 im RAM, VREG 1,20 V, System-PLL 307,2 MHz,
- *      UART0 (GPIO 16/17), I2C0 (GPIO 8/9, 400 kHz)
+ *   1. VREG 1,25 V, QMI-Flash-Teiler /5 im RAM (76,2 MHz), System-PLL 381 MHz
+ *      (1524 MHz VCO / 4, aus 12-MHz-XOSC), UART0 (GPIO 16/17), I2C0 (400 kHz)
+ *      + automatisches Watchdog-Rueckfallprofil (307,2 MHz @ 1,20 V, QMI /4)
  *   2. Mute-Relais (GPIO 12) sofort LOW, Watchdog-Ursache sichern,
  *      Boot-Watchdog (8 s) aktivieren
  *   3. OLED (SSD1309, 0x3C), Encoder (GPIO 18/19/21), 10k-Poti (GPIO 28 / ADC2)
@@ -27,6 +28,7 @@
 #include "hardware/sync.h"
 #include "hardware/watchdog.h"
 #include "hardware/structs/qmi.h"
+#include "hardware/structs/watchdog.h"
 
 #include "src/dspmax_config.h"
 #include "src/audio_engine.h"
@@ -41,6 +43,8 @@
 #define DSPMAX_WDT_BOOT_MS        8000u   /* grosszuegig fuer FIR-Design & TCXO-Probe */
 #define DSPMAX_WDT_RUN_MS         4000u
 #define DSPMAX_FACTORY_HOLD_MS    3000u
+#define DSPMAX_BOOT_MAGIC_381     0x44535038u /* "DSP8" - 381-MHz-Boot laeuft */
+#define DSPMAX_BOOT_MAGIC_FB      0x44535046u /* "DSPF" - 307,2-MHz-Rueckfall aktiv */
 
 static ssd1309_t        g_oled;
 static rotary_encoder_t g_encoder;
@@ -48,7 +52,7 @@ static volume_pot_t     g_vol_pot;
 static uart_parser_t    g_uart_parser;
 
 /* ============================================================================
- * Sicherer QMI-Flash-Teiler-Wechsel im RAM vor dem Hochtakten auf 307,2 MHz
+ * Sicherer QMI-Flash-Teiler-Wechsel im RAM vor dem Hochtakten auf 381 MHz
  * ============================================================================ */
 static void __no_inline_not_in_flash_func(set_flash_clkdiv_safe)(uint32_t clkdiv) {
     uint32_t save = save_and_disable_interrupts();
@@ -59,15 +63,20 @@ static void __no_inline_not_in_flash_func(set_flash_clkdiv_safe)(uint32_t clkdiv
 }
 
 /* ============================================================================
- * Basis-Hardware (QMI-Flash, 307,2 MHz PLL, UART, I2C)
+ * Basis-Hardware (VREG, QMI-Flash, 381-MHz-PLL bzw. 307,2-MHz-Rueckfall, UART, I2C)
  * ============================================================================ */
-static void system_hardware_init(void) {
-    /* VREG 1,20 V fuer 307,2 MHz (bei Instabilitaet einzelner Exemplare: 1,25 V) */
-    vreg_set_voltage(VREG_VOLTAGE_1_20);
-    sleep_ms(10);
-    set_flash_clkdiv_safe(4u);
-
-    set_sys_clock_pll(1536u * MHZ, 5u, 1u);   /* 1536 MHz VCO / 5 = 307,2 MHz */
+static void system_hardware_init(bool use_fallback) {
+    if (use_fallback) {
+        vreg_set_voltage(DSPMAX_FB_VREG);
+        sleep_ms(10);
+        set_flash_clkdiv_safe(DSPMAX_FB_FLASH_CLKDIV);
+        set_sys_clock_pll(DSPMAX_FB_PLL_VCO_HZ, DSPMAX_FB_PLL_POSTDIV1, DSPMAX_FB_PLL_POSTDIV2);
+    } else {
+        vreg_set_voltage(DSPMAX_VREG);
+        sleep_ms(10);
+        set_flash_clkdiv_safe(DSPMAX_FLASH_CLKDIV);
+        set_sys_clock_pll(DSPMAX_PLL_VCO_HZ, DSPMAX_PLL_POSTDIV1, DSPMAX_PLL_POSTDIV2);
+    }
     stdio_init_all();
 
     i2c_init(DSPMAX_I2C_PORT, DSPMAX_I2C_BAUD_HZ);
@@ -83,6 +92,44 @@ static void mute_relay_init_off(void) {
     gpio_set_dir(DSPMAX_MUTE_RELAY_PIN, GPIO_OUT);
 }
 
+static void status_led_init(void) {
+#ifdef PICO_DEFAULT_LED_PIN
+    gpio_init(PICO_DEFAULT_LED_PIN);
+    gpio_put(PICO_DEFAULT_LED_PIN, false);
+    gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
+    gpio_set_slew_rate(PICO_DEFAULT_LED_PIN, GPIO_SLEW_RATE_SLOW);
+    gpio_set_drive_strength(PICO_DEFAULT_LED_PIN, GPIO_DRIVE_STRENGTH_2MA);
+#endif
+}
+
+/* On-board LED blink rate reflects DSP CPU load:
+ *   0..10% : once every 2 s (2000 ms period, 100 ms pulse)
+ *  11..49% : once every 1 s (1000 ms period, 100 ms pulse)
+ *  >= 50%  : 3x per second  ( 333 ms period, 100 ms pulse) */
+static void status_led_poll(uint8_t cpu_load_pct) {
+#ifdef PICO_DEFAULT_LED_PIN
+    static uint32_t s_cycle_start_ms = 0u;
+    static bool     s_led_on         = false;
+
+    const uint32_t period_ms  = (cpu_load_pct <= 10u) ? 2000u :
+                                (cpu_load_pct <  50u) ? 1000u : 333u;
+    const uint32_t now_ms     = to_ms_since_boot(get_absolute_time());
+    uint32_t       elapsed_ms = now_ms - s_cycle_start_ms;
+    if (elapsed_ms >= period_ms) {
+        s_cycle_start_ms = now_ms;
+        elapsed_ms       = 0u;
+    }
+
+    const bool want_on = (elapsed_ms < 100u);
+    if (want_on != s_led_on) {
+        gpio_put(PICO_DEFAULT_LED_PIN, want_on);
+        s_led_on = want_on;
+    }
+#else
+    (void)cpu_load_pct;
+#endif
+}
+
 static void oled_message(bool oled_ok, const char *l1, const char *l2) {
     if (!oled_ok) {
         return;
@@ -93,30 +140,30 @@ static void oled_message(bool oled_ok, const char *l1, const char *l2) {
     ssd1309_flush(&g_oled);
 }
 
-/* Factory-Reset nur bei bewusst 3 s gehaltenem Encoder-Taster (entprellt, abbrechbar) */
+/* Factory reset only when encoder button is held for 3s on boot (debounced, cancellable) */
 static bool factory_reset_requested(bool oled_ok) {
-    sleep_ms(20); /* Pull-up einschwingen lassen */
+    sleep_ms(20); /* Allow pull-up to settle */
     if (gpio_get(DSPMAX_ENC_BTN_PIN)) {
         return false;
     }
-    printf("Factory-Reset: Taster %u s gedrueckt halten ...\n", (unsigned)(DSPMAX_FACTORY_HOLD_MS / 1000u));
-    oled_message(oled_ok, "FACTORY RESET?", "Taster 3s halten");
+    printf("Factory Reset: hold button for %u s ...\n", (unsigned)(DSPMAX_FACTORY_HOLD_MS / 1000u));
+    oled_message(oled_ok, "FACTORY RESET?", "Hold button 3s");
 
     for (uint32_t t = 0u; t < DSPMAX_FACTORY_HOLD_MS; t += 10u) {
         watchdog_update();
         sleep_ms(10);
         if (gpio_get(DSPMAX_ENC_BTN_PIN)) {
-            printf("Factory-Reset abgebrochen.\n");
-            oled_message(oled_ok, "FACTORY RESET", "abgebrochen");
+            printf("Factory Reset cancelled.\n");
+            oled_message(oled_ok, "FACTORY RESET", "cancelled");
             sleep_ms(500);
             return false;
         }
     }
-    oled_message(oled_ok, "FACTORY RESET", "ausgefuehrt");
+    oled_message(oled_ok, "FACTORY RESET", "done");
     return true;
 }
 
-/* Power-On-Self-Test: Ergebnisse landen im Event-Log (OLED '!' + UART 'log') */
+/* Power-On Self-Test: results go to Event Log (OLED '!' + UART 'log') */
 static void run_post(bool oled_ok, const dspmax_runtime_config_t *cfg, const audio_engine_status_t *st) {
     if (cfg->clk_source == DSPMAX_CLK_SRC_INTERNAL) {
         event_log_push(EVT_INFO, EVT_POST_TCXO_FALLBACK, 0u);
@@ -128,9 +175,11 @@ static void run_post(bool oled_ok, const dspmax_runtime_config_t *cfg, const aud
     if (!oled_ok) {
         event_log_push(EVT_WARN, EVT_POST_OLED_MISSING, DSPMAX_OLED_I2C_ADDR);
     }
-    uint16_t spread = 0u;
-    if (!volume_pot_self_test(&g_vol_pot, &spread)) {
-        event_log_push(EVT_WARN, EVT_POST_POT_RANGE, spread);
+    if (cfg->vol_pot_enabled) {
+        uint16_t spread = 0u;
+        if (!volume_pot_self_test(&g_vol_pot, &spread)) {
+            event_log_push(EVT_WARN, EVT_POST_POT_RANGE, spread);
+        }
     }
 }
 
@@ -138,12 +187,18 @@ static void run_post(bool oled_ok, const dspmax_runtime_config_t *cfg, const aud
  * Hauptfunktion
  * ============================================================================ */
 int main(void) {
-    /* 1. Basis-Hardware */
-    system_hardware_init();
+    /* 1. Watchdog-Ursache VOR watchdog_enable() pruefen -> ggf. 307,2-MHz-Rueckfall */
+    const bool wdt_reboot   = watchdog_enable_caused_reboot();
+    const bool use_fallback = wdt_reboot &&
+                              (watchdog_hw->scratch[0] == DSPMAX_BOOT_MAGIC_381 ||
+                               watchdog_hw->scratch[0] == DSPMAX_BOOT_MAGIC_FB);
+    watchdog_hw->scratch[0] = use_fallback ? DSPMAX_BOOT_MAGIC_FB : DSPMAX_BOOT_MAGIC_381;
 
-    /* 2. Relais sofort stumm; Watchdog-Ursache VOR watchdog_enable() sichern */
+    system_hardware_init(use_fallback);
+
+    /* 2. Relais sofort stumm; Boot-Watchdog aktivieren */
     mute_relay_init_off();
-    const bool wdt_reboot = watchdog_enable_caused_reboot();
+    status_led_init();
     watchdog_enable(DSPMAX_WDT_BOOT_MS, true);
 
     event_log_init();
@@ -172,7 +227,11 @@ int main(void) {
     } else {
         event_log_push(EVT_INFO, EVT_CFG_DEFAULT, 0u);
     }
-    start_cfg.volume_step = volume_pot_get_step(&g_vol_pot);
+    volume_pot_set_enabled(&g_vol_pot, start_cfg.vol_pot_enabled);
+    volume_pot_set_filter_mode(&g_vol_pot, (uint8_t)start_cfg.vol_pot_filter);
+    if (start_cfg.vol_pot_enabled) {
+        start_cfg.volume_step = volume_pot_get_step(&g_vol_pot);
+    }
     watchdog_update();
 
     /* 6. Echtzeit-Audio-Engine (Relais bleibt aus; Freigabe nur ueber Supervisor) */
@@ -190,17 +249,19 @@ int main(void) {
     watchdog_enable(DSPMAX_WDT_RUN_MS, true);
 
     printf("\n=== DSPMax (PMD100-Edition) RP2350 ===\n");
-    printf("sys_clk: %lu Hz | UART0: GPIO%u/%u | OLED SSD1309: %s\n",
+    printf("sys_clk: %lu Hz (%s) | UART0: GPIO%u/%u | OLED SSD1309: %s\n",
            (unsigned long)clock_get_hz(clk_sys),
+           use_fallback ? "FALLBACK 1.20V Flash/4" : "381MHz 1.25V Flash/5",
            (unsigned)DSPMAX_UART_TX_PIN,
            (unsigned)DSPMAX_UART_RX_PIN,
-           oled_ok ? "OK (0x3C)" : "nicht erkannt");
-    printf("Menue-Enc: A=GPIO%u B=GPIO%u BTN=GPIO%u | Vol-Poti (10k lin): GPIO%u (ADC%u)\n",
+           oled_ok ? "OK (0x3C)" : "not detected");
+    printf("Menu Enc: A=GPIO%u B=GPIO%u BTN=GPIO%u | Vol Pot (10k lin): GPIO%u (ADC%u, %s)\n",
            (unsigned)DSPMAX_ENC_A_PIN,
            (unsigned)DSPMAX_ENC_B_PIN,
            (unsigned)DSPMAX_ENC_BTN_PIN,
            (unsigned)DSPMAX_VOL_POT_PIN,
-           (unsigned)DSPMAX_VOL_POT_ADC_CH);
+           (unsigned)DSPMAX_VOL_POT_ADC_CH,
+           start_cfg.vol_pot_enabled ? "ON" : "OFF");
     printf("Dual-TCXO: OE44k=GPIO%u OE48k=GPIO%u GPIN0=GPIO%u (%s, %lu kHz, MCLK via %s)\n",
            (unsigned)DSPMAX_TCXO_44K_OE_PIN,
            (unsigned)DSPMAX_TCXO_48K_OE_PIN,
@@ -208,18 +269,24 @@ int main(void) {
            st.ext_tcxo_detected ? "EXT TCXO OK" : "Int-PLL Fallback",
            (unsigned long)st.measured_tcxo_khz,
            st.hw_mclk_active ? "HW-GPOUT0/2" : "PIO0-SM1");
-    printf("Latenz: %.2f ms (<4 ms) | Start-Volume: %u%% (%.1f dB) | Mute-Relais: GPIO%u\n",
+    printf("Latency: %.2f ms (<4 ms) | Start Volume: %u%% (%.1f dB) | Mute Relay: GPIO%u\n",
            (double)st.latency_ms,
            (unsigned)audio_engine_get_volume_step(),
            (double)audio_engine_get_volume_db(),
            (unsigned)DSPMAX_MUTE_RELAY_PIN);
-    printf("Steuerung: Drehencoder + Pushbutton oder USART ('menu' / 'help' / 'log')\n");
+    printf("Control: Rotary encoder + pushbutton or USART ('menu' / 'help' / 'log')\n");
 
     /* 9. Hauptschleife (Audio laeuft deterministisch im DMA_IRQ_0 + Core 1) */
+    bool boot_confirmed = false;
     while (true) {
         watchdog_update();
+        if (!boot_confirmed && to_ms_since_boot(get_absolute_time()) >= 5000u) {
+            watchdog_hw->scratch[0] = 0u;
+            boot_confirmed          = true;
+        }
         ui_menu_poll();
         audio_engine_poll_supervisor();
+        status_led_poll(audio_engine_get_cpu_load_pct());
         tight_loop_contents();
     }
 }

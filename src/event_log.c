@@ -117,9 +117,9 @@ void event_log_format_short(const event_entry_t *e, char *buf, size_t len) {
 
 void event_log_print_uart(void) {
     const uint32_t n = event_log_count();
-    printf("\n=== DSPMax Event-Log (%lu Eintraege) ===\n", (unsigned long)n);
+    printf("\n=== DSPMax Event Log (%lu entries) ===\n", (unsigned long)n);
     if (n == 0u) {
-        printf("  (leer)\n\n");
+        printf("  (empty)\n\n");
         return;
     }
     for (uint32_t i = 0u; i < n; ++i) {
