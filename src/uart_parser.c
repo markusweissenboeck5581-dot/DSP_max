@@ -333,6 +333,18 @@ static void parse_line(const char *line, uart_cmd_t *cmd) {
     }
 
     int val = 0;
+    if (strcmp(tok1, "perf") == 0) {
+        if (tok2 != NULL && (strcmp(tok2, "reset") == 0 || strcmp(tok2, "clear") == 0)) {
+            cmd->id = UART_CMD_PERF_RESET;
+            return;
+        }
+        if (tok2 == NULL) {
+            cmd->id = UART_CMD_PERF;
+            return;
+        }
+        cmd->id = UART_CMD_UNKNOWN;
+        return;
+    }
     if (lookup_map(k_nav_map, sizeof(k_nav_map) / sizeof(k_nav_map[0]), tok1, &val)) {
         cmd->id = (uart_cmd_id_t)val;
         return;
@@ -528,6 +540,7 @@ void uart_parser_print_help(void) {
     printf("\n--- DSPMax USART Command Reference ---\n");
     printf("  menu                         : Open interactive menu\n");
     printf("  status                       : Show current parameters & diagnostics\n");
+    printf("  perf | perf reset            : Show/reset RT-01 cycle & deadline diagnostics\n");
     printf("  pinout                       : Show active Pico 2 & GPIO pinout\n");
     printf("  log | events                 : Show event / error log\n");
     printf("  save | factory               : Save config to Flash / factory reset\n");

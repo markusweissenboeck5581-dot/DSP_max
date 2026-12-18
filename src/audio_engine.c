@@ -32,6 +32,7 @@
 #include "fir_filter.h"
 #include "tcxo_ctrl.h"
 #include "event_log.h"
+#include "perf_diag.h"
 
 #include "i2s_slave_in.pio.h"
 #include "mclk_out.pio.h"
@@ -434,6 +435,7 @@ static inline void __not_in_flash_func(volatile_read_cfg)(
 static void __not_in_flash_func(core1_right_channel_worker)(void) {
     /* Ausschliesslich RAM-Code (inkl. _inline-FIFO-Zugriffe), damit Core 1 waehrend
      * eines Flash-Erase/Program (XIP aus) gefahrlos in der FIFO-Warteschleife verharrt. */
+    perf_diag_init_core(1u);
     g_core1_ready = true;
     __sev();
     while (true) {
@@ -448,6 +450,9 @@ static void __not_in_flash_func(core1_right_channel_worker)(void) {
         const int32_t  tgain_q31  = g_block_job.target_gain_q31;
         const int32_t  galpha_q31 = g_block_job.gain_alpha_q31;
 
+#if DSPMAX_ENABLE_PERF_DIAG
+        const uint32_t t_c1_0 = perf_diag_now_c1();
+#endif
         for (uint32_t f = 0; f < frames; ++f) {
             dspmax_process_sample(&g_ch_right,
                                   g_in_right_blk[f],
@@ -456,6 +461,10 @@ static void __not_in_flash_func(core1_right_channel_worker)(void) {
                                   galpha_q31,
                                   &g_out_right_blk[f * osr]);
         }
+#if DSPMAX_ENABLE_PERF_DIAG
+        const uint32_t t_c1_1 = perf_diag_now_c1();
+        perf_diag_record_c1(perf_diag_delta_cycles(g_perf_diag.timer_src[1], t_c1_0, t_c1_1));
+#endif
         __dmb();
         multicore_fifo_push_blocking_inline(1u);
     }
@@ -492,8 +501,10 @@ static void __not_in_flash_func(audio_tx_block_fill_inner)(uint32_t *block, uint
         if (level < frames || level > (AUDIO_DMA_RX_RING_FRAMES - 16u)) {
             if (level < frames) {
                 g_underruns++;
+                perf_diag_record_rx_fifo_err(false);
             } else {
                 g_overruns++;
+                perf_diag_record_rx_fifo_err(true);
             }
             g_rx_locked = false;
             audio_dma_rx_reset_read_ptr(&g_audio_dma);
@@ -539,6 +550,9 @@ static void __not_in_flash_func(audio_tx_block_fill_inner)(uint32_t *block, uint
         __dmb();
         multicore_fifo_push_blocking_inline(1u);
 
+#if DSPMAX_ENABLE_PERF_DIAG
+        const uint32_t t_c0_0 = perf_diag_now_c0();
+#endif
         for (uint32_t f = 0; f < frames; ++f) {
             dspmax_process_sample(&g_ch_left,
                                   in_left_blk[f],
@@ -547,10 +561,23 @@ static void __not_in_flash_func(audio_tx_block_fill_inner)(uint32_t *block, uint
                                   galpha_q31,
                                   &g_out_left_blk[f * osr]);
         }
-
+#if DSPMAX_ENABLE_PERF_DIAG
+        const uint32_t t_c0_1 = perf_diag_now_c0();
+        perf_diag_record_c0(PERF_M_CORE0_DSP,
+                            perf_diag_delta_cycles(g_perf_diag.timer_src[0], t_c0_0, t_c0_1));
+        const uint32_t t_w0 = perf_diag_now_c0();
+#endif
         (void)multicore_fifo_pop_blocking_inline();
+#if DSPMAX_ENABLE_PERF_DIAG
+        const uint32_t t_w1 = perf_diag_now_c0();
+        perf_diag_record_c0(PERF_M_CORE1_WAIT,
+                            perf_diag_delta_cycles(g_perf_diag.timer_src[0], t_w0, t_w1));
+#endif
         __dmb();
     } else {
+#if DSPMAX_ENABLE_PERF_DIAG
+        const uint32_t t_c0_0 = perf_diag_now_c0();
+#endif
         for (uint32_t f = 0; f < frames; ++f) {
             dspmax_process_sample(&g_ch_left,
                                   in_left_blk[f],
@@ -565,10 +592,23 @@ static void __not_in_flash_func(audio_tx_block_fill_inner)(uint32_t *block, uint
                                   galpha_q31,
                                   &g_out_right_blk[f * osr]);
         }
+#if DSPMAX_ENABLE_PERF_DIAG
+        const uint32_t t_c0_1 = perf_diag_now_c0();
+        perf_diag_record_c0(PERF_M_CORE0_DSP,
+                            perf_diag_delta_cycles(g_perf_diag.timer_src[0], t_c0_0, t_c0_1));
+#endif
     }
 
     /* 5. OSR-Samples passend fuer das aktive DAC-Format in `block` packen */
+#if DSPMAX_ENABLE_PERF_DIAG
+    const uint32_t t_pk0 = perf_diag_now_c0();
+#endif
     pack_osr_block_for_dac(block_cfg.dac_mode, osr_n, g_out_left_blk, g_out_right_blk, block);
+#if DSPMAX_ENABLE_PERF_DIAG
+    const uint32_t t_pk1 = perf_diag_now_c0();
+    perf_diag_record_c0(PERF_M_DAC_PACK,
+                        perf_diag_delta_cycles(g_perf_diag.timer_src[0], t_pk0, t_pk1));
+#endif
 
     /* 6. Soft-VCXO nur bei externer asynchroner Quelle alle 16 Input-Frames nachfuehren
      *    (reagiert < 0,4 ms fuer stabilen 64-Frame Low-Latency-FIFO) */
@@ -576,7 +616,15 @@ static void __not_in_flash_func(audio_tx_block_fill_inner)(uint32_t *block, uint
         g_vcxo_frame_acc += frames;
         if (g_vcxo_frame_acc >= 16u) {
             g_vcxo_frame_acc -= 16u;
+#if DSPMAX_ENABLE_PERF_DIAG
+            const uint32_t t_vx0 = perf_diag_now_c0();
+#endif
             soft_vcxo_update(&g_vcxo, audio_dma_rx_level_error(&g_audio_dma));
+#if DSPMAX_ENABLE_PERF_DIAG
+            const uint32_t t_vx1 = perf_diag_now_c0();
+            perf_diag_record_c0(PERF_M_SOFT_VCXO,
+                                perf_diag_delta_cycles(g_perf_diag.timer_src[0], t_vx0, t_vx1));
+#endif
         }
     }
 
@@ -585,6 +633,9 @@ static void __not_in_flash_func(audio_tx_block_fill_inner)(uint32_t *block, uint
         block_cfg.dem_mode   != DSPMAX_DEM_OFF &&
         g_dem_base_hz > 20.0f &&
         block_cfg.sample_rate_hz > 0u) {
+#if DSPMAX_ENABLE_PERF_DIAG
+        const uint32_t t_dm0 = perf_diag_now_c0();
+#endif
         g_dem_spread_phase += ((float)frames * DEM_SPREAD_MOD_HZ) / (float)block_cfg.sample_rate_hz;
         if (g_dem_spread_phase >= 1.0f) {
             g_dem_spread_phase -= 1.0f;
@@ -600,13 +651,27 @@ static void __not_in_flash_func(audio_tx_block_fill_inner)(uint32_t *block, uint
             const float scale = g_dem_base_hz / denom_hz;
             soft_vcxo_apply_dem_spread(&g_vcxo, scale);
         }
+#if DSPMAX_ENABLE_PERF_DIAG
+        const uint32_t t_dm1 = perf_diag_now_c0();
+        perf_diag_record_c0(PERF_M_DEM_SPREAD,
+                            perf_diag_delta_cycles(g_perf_diag.timer_src[0], t_dm0, t_dm1));
+#endif
     }
 }
 
 static void __not_in_flash_func(audio_tx_block_fill_cb)(uint32_t *block, uint32_t block_words) {
+#if DSPMAX_ENABLE_PERF_DIAG
+    const uint32_t cyc0 = perf_diag_now_c0();
+#endif
     const uint32_t t0 = timer_hw->timerawl;
     audio_tx_block_fill_inner(block, block_words);
-    g_dsp_busy_us_acc += (timer_hw->timerawl - t0);
+    const uint32_t us_d = timer_hw->timerawl - t0;
+    g_dsp_busy_us_acc += us_d;
+#if DSPMAX_ENABLE_PERF_DIAG
+    const uint32_t cyc1 = perf_diag_now_c0();
+    perf_diag_record_c0(PERF_M_BLOCK_FILL,
+                        perf_diag_guard_cycles(g_perf_diag.timer_src[0], cyc0, cyc1, us_d));
+#endif
 }
 
 /* ============================================================================
@@ -873,12 +938,24 @@ static void apply_dac_and_dma_reconfig_stopped(bool switch_tcxo) {
     dspmax_channel_reset_shaper(&g_ch_left);
     dspmax_channel_reset_shaper(&g_ch_right);
     load_and_init_dac_pio(g_cfg.dac_mode, g_cfg.sample_rate_hz, g_cfg.osr_factor);
+    perf_diag_configure(clock_get_hz(clk_sys),
+                        g_cfg.sample_rate_hz,
+                        g_cfg.osr_factor,
+                        (uint8_t)g_cfg.dac_mode,
+                        (uint8_t)g_cfg.filter_mode,
+                        g_block_input_frames);
     audio_dma_rx_reset_read_ptr(&g_audio_dma);
     const uint32_t words  = dac_mode_tx_block_words(g_cfg.dac_mode, g_block_osr_samples);
     const bool     is_bal = (g_cfg.dac_mode == DSPMAX_DAC_TDA1541_SIM_BAL);
     restore_interrupts(save);
 
     audio_dma_reconfigure_tx(&g_audio_dma, g_dac_pio, g_sm_dac, g_sm_dac_inv, words, is_bal);
+    perf_diag_configure(clock_get_hz(clk_sys),
+                        g_cfg.sample_rate_hz,
+                        g_cfg.osr_factor,
+                        (uint8_t)g_cfg.dac_mode,
+                        (uint8_t)g_cfg.filter_mode,
+                        g_block_input_frames);
     enable_all_pios_in_sync(g_cfg.dac_mode);
 }
 
@@ -954,6 +1031,9 @@ void audio_engine_init(const dspmax_runtime_config_t *initial_cfg) {
     dspmax_channel_init(&g_ch_left,  0x12345678u);
     dspmax_channel_init(&g_ch_right, 0x87654321u);
 
+    perf_diag_init();
+    perf_diag_init_core(0u);
+
     g_core1_ready = false;
     multicore_launch_core1(core1_right_channel_worker);
     {
@@ -993,6 +1073,12 @@ void audio_engine_init(const dspmax_runtime_config_t *initial_cfg) {
     g_next_ctrl_poll = make_timeout_time_ms(20);
 
     load_and_init_dac_pio(g_cfg.dac_mode, g_cfg.sample_rate_hz, g_cfg.osr_factor);
+    perf_diag_configure(clock_get_hz(clk_sys),
+                        g_cfg.sample_rate_hz,
+                        g_cfg.osr_factor,
+                        (uint8_t)g_cfg.dac_mode,
+                        (uint8_t)g_cfg.filter_mode,
+                        g_block_input_frames);
 
     audio_dma_init(&g_audio_dma,
                    g_rx_pio, g_sm_i2s_in,
@@ -1033,6 +1119,12 @@ void audio_engine_set_filter(dspmax_filter_mode_t mode) {
     uint32_t save = save_and_disable_interrupts();
     g_cfg.filter_mode = mode;
     restore_interrupts(save);
+    perf_diag_configure(clock_get_hz(clk_sys),
+                        g_cfg.sample_rate_hz,
+                        g_cfg.osr_factor,
+                        (uint8_t)g_cfg.dac_mode,
+                        (uint8_t)mode,
+                        g_block_input_frames);
 }
 
 void audio_engine_set_dac_mode(dspmax_dac_mode_t mode) {
@@ -1394,6 +1486,7 @@ void audio_engine_poll_supervisor(void) {
             pct = 100u;
         }
         g_cpu_load_pct = (uint8_t)pct;
+        perf_diag_roll_window();
     }
 
     const bool siggen_on = (g_cfg.input_source == DSPMAX_INPUT_SIGGEN) &&

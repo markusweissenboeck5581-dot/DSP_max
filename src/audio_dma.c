@@ -10,7 +10,9 @@
 #include <string.h>
 #include "hardware/dma.h"
 #include "hardware/irq.h"
+#include "hardware/timer.h"
 #include "pico.h"
+#include "perf_diag.h"
 
 static int32_t g_rx_ring_buf[AUDIO_DMA_RX_RING_WORDS]
     __attribute__((aligned(AUDIO_DMA_RX_RING_BYTES)));
@@ -25,22 +27,110 @@ static inline void __not_in_flash_func(mirror_inv_buffer)(audio_dma_t *dma, uint
     }
 }
 
+static inline void __not_in_flash_func(check_dma_chan_errors)(uint ch) {
+#if DSPMAX_ENABLE_PERF_DIAG
+    const uint32_t ctrl = dma_hw->ch[ch].al1_ctrl;
+    const uint32_t err  = ctrl & (DMA_CH0_CTRL_TRIG_READ_ERROR_BITS |
+                                  DMA_CH0_CTRL_TRIG_WRITE_ERROR_BITS);
+    if (err != 0u) {
+        /* W1C ueber atomares SET-Alias loescht nur gesetzte Error-Flags, bewahrt RW-Bits */
+        hw_set_bits(&dma_hw->ch[ch].al1_ctrl, err);
+        perf_diag_record_dma_err((err & DMA_CH0_CTRL_TRIG_READ_ERROR_BITS) != 0u,
+                                 (err & DMA_CH0_CTRL_TRIG_WRITE_ERROR_BITS) != 0u);
+    }
+#else
+    (void)ch;
+#endif
+}
+
+static inline void __not_in_flash_func(check_pio_txstall_flags)(PIO pio, uint32_t sm_mask) {
+#if DSPMAX_ENABLE_PERF_DIAG
+    if (!pio) {
+        return;
+    }
+    const uint32_t stall_mask = (sm_mask & 0xFu) << PIO_FDEBUG_TXSTALL_LSB;
+    const uint32_t fdbg       = pio->fdebug & stall_mask;
+    if (fdbg != 0u) {
+        pio->fdebug = fdbg; /* Sticky W1C */
+        perf_diag_record_pio_txstall();
+    }
+#else
+    (void)pio;
+    (void)sm_mask;
+#endif
+}
+
 static void __isr __not_in_flash_func(audio_dma_tx_irq_handler)(void) {
+#if DSPMAX_ENABLE_PERF_DIAG
+    const uint32_t t_irq0  = perf_diag_now_c0();
+    const uint32_t us_irq0 = timer_hw->timerawl;
+    const bool     st0     = dma_channel_get_irq0_status((uint)g_dma_ctx->tx_chan[0]);
+    const bool     st1     = dma_channel_get_irq0_status((uint)g_dma_ctx->tx_chan[1]);
+    const bool     both_pending = st0 && st1;
+#endif
+
     for (uint32_t i = 0; i < 2u; ++i) {
         const uint ch = (uint)g_dma_ctx->tx_chan[i];
         if (dma_channel_get_irq0_status(ch)) {
             dma_channel_acknowledge_irq0(ch);
+#if DSPMAX_ENABLE_PERF_DIAG
+            const bool busy_before = dma_channel_is_busy(ch);
+#endif
             dma_channel_set_read_addr(ch, g_dma_ctx->tx_buf[i], false);
             if (g_fill_cb) {
                 g_fill_cb(g_dma_ctx->tx_buf[i], g_dma_ctx->tx_block_words);
             }
             if (g_dma_ctx->tx_inv_enabled) {
+#if DSPMAX_ENABLE_PERF_DIAG
+                const uint32_t t_bal0 = perf_diag_now_c0();
+#endif
                 mirror_inv_buffer(g_dma_ctx, i);
                 dma_channel_set_read_addr((uint)g_dma_ctx->tx_inv_chan[i],
                                           g_dma_ctx->tx_inv_buf[i], false);
+#if DSPMAX_ENABLE_PERF_DIAG
+                const uint32_t t_bal1 = perf_diag_now_c0();
+                perf_diag_record_c0(PERF_M_BAL_MIRROR,
+                                    perf_diag_delta_cycles(g_perf_diag.timer_src[0], t_bal0, t_bal1));
+
+                /* Abweichung des aktiven Ping-Pong-Zwillingkanals zwischen DATA+ und !DATA */
+                const uint peer_pos = (uint)g_dma_ctx->tx_chan[i ^ 1u];
+                const uint peer_inv = (uint)g_dma_ctx->tx_inv_chan[i ^ 1u];
+                const uint32_t rem_pos = dma_hw->ch[peer_pos].transfer_count;
+                const uint32_t rem_inv = dma_hw->ch[peer_inv].transfer_count;
+                const uint32_t skew = (rem_pos >= rem_inv) ? (rem_pos - rem_inv) : (rem_inv - rem_pos);
+                perf_diag_record_bal_skew(skew);
+#endif
             }
+#if DSPMAX_ENABLE_PERF_DIAG
+            const bool busy_after = dma_channel_is_busy(ch);
+            perf_diag_record_dma_conflict(both_pending && (i == 0u), busy_before || busy_after);
+#endif
         }
     }
+
+#if DSPMAX_ENABLE_PERF_DIAG
+    uint32_t sm_mask = 1u << g_dma_ctx->sm_dac_out;
+    if (g_dma_ctx->tx_inv_enabled) {
+        sm_mask |= 1u << g_dma_ctx->sm_dac_inv;
+    }
+    check_pio_txstall_flags(g_dma_ctx->tx_pio, sm_mask);
+    check_dma_chan_errors((uint)g_dma_ctx->rx_chan);
+    check_dma_chan_errors((uint)g_dma_ctx->tx_chan[0]);
+    check_dma_chan_errors((uint)g_dma_ctx->tx_chan[1]);
+    if (g_dma_ctx->tx_inv_enabled) {
+        check_dma_chan_errors((uint)g_dma_ctx->tx_inv_chan[0]);
+        check_dma_chan_errors((uint)g_dma_ctx->tx_inv_chan[1]);
+    }
+
+    const uint32_t t_irq1  = perf_diag_now_c0();
+    const uint32_t us_irq1 = timer_hw->timerawl;
+    const uint32_t irq_cyc = perf_diag_guard_cycles(g_perf_diag.timer_src[0],
+                                                    t_irq0, t_irq1, us_irq1 - us_irq0);
+    perf_diag_record_c0(PERF_M_IRQ_TOTAL, irq_cyc);
+    perf_diag_check_deadline(irq_cyc);
+    perf_diag_slot_count_inc();
+    perf_diag_tick_grace();
+#endif
 }
 
 static void abort_pair(int ch0, int ch1) {
@@ -62,6 +152,9 @@ static void configure_tx_channels(audio_dma_t *dma, PIO tx_pio,
     if (block_words == 0u || block_words > AUDIO_DMA_TX_MAX_WORDS) {
         block_words = AUDIO_DMA_TX_MAX_WORDS;
     }
+    dma->tx_pio         = tx_pio;
+    dma->sm_dac_out     = sm_dac_out;
+    dma->sm_dac_inv     = sm_dac_inv;
     dma->tx_block_words = block_words;
     dma->tx_inv_enabled = enable_inv;
 
@@ -155,14 +248,22 @@ static void start_tx_channels(audio_dma_t *dma) {
 
 void audio_dma_start_tx(audio_dma_t *dma, audio_dma_fill_cb_t fill_cb) {
     g_fill_cb = fill_cb;
+    perf_diag_set_reconfig(true);
     prime_tx_buffers(dma);
+    if (dma->tx_pio) {
+        uint32_t sm_mask = (1u << dma->sm_dac_out) |
+                           (dma->tx_inv_enabled ? (1u << dma->sm_dac_inv) : 0u);
+        dma->tx_pio->fdebug = (sm_mask & 0xFu) << PIO_FDEBUG_TXSTALL_LSB;
+    }
     irq_set_exclusive_handler(DMA_IRQ_0, audio_dma_tx_irq_handler);
     irq_set_priority(DMA_IRQ_0, PICO_HIGHEST_IRQ_PRIORITY);
     irq_set_enabled(DMA_IRQ_0, true);
     start_tx_channels(dma);
+    perf_diag_set_reconfig(false);
 }
 
 void audio_dma_stop_tx(audio_dma_t *dma) {
+    perf_diag_set_reconfig(true);
     irq_set_enabled(DMA_IRQ_0, false);
     abort_pair(dma->tx_chan[0], dma->tx_chan[1]);
     abort_pair(dma->tx_inv_chan[0], dma->tx_inv_chan[1]);
@@ -173,8 +274,14 @@ void audio_dma_reconfigure_tx(audio_dma_t *dma, PIO tx_pio,
                               uint32_t block_words, bool enable_inv) {
     configure_tx_channels(dma, tx_pio, sm_dac_out, sm_dac_inv, block_words, enable_inv);
     prime_tx_buffers(dma);
+    if (dma->tx_pio) {
+        uint32_t sm_mask = (1u << dma->sm_dac_out) |
+                           (dma->tx_inv_enabled ? (1u << dma->sm_dac_inv) : 0u);
+        dma->tx_pio->fdebug = (sm_mask & 0xFu) << PIO_FDEBUG_TXSTALL_LSB;
+    }
     irq_set_enabled(DMA_IRQ_0, true);
     start_tx_channels(dma);
+    perf_diag_set_reconfig(false);
 }
 
 uint32_t __not_in_flash_func(audio_dma_rx_level_frames)(const audio_dma_t *dma) {

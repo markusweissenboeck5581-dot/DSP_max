@@ -97,6 +97,64 @@
             "windows": {
                 "command": "${env:USERPROFILE}/.pico-sdk/openocd/0.12.0+dev/openocd.exe"
             }
+        },
+        {
+            "label": "DSPMax: Host Tests (UBSan)",
+            "type": "process",
+            "command": "wsl.exe",
+            "args": [
+                "-d",
+                "Ubuntu",
+                "--",
+                "bash",
+                "tests/run_all_tests.sh"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "group": {
+                "kind": "test",
+                "isDefault": true
+            },
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated"
+            },
+            "problemMatcher": "$gcc"
+        },
+        {
+            "label": "DSPMax: Firmware Release Build",
+            "type": "process",
+            "command": "${userHome}/.pico-sdk/cmake/v4.3.4/bin/cmake",
+            "args": [
+                "--build",
+                "${workspaceFolder}/build",
+                "--config",
+                "Release"
+            ],
+            "group": "build",
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated"
+            },
+            "problemMatcher": "$gcc",
+            "windows": {
+                "command": "${env:USERPROFILE}/.pico-sdk/cmake/v4.3.4/bin/cmake.exe"
+            }
+        },
+        {
+            "label": "DSPMax: Full Validation",
+            "dependsOn": [
+                "DSPMax: Host Tests (UBSan)",
+                "DSPMax: Firmware Release Build"
+            ],
+            "dependsOrder": "sequence",
+            "group": "test",
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated"
+            },
+            "problemMatcher": []
         }
     ]
 }

@@ -32,6 +32,9 @@ typedef struct {
     uint32_t rx_target_frames;  /* Laufzeit-Sollfuellstand (64..2048 Frames) */
     int      tx_chan[2];        /* Verkettete Ping-Pong-Kanaele fuer PIO1 SM0 (DATA+) */
     int      tx_inv_chan[2];    /* Optionale Ping-Pong-Kanaele fuer PIO1 SM1 (!DATA) */
+    PIO      tx_pio;            /* Aktive PIO-Instanz fuer TXSTALL-Diagnose */
+    uint     sm_dac_out;
+    uint     sm_dac_inv;
     bool     tx_inv_enabled;
     uint32_t tx_block_words;    /* Aktive Blockgroesse (7..48 Worte je nach DAC & OSR) */
     uint32_t tx_buf[2][AUDIO_DMA_TX_MAX_WORDS];

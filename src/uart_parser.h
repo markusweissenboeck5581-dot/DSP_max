@@ -22,6 +22,8 @@ typedef enum {
     UART_CMD_BACK,
     UART_CMD_EXIT,
     UART_CMD_STATUS,
+    UART_CMD_PERF,              /* perf: RT-01 real-time diagnostics snapshot */
+    UART_CMD_PERF_RESET,        /* perf reset: reset RT-01 counters cleanly */
     UART_CMD_PINOUT,            /* pinout | pins | gpio: aktive Pico-2- & GPIO-Belegung */
     UART_CMD_LOG,               /* log | events [clear]: Event-/Error-Log anzeigen/loeschen */
     UART_CMD_SAVE_CFG,          /* save: Konfiguration & Poti-Kalibrierung im Flash sichern */

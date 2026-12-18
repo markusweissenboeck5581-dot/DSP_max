@@ -28,6 +28,8 @@ endif()
 # ====================================================================================
 set(PICO_BOARD pico2 CACHE STRING "Board type")
 
+option(DSPMAX_ENABLE_PERF_DIAG "Enable detailed RT-01 real-time cycle profiling" ON)
+
 # Pull in Raspberry Pi Pico SDK (must be before project)
 include(pico_sdk_import.cmake)
 
@@ -52,6 +54,7 @@ add_executable(DSP_max
         src/ui_menu.c
         src/event_log.c
         src/config_store.c
+        src/perf_diag.c
 )
 
 pico_set_program_name(DSP_max "DSP_max")
@@ -81,6 +84,7 @@ target_compile_definitions(DSP_max PRIVATE
         PICO_FLASH_SPI_CLKDIV=5
         PICO_DOUBLE_IN_RAM=1
         PICO_FLOAT_IN_RAM=1
+        DSPMAX_ENABLE_PERF_DIAG=$<BOOL:${DSPMAX_ENABLE_PERF_DIAG}>
         PICO_DEFAULT_UART_TX_PIN=16
         PICO_DEFAULT_UART_RX_PIN=17
 )

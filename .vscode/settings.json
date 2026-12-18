@@ -44,7 +44,8 @@
     "raspberry-pi-pico.cmakePath": "${HOME}/.pico-sdk/cmake/v4.3.4/bin/cmake",
     "raspberry-pi-pico.ninjaPath": "${HOME}/.pico-sdk/ninja/v1.13.2/ninja",
     "python.analysis.extraPaths": [
-        "c:\\Users\\R5600\\.vscode\\extensions\\benpaddlejones.pico-bridge-2.3.46\\emulator\\mock\\typings",
-        "c:\\Users\\R5600\\.vscode\\extensions\\benpaddlejones.pico-bridge-2.3.46\\emulator\\mock\\micropython"
-    ]
+        "c:\\Users\\R5600\\.vscode\\extensions\\benpaddlejones.pico-bridge-2.3.47\\emulator\\mock\\typings",
+        "c:\\Users\\R5600\\.vscode\\extensions\\benpaddlejones.pico-bridge-2.3.47\\emulator\\mock\\micropython"
+    ],
+    "python-envs.defaultEnvManager": "ms-python.python:system"
 }

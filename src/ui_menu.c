@@ -25,6 +25,7 @@
 #include "audio_engine.h"
 #include "event_log.h"
 #include "config_store.h"
+#include "perf_diag.h"
 
 extern char __bss_end__[];
 
@@ -1571,6 +1572,13 @@ static void handle_uart_cmd(const uart_cmd_t *cmd) {
             break;
         case UART_CMD_STATUS:
             print_uart_status();
+            break;
+        case UART_CMD_PERF:
+            perf_diag_print_uart();
+            break;
+        case UART_CMD_PERF_RESET:
+            perf_diag_reset();
+            printf("OK: RT-01 performance stats reset.\n");
             break;
         case UART_CMD_PINOUT:
             print_uart_pinout();
