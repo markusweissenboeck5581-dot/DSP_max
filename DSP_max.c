@@ -84,6 +84,10 @@ static void system_hardware_init(bool use_fallback) {
     gpio_set_function(DSPMAX_I2C_SCL_PIN, GPIO_FUNC_I2C);
     gpio_pull_up(DSPMAX_I2C_SDA_PIN);
     gpio_pull_up(DSPMAX_I2C_SCL_PIN);
+    gpio_set_slew_rate(DSPMAX_I2C_SDA_PIN, GPIO_SLEW_RATE_FAST);
+    gpio_set_slew_rate(DSPMAX_I2C_SCL_PIN, GPIO_SLEW_RATE_FAST);
+    gpio_set_drive_strength(DSPMAX_I2C_SDA_PIN, GPIO_DRIVE_STRENGTH_12MA);
+    gpio_set_drive_strength(DSPMAX_I2C_SCL_PIN, GPIO_DRIVE_STRENGTH_12MA);
 }
 
 static void mute_relay_init_off(void) {

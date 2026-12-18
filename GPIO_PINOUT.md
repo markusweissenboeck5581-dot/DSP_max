@@ -17,8 +17,8 @@ Alle Signale arbeiten ausschließlich mit **3,3 V TTL/CMOS-Logikpegeln** (RP2350
 | **5** | 7 | `DSPMAX_SPDIF_IN_PIN` | S/PDIF Toslink Eingang (3,3 V Empfänger, z. B. TORX141 / PLR135) | IN | Reserviert | Standard-Input |
 | **6** | 9 | `DSPMAX_DAC_OUT_DOL_PIN` | DAC-Ausgang `DOL` / `DATA_L+` / `DL` / `I2S-DATA` | OUT | `PIO1 SM0` | Menü `LIM`: `SLOW` 2 mA · `OFF`: `FAST` 12 mA |
 | **7** | 10 | `DSPMAX_DAC_OUT_DOR_PIN` | DAC-Ausgang `DOR` / `DATA_R+` / `DR` (`DOL + 1`) | OUT | `PIO1 SM0` | Menü `LIM`: `SLOW` 2 mA · `OFF`: `FAST` 12 mA |
-| **8** | 11 | `DSPMAX_I2C_SDA_PIN` | I²C0 `SDA` → SSD1309 128×64 OLED (`0x3C`, 400 kHz) | I/O | `i2c0` | Interner Pull-Up |
-| **9** | 12 | `DSPMAX_I2C_SCL_PIN` | I²C0 `SCL` → SSD1309 128×64 OLED (`0x3C`, 400 kHz) | I/O | `i2c0` | Interner Pull-Up |
+| **8** | 11 | `DSPMAX_I2C_SDA_PIN` | I²C0 `SDA` → SSD1309 128×64 OLED (`0x3C`, 400 kHz) | I/O | `i2c0` | Interner Pull-Up, **fest `FAST` / 12 mA** |
+| **9** | 12 | `DSPMAX_I2C_SCL_PIN` | I²C0 `SCL` → SSD1309 128×64 OLED (`0x3C`, 400 kHz) | I/O | `i2c0` | Interner Pull-Up, **fest `FAST` / 12 mA** |
 | **10** | 14 | `DSPMAX_DEM_OUT1_PIN` | Dual DEM-Oszillator Ausgang 1 (`DEM1`, z. B. TDA1541 #1) | OUT | `PIO2 SM0` | **Fest `SLOW` / 2 mA** |
 | **11** | 15 | `DSPMAX_DEM_OUT2_PIN` | Dual DEM-Oszillator Ausgang 2 (`DEM2`, `DEM1 + 1`, TDA1541 #2) | OUT | `PIO2 SM0` | **Fest `SLOW` / 2 mA** |
 | **12** | 16 | `DSPMAX_MUTE_RELAY_PIN` | Hardware Mute-Relais (HIGH = Freigabe, LOW = Stumm/Boot/Flash) | OUT | GPIO (SIO) | Standard-Output (`false` beim Boot) |
@@ -27,10 +27,10 @@ Alle Signale arbeiten ausschließlich mit **3,3 V TTL/CMOS-Logikpegeln** (RP2350
 | **15** | 20 | `DSPMAX_DAC_OUT_WCKO_PIN` | DAC-Wordclock / Latch `WCKO` / `WS` / `LE` (`BCKO + 1`) | OUT | `PIO1 SM0` | Menü `LIM`: `SLOW` 2 mA · `OFF`: `FAST` 12 mA |
 | **16** | 21 | `DSPMAX_UART_TX_PIN` | USART0 Konsole / CLI `TX` (115200 8N1) | OUT | `uart0` | Standard UART |
 | **17** | 22 | `DSPMAX_UART_RX_PIN` | USART0 Konsole / CLI `RX` (115200 8N1) | IN | `uart0` | Standard UART |
-| **18** | 24 | `DSPMAX_ENC_A_PIN` | Menü-Drehencoder Phase A (gegen GND) | IN | GPIO (SIO) | Interner Pull-Up |
-| **19** | 25 | `DSPMAX_ENC_B_PIN` | Menü-Drehencoder Phase B (gegen GND) | IN | GPIO (SIO) | Interner Pull-Up |
+| **18** | 24 | `DSPMAX_ENC_A_PIN` | Menü-Drehencoder Phase A (gegen GND) | IN | GPIO (SIO) | Interner Pull-Up, **`FAST` / 12 mA (Pad-Max)** |
+| **19** | 25 | `DSPMAX_ENC_B_PIN` | Menü-Drehencoder Phase B (gegen GND) | IN | GPIO (SIO) | Interner Pull-Up, **`FAST` / 12 mA (Pad-Max)** |
 | **20** | 26 | `DSPMAX_EXT_MCLK_GPIN0_PIN` | Externer 3,3 V TTL Dual-TCXO Eingang (`512× Fs_base`, RP2350 `GPIN0`) | IN | `GPIO_FUNC_GPCK` (`GPIN0`, `FC0`) | Interner Pull-Down |
-| **21** | 27 | `DSPMAX_ENC_BTN_PIN` | Menü-Pushbutton (aktiv LOW: kurz = OK/Menü, lang = Zurück/Mute) | IN | GPIO (SIO) | Interner Pull-Up |
+| **21** | 27 | `DSPMAX_ENC_BTN_PIN` | Menü-Pushbutton (aktiv LOW: kurz = OK/Menü, lang = Zurück/Mute) | IN | GPIO (SIO) | Interner Pull-Up, **`FAST` / 12 mA (Pad-Max)** |
 | **22** | 29 | *(frei)* | Nicht belegt (Reserve) | — | — | — |
 | **25** | *(intern)* | `PICO_DEFAULT_LED_PIN` | On-board Status-LED (CPU-Last: 0–10 % alle 2 s, <50 % 1 s, ≥50 % 3×/s) | OUT | GPIO (SIO) | `SLOW` / 2 mA |
 | *(23–24)* | — | *(intern Pico 2)* | Nicht am Header herausgeführt (SMPS Power-Save, VBUS-Sense) | — | Board-intern | — |

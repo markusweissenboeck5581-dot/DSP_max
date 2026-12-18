@@ -46,6 +46,8 @@ static uint8_t           g_pinout_page  = 0u;
 static bool              g_vol_edit_mode    = false;
 static bool              g_vol_dim_active   = false;
 static uint8_t           g_vol_dim_prev_step = DSPMAX_VOL_DEFAULT_STEP;
+static uint8_t           g_siggen_edit_mode  = 0u; /* 0 = nav, 1 = freq, 2 = level */
+static siggen_wave_t     g_siggen_last_wave  = SIGGEN_WAVE_SINE;
 static bool              g_oled_dirty   = true;
 static bool              g_diag_enabled = false;
 static absolute_time_t   g_next_oled_refresh;
@@ -56,7 +58,7 @@ static absolute_time_t   g_next_uart_diag;
  * ============================================================================ */
 static const char *input_name(dspmax_input_source_t s) {
     if (s == DSPMAX_INPUT_SPDIF)  return "S/PDIF";
-    if (s == DSPMAX_INPUT_SIGGEN) return "SigGen (int)";
+    if (s == DSPMAX_INPUT_SIGGEN) return "Signal Gen (int)";
     return "I2S-Slave";
 }
 
@@ -170,8 +172,8 @@ static const char *menu_title(menu_state_t s) {
         case MENU_STATE_AUDIO_OPTS:    return "Audio Opts";
         case MENU_STATE_SAMPLERATE:    return "Sample Rate";
         case MENU_STATE_OSR:           return "Oversampling";
-        case MENU_STATE_SIGGEN:        return "SigGen";
-        case MENU_STATE_SIGGEN_PARAMS: return "SigGen Param";
+        case MENU_STATE_SIGGEN:        return "Signal Generator";
+        case MENU_STATE_SIGGEN_PARAMS: return "SigGen Presets";
         case MENU_STATE_DEM:           return "DEM Clock";
         case MENU_STATE_SLEW:          return "PIO Slew-Rate";
         case MENU_STATE_CLOCKING:      return "Clocking";
@@ -191,8 +193,8 @@ static uint8_t menu_item_count(menu_state_t s) {
         case MENU_STATE_AUDIO_OPTS:    return 13u; /* 5 bits + 2 dither + 3 shaper + clk + mute + Back */
         case MENU_STATE_SAMPLERATE:    return 8u;  /* 6 rates + Auto-Fs + Back */
         case MENU_STATE_OSR:           return 5u;  /* 8x, 4x, 2x, 1x NOS + Back */
-        case MENU_STATE_SIGGEN:        return 10u; /* 7 waves + presets + OFF + Back */
-        case MENU_STATE_SIGGEN_PARAMS: return 10u; /* 9 presets + Back */
+        case MENU_STATE_SIGGEN:        return 7u;  /* State, Wave, Freq, Level, Ch, Presets + Back */
+        case MENU_STATE_SIGGEN_PARAMS: return 14u; /* 13 Presets + Back */
         case MENU_STATE_DEM:           return 9u;  /* OFF, 1/8..3x, Spread-DEM + Back */
         case MENU_STATE_SLEW:          return 3u;  /* OFF, LIM + Back */
         case MENU_STATE_CLOCKING:      return 9u;  /* 7 options + status line + Back */
@@ -207,21 +209,24 @@ static const uint8_t k_osr_factors[4] = { 8u, 4u, 2u, 1u };
 
 typedef struct {
     const char *label;
-    uint8_t     kind; /* 0 = Freq, 1 = Level, 2 = Channel */
+    uint8_t     kind; /* 0 = Freq, 1 = Level */
     float       fval;
-    int         ch;
 } siggen_preset_t;
 
-static const siggen_preset_t k_siggen_presets[9] = {
-    { " Freq 997 Hz",    0u,   997.0f, 0 },
-    { " Freq 1000 Hz",   0u,  1000.0f, 0 },
-    { " Freq 10000 Hz",  0u, 10000.0f, 0 },
-    { " Level -3 dBFS",  1u,    -3.0f, 0 },
-    { " Level -20 dBFS", 1u,   -20.0f, 0 },
-    { " Level -60 dBFS", 1u,   -60.0f, 0 },
-    { " Level -90 dBFS", 1u,   -90.0f, 0 },
-    { " Ch L+R",         2u,     0.0f, SIGGEN_CH_BOTH   },
-    { " Ch L/-R Inv",    2u,     0.0f, SIGGEN_CH_INVERT }
+static const siggen_preset_t k_siggen_presets[13] = {
+    { " Freq 20 Hz",      0u,    20.0f },
+    { " Freq 100 Hz",     0u,   100.0f },
+    { " Freq 440 Hz",     0u,   440.0f },
+    { " Freq 997 Hz",     0u,   997.0f },
+    { " Freq 1000 Hz",    0u,  1000.0f },
+    { " Freq 10000 Hz",   0u, 10000.0f },
+    { " Freq 19000 Hz",   0u, 19000.0f },
+    { " Freq 20000 Hz",   0u, 20000.0f },
+    { " Level 0 dBFS",    1u,     0.0f },
+    { " Level -3 dBFS",   1u,    -3.0f },
+    { " Level -20 dBFS",  1u,   -20.0f },
+    { " Level -60 dBFS",  1u,   -60.0f },
+    { " Level -90 dBFS",  1u,   -90.0f }
 };
 
 static const uint8_t k_word_bits[5] = { 24u, 20u, 18u, 16u, 14u };
@@ -244,7 +249,7 @@ static void menu_item_label(menu_state_t s, uint8_t idx, char *buf, size_t len) 
     switch (s) {
         case MENU_STATE_MAIN: {
             static const char *const k_main[15] = {
-                " Input", " Volume", " SigGen", " Sample Rate",
+                " Input", " Volume", " Signal Generator", " Sample Rate",
                 " Oversampling", " Digital Filter", " Audio Opts", " DAC Mode",
                 " Clocking", " DEM Clock", " PIO Slew", " Pinout P01-40",
                 " Events / Log", " Save Config", " Status"
@@ -260,7 +265,7 @@ static void menu_item_label(menu_state_t s, uint8_t idx, char *buf, size_t len) 
             const bool act = ((idx == 0u && cfg.input_source == DSPMAX_INPUT_I2S_SLAVE) ||
                               (idx == 1u && cfg.input_source == DSPMAX_INPUT_SPDIF) ||
                               (idx == 2u && cfg.input_source == DSPMAX_INPUT_SIGGEN));
-            static const char *const k_in[3] = { "I2S-Slave", "S/PDIF", "SigGen (int)" };
+            static const char *const k_in[3] = { "I2S-Slave", "S/PDIF", "Signal Gen (int)" };
             snprintf(buf, len, "%c%s", act ? '*' : ' ', k_in[idx]);
             break;
         }
@@ -342,15 +347,36 @@ static void menu_item_label(menu_state_t s, uint8_t idx, char *buf, size_t len) 
             break;
         }
         case MENU_STATE_SIGGEN: {
-            if (idx < 7u) {
-                const siggen_wave_t w = (siggen_wave_t)(idx + 1u);
-                const bool act = (cfg.input_source == DSPMAX_INPUT_SIGGEN && sg.wave == w);
-                snprintf(buf, len, "%c%s", act ? '*' : ' ', siggen_wave_short(w));
-            } else if (idx == 7u) {
-                snprintf(buf, len, " > Presets (F/dB)");
-            } else {
-                const bool off = (cfg.input_source != DSPMAX_INPUT_SIGGEN || sg.wave == SIGGEN_WAVE_OFF);
-                snprintf(buf, len, "%cGenerator OFF", off ? '*' : ' ');
+            const bool          sg_on      = (cfg.input_source == DSPMAX_INPUT_SIGGEN &&
+                                              sg.wave != SIGGEN_WAVE_OFF);
+            const siggen_wave_t shown_wave = sg_on ? sg.wave : g_siggen_last_wave;
+            switch (idx) {
+                case 0u:
+                    snprintf(buf, len, "%cState: %s", sg_on ? '*' : ' ', sg_on ? "ON" : "OFF");
+                    break;
+                case 1u:
+                    snprintf(buf, len, " Wave: %s", siggen_wave_short(shown_wave));
+                    break;
+                case 2u:
+                    if (g_siggen_edit_mode == 1u) {
+                        snprintf(buf, len, ">Freq: [%5.0f Hz]", (double)sg.freq_hz);
+                    } else {
+                        snprintf(buf, len, " Freq: %5.0f Hz", (double)sg.freq_hz);
+                    }
+                    break;
+                case 3u:
+                    if (g_siggen_edit_mode == 2u) {
+                        snprintf(buf, len, ">Level: [%4.0f dB]", (double)sg.level_dbfs);
+                    } else {
+                        snprintf(buf, len, " Level: %4.0f dB", (double)sg.level_dbfs);
+                    }
+                    break;
+                case 4u:
+                    snprintf(buf, len, " Channel: %s", siggen_ch_short(sg.channel));
+                    break;
+                default:
+                    snprintf(buf, len, " > Presets (F/dB)");
+                    break;
             }
             break;
         }
@@ -999,11 +1025,12 @@ static void oled_render_now(void) {
  * Zustandsuebergaenge & Aktionsausfuehrung (gemeinsam fuer Encoder & USART)
  * ============================================================================ */
 static void menu_transition(menu_state_t next, bool echo_uart) {
-    g_state         = next;
-    g_cursor        = 0u;
-    g_scroll        = 0u;
-    g_vol_edit_mode = false;
-    g_oled_dirty    = true;
+    g_state            = next;
+    g_cursor           = 0u;
+    g_scroll           = 0u;
+    g_vol_edit_mode    = false;
+    g_siggen_edit_mode = 0u;
+    g_oled_dirty       = true;
     if (echo_uart) {
         print_uart_menu(g_state);
     }
@@ -1278,32 +1305,66 @@ static void menu_activate_item(uint8_t idx, bool echo_uart) {
             break;
         }
 
-        case MENU_STATE_SIGGEN:
-            if (idx < 7u) {
-                const siggen_wave_t w = (siggen_wave_t)(idx + 1u);
-                audio_engine_set_siggen_wave(w);
-                printf("OK: SigGen = %s\n", siggen_wave_short(w));
-                menu_transition(MENU_STATE_MAIN, echo_uart);
-            } else if (idx == 7u) {
+        case MENU_STATE_SIGGEN: {
+            dspmax_runtime_config_t cfg;
+            siggen_config_t         sg;
+            audio_engine_get_config(&cfg);
+            audio_engine_get_siggen_config(&sg);
+            const bool          sg_on      = (cfg.input_source == DSPMAX_INPUT_SIGGEN &&
+                                              sg.wave != SIGGEN_WAVE_OFF);
+            const siggen_wave_t shown_wave = sg_on ? sg.wave : g_siggen_last_wave;
+
+            if (idx == 0u) {
+                if (sg_on) {
+                    g_siggen_last_wave = sg.wave;
+                    audio_engine_set_siggen_wave(SIGGEN_WAVE_OFF);
+                    printf("OK: Signal Generator = OFF (Input = I2S-Slave)\n");
+                } else {
+                    audio_engine_set_siggen_wave(g_siggen_last_wave);
+                    printf("OK: Signal Generator = ON (%s)\n", siggen_wave_short(g_siggen_last_wave));
+                }
+            } else if (idx == 1u) {
+                const siggen_wave_t next = (siggen_wave_t)((((uint8_t)shown_wave) % 7u) + 1u);
+                g_siggen_last_wave = next;
+                if (sg_on) {
+                    audio_engine_set_siggen_wave(next);
+                }
+                printf("OK: SigGen Wave = %s\n", siggen_wave_short(next));
+            } else if (idx == 2u) {
+                if (!echo_uart) {
+                    g_siggen_edit_mode = (g_siggen_edit_mode == 1u) ? 0u : 1u;
+                } else {
+                    printf("SigGen Freq: %.0f Hz - use 'gen freq <Hz>'\n", (double)sg.freq_hz);
+                }
+            } else if (idx == 3u) {
+                if (!echo_uart) {
+                    g_siggen_edit_mode = (g_siggen_edit_mode == 2u) ? 0u : 2u;
+                } else {
+                    printf("SigGen Level: %.1f dBFS - use 'gen level <dBFS>'\n", (double)sg.level_dbfs);
+                }
+            } else if (idx == 4u) {
+                const siggen_channel_t next = (siggen_channel_t)(((uint8_t)sg.channel + 1u) % 4u);
+                audio_engine_set_siggen_channel(next);
+                printf("OK: SigGen Ch = %s\n", siggen_ch_short(next));
+            } else if (idx == 5u) {
                 menu_transition(MENU_STATE_SIGGEN_PARAMS, echo_uart);
-            } else {
-                audio_engine_set_siggen_wave(SIGGEN_WAVE_OFF);
-                printf("OK: SigGen = OFF (Input = I2S-Slave)\n");
-                menu_transition(MENU_STATE_MAIN, echo_uart);
+                break;
+            }
+            g_oled_dirty = true;
+            if (echo_uart) {
+                print_uart_menu(MENU_STATE_SIGGEN);
             }
             break;
+        }
 
         case MENU_STATE_SIGGEN_PARAMS: {
             const siggen_preset_t *p = &k_siggen_presets[idx];
             if (p->kind == 0u) {
                 audio_engine_set_siggen_freq(p->fval);
                 printf("OK: SigGen Freq = %.0f Hz\n", (double)p->fval);
-            } else if (p->kind == 1u) {
+            } else {
                 audio_engine_set_siggen_level_db(p->fval);
                 printf("OK: SigGen Level = %.0f dBFS\n", (double)p->fval);
-            } else {
-                audio_engine_set_siggen_channel((siggen_channel_t)p->ch);
-                printf("OK: SigGen Ch = %s\n", siggen_ch_short((siggen_channel_t)p->ch));
             }
             menu_transition(MENU_STATE_SIGGEN, echo_uart);
             break;
@@ -1451,6 +1512,28 @@ static void handle_encoder_event(rotary_event_t ev) {
         } else if (ev == ENC_EVENT_PRESS_SHORT || ev == ENC_EVENT_PRESS_LONG) {
             g_vol_edit_mode = false;
             g_oled_dirty    = true;
+        }
+        return;
+    }
+
+    if (g_state == MENU_STATE_SIGGEN && g_siggen_edit_mode != 0u) {
+        if (ev == ENC_EVENT_CW || ev == ENC_EVENT_CCW) {
+            siggen_config_t sg;
+            audio_engine_get_siggen_config(&sg);
+            const bool cw = (ev == ENC_EVENT_CW);
+            if (g_siggen_edit_mode == 1u) {
+                const float f    = sg.freq_hz;
+                const float step = (f < 100.0f)   ? 10.0f  :
+                                   (f < 1000.0f)  ? 50.0f  :
+                                   (f < 10000.0f) ? 250.0f : 500.0f;
+                audio_engine_set_siggen_freq(f + (cw ? step : -step));
+            } else {
+                audio_engine_set_siggen_level_db(sg.level_dbfs + (cw ? 1.0f : -1.0f));
+            }
+            g_oled_dirty = true;
+        } else if (ev == ENC_EVENT_PRESS_SHORT || ev == ENC_EVENT_PRESS_LONG) {
+            g_siggen_edit_mode = 0u;
+            g_oled_dirty       = true;
         }
         return;
     }
@@ -1695,6 +1778,9 @@ static void handle_uart_cmd(const uart_cmd_t *cmd) {
             printf("OK: Diagnostics log = %s\n", g_diag_enabled ? "ON" : "OFF");
             break;
         case UART_CMD_GEN_WAVE:
+            if (cmd->arg.gen_wave != SIGGEN_WAVE_OFF) {
+                g_siggen_last_wave = cmd->arg.gen_wave;
+            }
             audio_engine_set_siggen_wave(cmd->arg.gen_wave);
             printf("OK: SigGen = %s\n", siggen_wave_short(cmd->arg.gen_wave));
             g_oled_dirty = true;
@@ -1736,6 +1822,7 @@ void ui_menu_init(ssd1309_t *oled, rotary_encoder_t *enc,
     g_scroll             = 0u;
     g_home_page          = 0u;
     g_vol_edit_mode      = false;
+    g_siggen_edit_mode   = 0u;
     g_oled_dirty         = true;
     g_next_oled_refresh  = make_timeout_time_ms(250);
     g_next_uart_diag     = make_timeout_time_ms(2000);

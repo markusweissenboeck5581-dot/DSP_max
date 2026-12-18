@@ -66,6 +66,12 @@ void rotary_encoder_init(rotary_encoder_t *enc, uint pin_a, uint pin_b, uint pin
     gpio_pull_up(pin_a);
     gpio_pull_up(pin_b);
     gpio_pull_up(pin_btn);
+    gpio_set_slew_rate(pin_a, GPIO_SLEW_RATE_FAST);
+    gpio_set_slew_rate(pin_b, GPIO_SLEW_RATE_FAST);
+    gpio_set_slew_rate(pin_btn, GPIO_SLEW_RATE_FAST);
+    gpio_set_drive_strength(pin_a, GPIO_DRIVE_STRENGTH_12MA);
+    gpio_set_drive_strength(pin_b, GPIO_DRIVE_STRENGTH_12MA);
+    gpio_set_drive_strength(pin_btn, GPIO_DRIVE_STRENGTH_12MA);
 
     enc->ab_state        = read_ab(enc);
     enc->btn_raw_last    = !gpio_get(pin_btn);

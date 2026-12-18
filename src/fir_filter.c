@@ -357,9 +357,25 @@ void dspmax_filter_design_init(void) {
 
 /* ============================================================================
  * 64-Bit-Akkumulator Echtzeit-Kern (Q3.29 x Q2.30 -> int64_t, 1-Takt SMLAL)
+ *
+ * Festkomma-Semantik (C11 / ARM Cortex-M33 / Zweierkomplement):
+ *   1. Arithmetischer Rechts-Shift (>> auf negativem signed int32_t/int64_t):
+ *      - C11 laesst das Ergebnis bei negativen Operanden implementationsabhaengig,
+ *        GCC/Clang/ARMv8-M garantieren jedoch Zweierkomplement-Arithmetic-Shift
+ *        (Abrundung Richtung -unendlich, z. B. (-1) >> 1 == -1).
+ *   2. Rundung (Round-Half-Toward-+Infinity):
+ *      - (acc + (1LL << 29)) >> 30 bzw. (shaped + d_q32 + (1LL << 31)) >> 32
+ *        addiert jeweils 0,5 LSB vor dem Floor-Right-Shift.
+ *   3. Ueberlauf- & Saettigungsgrenzen:
+ *      - Stufe 1 arbeitet auf x_q29 = in_sample_32 >> 2 in [-2^29, +2^29 - 1];
+ *        daher gilt |x[i] + x[len-1-i]| <= 2^30 < INT32_MAX (kein int32-Ueberlauf).
+ *      - Stufe 1 SHARP/SLOW haben L1 > 2 (3,139 / 2,369), weshalb |s1| > 2^30
+ *        erreichen kann. Stufe 2 und 3 nutzen daher hb_interp2_wide() ohne 32-Bit-
+ *        Paarsumme (zwei 32x32->64 SMLAL-Befehle, |acc| <= 4,66e18 << INT64_MAX).
+ *      - q59_to_q29() saettigt symmetrisch auf [-2147483647, +2147483647].
  * ============================================================================ */
 static inline int32_t q59_to_q29(int64_t acc) {
-    int64_t r = (acc + (1LL << 29)) >> 30;
+    int64_t r = (acc + (INT64_C(1) << 29)) >> 30;
     if (r >  2147483647LL) r =  2147483647LL;
     if (r < -2147483647LL) r = -2147483647LL;
     return (int32_t)r;
@@ -372,6 +388,7 @@ static inline void hb_push(int32_t *buf, uint32_t *pos, uint32_t hist_len, int32
     *pos = p;
 }
 
+/* Stufe-1 Half-Band mit 32-Bit-Symmetriefaltung: nur zulaessig fuer |x| <= 2^29 */
 static inline void hb_interp2(const int32_t *buf, uint32_t pos, const int32_t *e,
                               uint32_t len, uint32_t center,
                               int32_t *y0, int32_t *y1) {
@@ -382,6 +399,24 @@ static inline void hb_interp2(const int32_t *buf, uint32_t pos, const int32_t *e
     for (uint32_t i = 0u; i < half; ++i) {
         const int32_t sum = x[i] + x[len - 1u - i];
         acc += (int64_t)e[i] * (int64_t)sum;
+    }
+
+    *y0 = q59_to_q29(acc);
+    *y1 = x[center];
+}
+
+/* Stufe-2/3 Half-Band ohne 32-Bit-Vorsumme: sicher fuer vollen int32-Bereich */
+static inline void hb_interp2_wide(const int32_t *buf, uint32_t pos, const int32_t *e,
+                                   uint32_t len, uint32_t center,
+                                   int32_t *y0, int32_t *y1) {
+    const int32_t *x    = &buf[pos];
+    const uint32_t half = len >> 1;
+    int64_t acc = 0;
+
+    for (uint32_t i = 0u; i < half; ++i) {
+        const int32_t ei = e[i];
+        acc += (int64_t)ei * (int64_t)x[i];
+        acc += (int64_t)ei * (int64_t)x[len - 1u - i];
     }
 
     *y0 = q59_to_q29(acc);
@@ -447,7 +482,13 @@ static inline int32_t __not_in_flash_func(apply_smooth_volume_q29)(dspmax_channe
                                                                    int32_t sample_q29,
                                                                    int32_t target_q31,
                                                                    int32_t alpha_q31) {
+    if (target_q31 < 0) target_q31 = 0;
+    if (alpha_q31 < 0)  alpha_q31  = 0;
+
     int32_t g = ch->vol_gain_q31;
+    if (g < 0) {
+        g = 0;
+    }
     if (g != target_q31) {
         int32_t diff = target_q31 - g;
         int32_t step = (int32_t)(((int64_t)diff * (int64_t)alpha_q31) >> 31);
@@ -502,7 +543,7 @@ int32_t __not_in_flash_func(dspmax_quantize_dither)(dspmax_channel_state_t *ch,
     const int64_t q_max_i = fs_i - 1;
     const int64_t q_min_i = -fs_i;
     const int64_t scale   = fs_i - (int64_t)lsb_margin_u;
-    const int64_t v_q32   = ((int64_t)sample_q29 * scale) << 3;
+    const int64_t v_q32   = (int64_t)sample_q29 * scale * INT64_C(8);
 
     const int64_t d_q32 = eff_dither
                               ? ((int64_t)(int32_t)prng_next_u32(&ch->prng_state) +
@@ -518,13 +559,13 @@ int32_t __not_in_flash_func(dspmax_quantize_dither)(dspmax_channel_state_t *ch,
                  ((ch->ns_err2_q32 >> 16) * FIR_NS2_C2_Q16);
     }
 
-    int64_t qi = (shaped + d_q32 + (1LL << 31)) >> 32;
+    int64_t qi = (shaped + d_q32 + (INT64_C(1) << 31)) >> 32;
     if (qi > q_max_i) qi = q_max_i;
     if (qi < q_min_i) qi = q_min_i;
 
     if (eff_shaper != DSPMAX_SHAPER_OFF) {
-        int64_t err_q32 = (qi << 32) - shaped;
-        const int64_t max_err_q32 = (2LL << 32);
+        int64_t err_q32 = qi * INT64_C(4294967296) - shaped;
+        const int64_t max_err_q32 = (INT64_C(2) << 32);
         if (err_q32 >  max_err_q32) err_q32 =  max_err_q32;
         if (err_q32 < -max_err_q32) err_q32 = -max_err_q32;
         ch->ns_err2_q32 = ch->ns_err1_q32;
@@ -599,7 +640,8 @@ void __not_in_flash_func(dspmax_process_sample)(dspmax_channel_state_t *ch,
     int32_t s2[4];
     for (uint32_t i = 0u; i < 2u; ++i) {
         hb_push(ch->s2, &ch->s2_pos, FIR_S2_HIST, s1[i]);
-        hb_interp2(ch->s2, ch->s2_pos, g_q_s2, g_hb_s2.len, g_hb_s2.center, &s2[2u * i], &s2[2u * i + 1u]);
+        hb_interp2_wide(ch->s2, ch->s2_pos, g_q_s2, g_hb_s2.len, g_hb_s2.center,
+                        &s2[2u * i], &s2[2u * i + 1u]);
     }
 
     if (osr == DSPMAX_OSR_4X) {
@@ -614,7 +656,7 @@ void __not_in_flash_func(dspmax_process_sample)(dspmax_channel_state_t *ch,
     for (uint32_t i = 0u; i < 4u; ++i) {
         int32_t q0, q1;
         hb_push(ch->s3, &ch->s3_pos, FIR_S3_HIST, s2[i]);
-        hb_interp2(ch->s3, ch->s3_pos, g_q_s3, g_hb_s3.len, g_hb_s3.center, &q0, &q1);
+        hb_interp2_wide(ch->s3, ch->s3_pos, g_q_s3, g_hb_s3.len, g_hb_s3.center, &q0, &q1);
         const int32_t y0 = apply_smooth_volume_q29(ch, q0, target_gain_q31, gain_alpha_q31);
         const int32_t y1 = apply_smooth_volume_q29(ch, q1, target_gain_q31, gain_alpha_q31);
         out_samples[2u * i]      = dspmax_quantize_dither(ch, y0, bits, dither, shaper, osr);
