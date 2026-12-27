@@ -8,8 +8,8 @@ DSPMax is a real-time, ultra-low-latency (`< 4 ms`) digital audio processor insp
 
 ## Key Features
 
-- **Fixed-point 3-Stage FIR Engine:** 3 selectable filter profiles (up to 255 taps in Stage 1 + 43-tap Stage 2 + 23-tap Stage 3), dual-core parallel processing (Core 0 = Left, Core 1 = Right).
-- **Configurable De-Jittering RX FIFO (`< 4 ms` to `48 ms`):** 32 KB hardware-aligned SRAM ring buffer (`4096` stereo frames) with live-selectable target depth (`64 / 128 / 256 / 1024 / 2048` frames). Default `64` frames keeps total input-to-DAC latency between **0.71 ms (192 kHz)** and **3.25 ms (44.1 kHz, 255-tap Sharp)**.
+- **Fixed-point 3-Stage FIR Engine:** 2 selectable filter profiles (up to 351 taps in Stage 1 + 43-tap Stage 2 + 23-tap Stage 3), dual-core parallel processing (Core 0 = Left, Core 1 = Right).
+- **Configurable De-Jittering RX FIFO (`< 4 ms` to `48 ms`):** 32 KB hardware-aligned SRAM ring buffer (`4096` stereo frames) with live-selectable target depth (`64 / 128 / 256 / 1024 / 2048` frames). Default `64` frames keeps total input-to-DAC latency between **0.71 ms (192 kHz)** and **3.79 ms (44.1 kHz, 351-tap Reference)**.
 - **6 Input Sample Rates & Auto-Detection:** `44.1 / 48 / 88.2 / 96 / 176.4 / 192 kHz` with hardware `LRCLK` period measurement (`PIO2 SM1`) and adaptive oversampling (`8× / 4× / 2× / 1× NOS`) targeting `352.8 / 384 kHz`.
 - **Flexible Clocking (`INT PLL` Default / `AUTO` / `EXT TCXO`):** Defaults to internal **12 MHz XOSC → 381 MHz** PLL + Soft-VCXO (zero external oscillators required). Optional Dual-TCXO (`22.5792 / 24.5760 MHz`, break-before-make OE, hardware `FC0` verification on `GPIN0`, hardware `clk_gpout0 = GPIN0/2` MCLK) remains selectable via menu/CLI, along with VCXO bandwidth (`Slow / Normal / Fast`) and switchable `MCLK` output (`GPIO 13`).
 - **9 Live-Selectable DAC Output Formats:** Burr-Brown 24/20/18/16-bit Right-Justified, Philips TDA1387 Dual-Mono Balanced I²S (`+L/!L` on `GP16`, `+R/!R` on `GP17`, up to 8× OSR), Philips TDA1541 (Simultaneous, Dual-Mono Balanced `DATA` & `!DATA`, Sony CXD1244S Overlap-Staggered 8Fs), and Philips TDA1540 (14-bit Simultaneous) with exact integer PIO dividers and atomic cross-PIO sync (`PIO0–PIO2`).
@@ -48,19 +48,23 @@ Internal 64-bit Signal Generator        ─┼─► 32 KB SRAM De-Jitter Ring (
 
 ## Filter profiles
 
-The OLED and UART offer three FIR profiles. Stage 1 uses Q3.29 samples,
+The OLED and UART offer two FIR profiles. Stage 1 uses Q3.29 samples,
 Q2.30 coefficients and 64-bit accumulators. The tap count describes the
 first stage only. Stages 2 and 3 are shared.
 
 | Menu | UART | Taps | MACs per input sample per channel | When to use it |
 | --- | --- | ---: | ---: | --- |
-| 1 | `filter sharp` | 255 | 64 | Default. Linear phase, flat response to 20 kHz and strong image rejection. |
-| 2 | `filter slow` | 63 | 16 | Shorter linear-phase impulse and lower CPU cost, with weaker image rejection. |
-| 3 | `filter min_sharp` | 96 | 96 | Minimum phase. Earlier impulse peak with frequency-dependent delay. |
+| 1 | `filter reference` | 351 / 255 | 88 / 64 | Default. Symmetric linear phase for constant group delay. |
+| 2 | `filter audiophile` | 224 / 96 | 224 / 96 | Minimum-phase design for an early impulse peak with frequency-dependent delay. |
+
+The first number applies to 8x (normally 44.1/48 kHz), the second to 2x/4x.
+At 44.1 kHz the target passband ends at 20 kHz and the first image starts
+at 24.1 kHz. The longer Reference filter adds 24 input samples of delay.
+Legacy UART names `sharp` and `min_sharp` still select the corresponding profiles.
 
 Use `osr 1` for NOS. The FIR selection is remembered until oversampling resumes.
 Volume and quantization still apply. Legacy NOS settings select 1x and retain
-Sharp for subsequent oversampling. Other retired profiles fall back to Sharp.
+Reference for subsequent oversampling. Retired profiles including Slow fall back to Reference.
 The firmware does not rewrite saved settings until you issue `save`.
 Retired FIR designs are compiled only by historical host tests using
 `DSPMAX_TEST_LEGACY_FIR`. Firmware builds initialize only the three active
@@ -123,7 +127,7 @@ All signals are **3.3 V logic only**. See [`GPIO_PINOUT.md`](GPIO_PINOUT.md) for
 ```text
 menu | back | exit | help | status | pinout | log | save | factory
 input  <i2s | spdif | siggen>
-filter <sharp | slow | min_sharp>
+filter <reference | audiophile>
 osr    <8 | 4 | 2 | 1>
 dac    <bb24 | bb20 | bb18 | bb16 | tda1387 | tda1541_sim | tda1541_bal | tda1540 | tda1541_staggered>
 bits   <14 | 16 | 18 | 20 | 24>
@@ -147,9 +151,9 @@ gen    freq <Hz> | gen level <dBFS> | gen ch <both | left | right | invert>
 
 ## Latency & RP2350 Resource Budget
 
-| Input Rate | OSR → Output | Worst-Case Latency (`SHARP` 255T) | Target Clock / CPU Load (`@ 381 MHz`) |
+| Input Rate | OSR → Output | Estimated Latency (Reference) | Target Clock / CPU Load (`@ 381 MHz`) |
 | :--- | :--- | :---: | :---: |
-| `44.1 / 48 kHz` | `8×` → `352.8 / 384 kHz` | **3.25 / 2.98 ms** | *Pending HW measurement (~24% more headroom vs. 307.2 MHz)* |
+| `44.1 / 48 kHz` | `8×` → `352.8 / 384 kHz` | **3.79 / 3.48 ms** | *Pending HW measurement (~24% more headroom vs. 307.2 MHz)* |
 | `88.2 / 96 kHz` | `4×` → `352.8 / 384 kHz` | **1.61 / 1.48 ms** | *Pending HW measurement* |
 | `176.4 / 192 kHz` | `2×` → `352.8 / 384 kHz` | **0.77 / 0.71 ms** | *Pending HW measurement* |
 

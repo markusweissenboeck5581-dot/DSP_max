@@ -11,7 +11,7 @@
 /* ============================================================================
  * Three-stage fixed-point FIR with 64-bit accumulators and noise shaping.
  *
- *   Stage 1 (1x -> 2x): Linear Sharp, Linear Slow or Minimum Phase Sharp.
+ *   Stage 1 (1x -> 2x): Reference or Audiophile.
  *   Stufe 2 (2x -> 4x): 43-Tap Half-Band (YSF210B-Klasse, >120 dB)
  *   Stufe 3 (4x -> 8x): 23-Tap Half-Band (YSF210B-Klasse, >120 dB)
  * ============================================================================ */
@@ -23,7 +23,10 @@
 #define FIR_S3_TAPS            23u  /* 4*5  + 3 (YSF210B: 21-order) */
 
 #define FIR_HB_HIST(taps)      (((taps) + 1u) / 2u)
-#define FIR_S1_HIST            FIR_HB_HIST(FIR_S1_SHARP_TAPS) /* 128 Samples */
+/* Longer first stage at 8x (44.1/48 kHz), shared mirrored delay line. */
+#define FIR_REF_8X_TAPS        351u
+#define FIR_AUDIO_8X_TAPS      224u
+#define FIR_S1_HIST            FIR_HB_HIST(FIR_REF_8X_TAPS)
 #define FIR_S2_HIST            FIR_HB_HIST(FIR_S2_TAPS)       /*  22 Samples */
 #define FIR_S3_HIST            FIR_HB_HIST(FIR_S3_TAPS)       /*  12 Samples */
 

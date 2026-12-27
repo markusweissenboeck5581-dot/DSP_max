@@ -5,16 +5,20 @@
 #include "uart_parser.c"
 
 int main(void) {
-    const unsigned ids[] = {0, 1, 3};
-    const char *commands[] = {"filter sharp", "filter slow", "filter min_sharp"};
-    assert(FILTER_PROFILE_COUNT == 3);
+    const unsigned ids[] = {0, 3};
+    const char *commands[] = {"filter reference", "filter audiophile"};
+    assert(FILTER_PROFILE_COUNT == 2);
     uart_cmd_t cmd;
     for (unsigned i = 0; i < FILTER_PROFILE_COUNT; ++i) {
         parse_line(commands[i], &cmd);
         assert(cmd.id == UART_CMD_SET_FILTER && cmd.arg.filter_mode == ids[i]);
         assert(filter_profiles[i].id == ids[i]);
     }
-    const char *removed[] = {"apod", "apodizing", "min_slow", "sd_slow", "mp_slow",
+    parse_line("filter sharp", &cmd);
+    assert(cmd.id == UART_CMD_SET_FILTER && cmd.arg.filter_mode == DSPMAX_FILTER_SHARP);
+    parse_line("filter min_sharp", &cmd);
+    assert(cmd.id == UART_CMD_SET_FILTER && cmd.arg.filter_mode == DSPMAX_FILTER_MIN_SHARP);
+    const char *removed[] = {"slow", "apod", "apodizing", "min_slow", "sd_slow", "mp_slow",
                              "low_disp", "ld", "super_slow", "sslow", "nos"};
     for (unsigned i = 0; i < sizeof(removed)/sizeof(removed[0]); ++i) {
         char line[64];
@@ -30,7 +34,7 @@ int main(void) {
         cfg.osr_factor = 4;
         cfg.sample_rate_hz = 96000;
         filter_restore(&cfg);
-        assert(cfg.filter_mode == ((id == 1 || id == 3) ? id : 0));
+        assert(cfg.filter_mode == ((id == 3) ? id : 0));
         assert(cfg.osr_factor == (id == 7 ? 1 : 4));
         assert(cfg.sample_rate_hz == 96000);
     }

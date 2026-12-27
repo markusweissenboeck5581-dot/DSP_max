@@ -15,9 +15,8 @@ typedef struct {
 } filter_profile_t;
 
 static const filter_profile_t filter_profiles[] = {
-    {DSPMAX_FILTER_SHARP,     "sharp",     "Lin Sharp 255T"},
-    {DSPMAX_FILTER_SLOW,      "slow",      "Lin Slow 63T"},
-    {DSPMAX_FILTER_MIN_SHARP, "min_sharp", "MinPh Sharp 96T"}
+    {DSPMAX_FILTER_SHARP,     "reference",  "Reference"},
+    {DSPMAX_FILTER_MIN_SHARP, "audiophile", "Audiophile"}
 };
 #define FILTER_PROFILE_COUNT (sizeof(filter_profiles) / sizeof(filter_profiles[0]))
 

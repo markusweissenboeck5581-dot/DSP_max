@@ -7,7 +7,7 @@
  * Befehlsarchitektur (Case-Insensitive, Leerzeichen-getrennt):
  *   menu | back | exit | help | status
  *   input  <i2s | spdif | siggen>
- *   filter <sharp | slow | min_sharp>
+ *   filter <reference | audiophile>
  *   osr    <1 | 2 | 4 | 8>
  *   dac    <bb24 | bb20 | bb18 | bb16 | tda1387 | tda1541_sim | tda1541_bal | tda1540 | tda1541_staggered>
  *   bits   <14 | 16 | 18 | 20 | 24>
@@ -352,8 +352,9 @@ static void parse_line(const char *line, uart_cmd_t *cmd) {
         return;
     }
     if (strcmp(tok1, "filter") == 0) {
-        if (strcmp(tok2, "sd_sharp") == 0 || strcmp(tok2, "mp_fast") == 0)
-            tok2 = "min_sharp";
+        if (strcmp(tok2, "sharp") == 0) tok2 = "reference";
+        if (strcmp(tok2, "min_sharp") == 0 || strcmp(tok2, "sd_sharp") == 0 ||
+            strcmp(tok2, "mp_fast") == 0) tok2 = "audiophile";
         for (size_t i = 0; i < FILTER_PROFILE_COUNT; ++i) {
             if (strcmp(tok2, filter_profiles[i].command) == 0) {
                 cmd->id = UART_CMD_SET_FILTER;
@@ -543,7 +544,7 @@ void uart_parser_print_help(void) {
     printf("  log | events                 : Show event / error log\n");
     printf("  save | factory               : Save config to Flash / factory reset\n");
     printf("  input  <i2s|spdif|siggen>    : Select audio input source\n");
-    printf("  filter <sharp|slow|min_sharp>\n");
+    printf("  filter <reference|audiophile>\n");
     printf("                               : Select digital filter profile\n");
     printf("  osr    <8|4|2|1>             : Oversampling factor (8x, 4x, 2x, 1x NOS)\n");
     printf("  dac    <bb24|bb20|bb18|bb16|tda1387|tda1541_sim|tda1541_bal|tda1540|tda1541_staggered>\n");

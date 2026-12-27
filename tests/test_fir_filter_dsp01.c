@@ -181,7 +181,10 @@ static void ref_process(ref_ch_t *ch, int32_t in_32, const dspmax_runtime_config
             ref_sym_poly2(ch->s1, ch->s1_pos, g_q0_apod, g_q1_apod, g_sym_apod.len, &s1[0], &s1[1]);
             break;
         case DSPMAX_FILTER_MIN_SHARP:
-            ref_poly2(ch->s1, ch->s1_pos, g_q0_min_sharp, g_q1_min_sharp, g_p2_min_sharp.len, &s1[0], &s1[1]);
+            if (cfg->osr_factor == 8)
+                ref_poly2(ch->s1, ch->s1_pos, g_audio8_even, g_audio8_odd, 112, &s1[0], &s1[1]);
+            else
+                ref_poly2(ch->s1, ch->s1_pos, g_q0_min_sharp, g_q1_min_sharp, g_p2_min_sharp.len, &s1[0], &s1[1]);
             break;
         case DSPMAX_FILTER_MIN_SLOW:
             ref_poly2(ch->s1, ch->s1_pos, g_q0_min_slow, g_q1_min_slow, g_p2_min_slow.len, &s1[0], &s1[1]);
@@ -193,7 +196,10 @@ static void ref_process(ref_ch_t *ch, int32_t in_32, const dspmax_runtime_config
             ref_poly2(ch->s1, ch->s1_pos, g_q0_super_slow, g_q1_super_slow, g_p2_super_slow.len, &s1[0], &s1[1]);
             break;
         default:
-            ref_hb(ch->s1, ch->s1_pos, g_q_s1_sharp, g_hb_s1_sharp.len, g_hb_s1_sharp.center, &s1[0], &s1[1]);
+            if (cfg->osr_factor == 8)
+                ref_hb(ch->s1, ch->s1_pos, g_ref8, 176, 87, &s1[0], &s1[1]);
+            else
+                ref_hb(ch->s1, ch->s1_pos, g_q_s1_sharp, g_hb_s1_sharp.len, g_hb_s1_sharp.center, &s1[0], &s1[1]);
             break;
     }
     if (cfg->osr_factor == DSPMAX_OSR_2X) {
@@ -291,6 +297,9 @@ int main(void) {
     dspmax_filter_design_init();
     printf("=== DSPMax DSP-01 Host Verification ===\n");
 
+    check_l1_bound("REF8", g_ref8, 176, 1u << 29);
+    check_l1_bound("AUDIO8_E", g_audio8_even, 112, 1u << 29);
+    check_l1_bound("AUDIO8_O", g_audio8_odd, 112, 1u << 29);
     check_l1_bound("S1_SHARP",      g_q_s1_sharp,    FIR_HB_HIST(FIR_S1_SHARP_TAPS), 1u << 29);
     check_l1_bound("S1_SLOW",       g_q_s1_slow,     FIR_HB_HIST(FIR_S1_SLOW_TAPS),  1u << 29);
     check_l1_bound("S1_APOD_E0",    g_q0_apod,       FIR_HB_HIST(FIR_S1_APOD_TAPS),  1u << 29);

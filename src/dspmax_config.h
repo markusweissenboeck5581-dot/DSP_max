@@ -155,13 +155,13 @@ static inline uint32_t dspmax_period_44_q8(uint32_t sys_hz) {
 /* --- Soft-VCXO PI Controller Limits --- */
 #define DSPMAX_VCXO_MAX_PPM         1000.0f
 
-/* Persistent IDs, never menu indices. Only 0, 1 and 3 select FIR profiles.
+/* Persistent IDs, never menu indices. Only 0 and 3 select FIR profiles.
  * Other IDs are reserved for migration and historical host tests. */
 typedef enum {
-    DSPMAX_FILTER_SHARP      = 0, /* [1] Linear Phase Sharp      (255 Taps, PMD100 / YSF210B) */
+    DSPMAX_FILTER_SHARP      = 0, /* Reference */
     DSPMAX_FILTER_SLOW       = 1, /* [2] Linear Phase Slow       (63 Taps, AK4191 / ES9039) */
     DSPMAX_FILTER_APODIZING  = 2, /* [3] Linear Phase Apodizing  (127 Taps, ES9039PRO) */
-    DSPMAX_FILTER_MIN_SHARP  = 3, /* [4] Short Delay Sharp (MP)  (96 Taps, AK4191 / ES9039) */
+    DSPMAX_FILTER_MIN_SHARP  = 3, /* Audiophile */
     DSPMAX_FILTER_MIN_SLOW   = 4, /* [5] Short Delay Slow  (MP)  (48 Taps, AK4191 / ES9039) */
     DSPMAX_FILTER_LOW_DISP   = 5, /* [6] Low Dispersion Short D. (64 Taps, AK4191 / ES9039) */
     DSPMAX_FILTER_SUPER_SLOW = 6, /* [7] Super Slow Roll-off     (8 Taps / 7 aktiv, AK4191 Velvet) */

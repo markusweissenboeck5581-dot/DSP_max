@@ -27,8 +27,13 @@
 #define FIR_Q30_SCALE   1073741824.0    /* 2^30 (Koeffizienten Q2.30, Bereich [-2, +2)) */
 
 /* --- Q2.30 Echtzeit-Koeffizientenspeicher (1-Takt Cortex-M33 SMLAL, 64-Bit Akkumulator) --- */
+static int32_t g_ref8[FIR_S1_HIST];
+static int32_t g_audio8_even[FIR_AUDIO_8X_TAPS / 2u];
+static int32_t g_audio8_odd[FIR_AUDIO_8X_TAPS / 2u];
 static int32_t g_q_s1_sharp[FIR_HB_HIST(FIR_S1_SHARP_TAPS)];
+#ifdef DSPMAX_TEST_LEGACY_FIR
 static int32_t g_q_s1_slow[FIR_HB_HIST(FIR_S1_SLOW_TAPS)];
+#endif
 static int32_t g_q0_min_sharp[FIR_S1_MIN_SHARP_TAPS / 2u];
 static int32_t g_q1_min_sharp[FIR_S1_MIN_SHARP_TAPS / 2u];
 static int32_t g_q_s2[FIR_S2_HIST];
@@ -59,7 +64,9 @@ typedef struct {
 
 /* Boot-time coefficient design buffers. */
 static double g_e_s1_sharp[FIR_HB_HIST(FIR_S1_SHARP_TAPS)];
+#ifdef DSPMAX_TEST_LEGACY_FIR
 static double g_e_s1_slow[FIR_HB_HIST(FIR_S1_SLOW_TAPS)];
+#endif
 
 
 static double g_e0_min_sharp[FIR_S1_MIN_SHARP_TAPS / 2u];
@@ -69,7 +76,9 @@ static double g_e_s2[FIR_S2_HIST];
 static double g_e_s3[FIR_S3_HIST];
 
 static hb_coeffs_t        g_hb_s1_sharp;
+#ifdef DSPMAX_TEST_LEGACY_FIR
 static hb_coeffs_t        g_hb_s1_slow;
+#endif
 static hb_coeffs_t        g_hb_s2;
 static hb_coeffs_t        g_hb_s3;
 
@@ -215,7 +224,7 @@ static void design_cepstrum_phase(uint32_t taps, double fc_2x, double beta,
                                   double *e0, double *e1, poly2_coeffs_t *out) {
     static double re[DESIGN_FFT_N];
     static double im[DESIGN_FFT_N];
-    static double proto[FIR_S1_MIN_SHARP_TAPS];
+    static double proto[FIR_AUDIO_8X_TAPS];
 
     design_linear_lp(proto, taps, fc_2x, beta);
 
@@ -263,21 +272,39 @@ static void design_cepstrum_phase(uint32_t taps, double fc_2x, double beta,
 #endif
 
 void dspmax_filter_design_init(void) {
-    /* 1. Linear Phase Sharp (255 Taps) & Slow (63 Taps) */
+    /* Design once at boot. Reuse scratch space after quantizing the half-band. */
+    static double scratch[FIR_AUDIO_8X_TAPS];
+    hb_coeffs_t hb;
+    poly2_coeffs_t mp;
+    _Static_assert(FIR_AUDIO_8X_TAPS >= FIR_S1_HIST, "half-band scratch");
+    _Static_assert(FIR_AUDIO_8X_TAPS / 2u <= FIR_S1_HIST, "polyphase history");
+    design_halfband(scratch, FIR_REF_8X_TAPS, 17.0, &hb);
+    convert_to_q30(scratch, g_ref8, hb.len);
+    design_cepstrum_phase(FIR_AUDIO_8X_TAPS, 0.247, 15.0, 1.0, 0u,
+                          scratch, scratch + FIR_AUDIO_8X_TAPS / 2u, &mp);
+    convert_to_q30(mp.e0, g_audio8_even, mp.len);
+    convert_to_q30(mp.e1, g_audio8_odd, mp.len);
+
+    /* Compact profiles for 2x and 4x. */
     design_halfband(g_e_s1_sharp, FIR_S1_SHARP_TAPS, 12.0, &g_hb_s1_sharp);
+#ifdef DSPMAX_TEST_LEGACY_FIR
     design_halfband(g_e_s1_slow,  FIR_S1_SLOW_TAPS,  8.0,  &g_hb_s1_slow);
+#endif
 
     /* Minimum Phase Sharp */
     design_cepstrum_phase(FIR_S1_MIN_SHARP_TAPS, 0.240, 10.5, 1.0, 0u,
                           g_e0_min_sharp, g_e1_min_sharp, &g_p2_min_sharp);
 
     /* Shared stages 2 and 3. */
-    design_halfband(g_e_s2, FIR_S2_TAPS, 11.0, &g_hb_s2);
-    design_halfband(g_e_s3, FIR_S3_TAPS, 10.5, &g_hb_s3);
+    /* Kaiser windows optimized over the original input band (0..Fs/2). */
+    design_halfband(g_e_s2, FIR_S2_TAPS, 16.5, &g_hb_s2);
+    design_halfband(g_e_s3, FIR_S3_TAPS, 13.0, &g_hb_s3);
 
     /* Convert to Q2.30. */
     convert_to_q30(g_e_s1_sharp,    g_q_s1_sharp,    FIR_HB_HIST(FIR_S1_SHARP_TAPS));
+#ifdef DSPMAX_TEST_LEGACY_FIR
     convert_to_q30(g_e_s1_slow,     g_q_s1_slow,     FIR_HB_HIST(FIR_S1_SLOW_TAPS));
+#endif
     convert_to_q30(g_e0_min_sharp,  g_q0_min_sharp,  FIR_S1_MIN_SHARP_TAPS / 2u);
     convert_to_q30(g_e1_min_sharp,  g_q1_min_sharp,  FIR_S1_MIN_SHARP_TAPS / 2u);
     convert_to_q30(g_e_s2,          g_q_s2,          FIR_S2_HIST);
@@ -522,10 +549,10 @@ void __not_in_flash_func(dspmax_process_sample)(dspmax_channel_state_t *ch,
     hb_push(ch->s1, &ch->s1_pos, FIR_S1_HIST, x_q29);
 
     switch (cfg->filter_mode) {
+#ifdef DSPMAX_TEST_LEGACY_FIR
         case DSPMAX_FILTER_SLOW:
             hb_interp2(ch->s1, ch->s1_pos, HB_PARAMS(g_q_s1_slow), &s1[0], &s1[1]);
             break;
-#ifdef DSPMAX_TEST_LEGACY_FIR
         case DSPMAX_FILTER_APODIZING:
             sym_poly2_interp2(ch->s1, ch->s1_pos, g_q0_apod, g_q1_apod, BRANCH_LEN(g_q0_apod), &s1[0], &s1[1]);
             break;
@@ -540,11 +567,18 @@ void __not_in_flash_func(dspmax_process_sample)(dspmax_channel_state_t *ch,
             break;
 #endif
         case DSPMAX_FILTER_MIN_SHARP:
-            poly2_interp2(ch->s1, ch->s1_pos, g_q0_min_sharp, g_q1_min_sharp, BRANCH_LEN(g_q0_min_sharp), &s1[0], &s1[1]);
+            if (osr == DSPMAX_OSR_8X)
+                poly2_interp2(ch->s1, ch->s1_pos, g_audio8_even, g_audio8_odd,
+                              BRANCH_LEN(g_audio8_even), &s1[0], &s1[1]);
+            else
+                poly2_interp2(ch->s1, ch->s1_pos, g_q0_min_sharp, g_q1_min_sharp, BRANCH_LEN(g_q0_min_sharp), &s1[0], &s1[1]);
             break;
         case DSPMAX_FILTER_SHARP:
         default:
-            hb_interp2(ch->s1, ch->s1_pos, HB_PARAMS(g_q_s1_sharp), &s1[0], &s1[1]);
+            if (osr == DSPMAX_OSR_8X)
+                hb_interp2(ch->s1, ch->s1_pos, HB_PARAMS(g_ref8), &s1[0], &s1[1]);
+            else
+                hb_interp2(ch->s1, ch->s1_pos, HB_PARAMS(g_q_s1_sharp), &s1[0], &s1[1]);
             break;
     }
 
@@ -592,10 +626,14 @@ float dspmax_filter_group_delay_samples(dspmax_filter_mode_t mode, uint8_t osr_f
 
     float delay;
     switch (mode) {
+#ifdef DSPMAX_TEST_LEGACY_FIR
         case DSPMAX_FILTER_SLOW:      delay = (FIR_S1_SLOW_TAPS - 1u) / 4.0f; break;
+#endif
         case DSPMAX_FILTER_MIN_SHARP: delay = 5.0f / 2.0f; break;
         case DSPMAX_FILTER_SHARP:
-        default:                      delay = (FIR_S1_SHARP_TAPS - 1u) / 4.0f; break;
+        default:
+            delay = ((osr_factor == DSPMAX_OSR_8X ? FIR_REF_8X_TAPS : FIR_S1_SHARP_TAPS) - 1u) / 4.0f;
+            break;
     }
     if (osr_factor >= DSPMAX_OSR_4X) delay += (FIR_S2_TAPS - 1u) / 8.0f;
     if (osr_factor >= DSPMAX_OSR_8X) delay += (FIR_S3_TAPS - 1u) / 16.0f;

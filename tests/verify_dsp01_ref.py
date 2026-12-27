@@ -169,8 +169,8 @@ def synthesize_all():
     e0_msl, e1_msl = design_cepstrum_phase(48, 0.225, 7.5, 1.0, 0)
     e0_ld, e1_ld = design_cepstrum_phase(64, 0.232, 9.0, 0.55, 6)
     e0_ss, e1_ss = split_polyphase2([0.0, 0.04, 0.21, 0.50, 0.21, 0.04, 0.0, 0.0], 8, 4)
-    e_s2, c_s2 = design_halfband(43, 11.0)
-    e_s3, c_s3 = design_halfband(23, 10.5)
+    e_s2, c_s2 = design_halfband(43, 16.5)
+    e_s3, c_s3 = design_halfband(23, 13.0)
     return {
         "q_s1_sharp": (convert_to_q30(e_s1_sharp), c_sharp),
         "q_s1_slow": (convert_to_q30(e_s1_slow), c_slow),
