@@ -5,11 +5,11 @@
 ; DSPMax - Sony CXD1244S / Bram Jacobse Overlap-Staggered 8Fs I2S (2x TDA1541A)
 ;
 ; Architektur (Sony DAS-R1 / CXD1244S 8Fs-I2S-Modus, 4 DACs = 2x TDA1541A):
-;   - TDA1541A #1 (Links):  DATA <- DATAL (GPIO 6), BCK (GPIO 14), WS (GPIO 15)
+;   - TDA1541A #1 (Links):  DATA <- DATAL (GPIO 16), BCK (GPIO 14), WS (GPIO 15)
 ;       WS=0 -> interner DAC A wandelt L[2n]   (gerade OSR-Samples, 4x Fs)
 ;       WS=1 -> interner DAC B wandelt L[2n+1] (ungerade OSR-Samples, 180 deg)
 ;       Analogausgaenge AOL + AOR von Chip 1 werden zum linken Kanal summiert.
-;   - TDA1541A #2 (Rechts): DATA <- DATAR (GPIO 7), BCK (GPIO 14), WS (GPIO 15)
+;   - TDA1541A #2 (Rechts): DATA <- DATAR (GPIO 17), BCK (GPIO 14), WS (GPIO 15)
 ;       Analogausgaenge AOL + AOR von Chip 2 werden zum rechten Kanal summiert.
 ;
 ; Takte & Format (exakt wie Sony CXD1244S Datenblatt):

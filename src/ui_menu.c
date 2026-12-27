@@ -750,86 +750,86 @@ static void print_uart_pinout(void) {
     const bool is_44k     = (tcxo_family_for_fs(cfg.sample_rate_hz) == DSPMAX_CLK_FAMILY_44K);
     const float mclk_mhz  = is_44k ? 11.2896f : 12.2880f;
 
-    const char *gp6_fn  = "DOL (Left Data)";
-    const char *gp7_fn  = "DOR (Right Data)";
+    const char *left_fn  = "DOL (Left Data)";
+    const char *right_fn  = "DOR (Right Data)";
     const char *gp14_fn = "BCKO (Bit Clock)";
     const char *gp15_fn = "WCKO / LE";
 
     if (cfg.dac_mode == DSPMAX_DAC_TDA1387_BAL) {
-        gp6_fn  = "DATA_L (+L / !L I2S)";
-        gp7_fn  = "DATA_R (+R / !R I2S)";
+        left_fn  = "DATA_L (+L / !L I2S)";
+        right_fn  = "DATA_R (+R / !R I2S)";
         gp14_fn = "BCK (32*OSR*Fs)";
         gp15_fn = "WS (OSR*Fs)";
     } else if (cfg.dac_mode == DSPMAX_DAC_TDA1541_SIM) {
-        gp6_fn  = "DATA_L (16b OffBin)";
-        gp7_fn  = "DATA_R (16b OffBin)";
+        left_fn  = "DATA_L (16b OffBin)";
+        right_fn  = "DATA_R (16b OffBin)";
         gp14_fn = "BCK";
         gp15_fn = "LE (Latch Enable)";
     } else if (cfg.dac_mode == DSPMAX_DAC_TDA1541_SIM_BAL) {
-        gp6_fn  = "+DATA_L (16b OffBin)";
-        gp7_fn  = "+DATA_R (16b OffBin)";
+        left_fn  = "+DATA_L (16b OffBin)";
+        right_fn  = "+DATA_R (16b OffBin)";
         gp14_fn = "BCK";
         gp15_fn = "LE (Latch Enable)";
     } else if (cfg.dac_mode == DSPMAX_DAC_TDA1541_STAG) {
-        gp6_fn  = "DATA_L (Staggered)";
-        gp7_fn  = "DATA_R (Staggered)";
+        left_fn  = "DATA_L (Staggered)";
+        right_fn  = "DATA_R (Staggered)";
         gp14_fn = "BCK";
         gp15_fn = "LE (Latch Enable)";
     } else if (cfg.dac_mode == DSPMAX_DAC_TDA1540) {
-        gp6_fn  = "DATA_L (14b OffBin)";
-        gp7_fn  = "DATA_R (14b OffBin)";
+        left_fn  = "DATA_L (14b OffBin)";
+        right_fn  = "DATA_R (14b OffBin)";
         gp14_fn = "CL (Bit Clock)";
         gp15_fn = "LE (Latch Enable)";
     }
 
     printf("\n=== DSPMax Pico 2 Pinout [%s] ===\n", dac_short(cfg.dac_mode));
     printf("  -- DAC Output --\n");
-    printf("  P09 | GP6  : %s\n", gp6_fn);
-    printf("  P10 | GP7  : %s\n", gp7_fn);
+    printf("  P21 | GP16 : %s\n", left_fn);
+    printf("  P22 | GP17 : %s\n", right_fn);
     printf("  P19 | GP14 : %s\n", gp14_fn);
     printf("  P20 | GP15 : %s\n", gp15_fn);
     printf("  P17 | GP13 : MCLK OUT (%.4f MHz) [%s]\n",
            (double)mclk_mhz, cfg.mclk_out_enabled ? "ON" : "OFF");
-    printf("  P11 | GP8  : %s\n", bal_4pin   ? "!DATA_L (Balanced Inv)" : "UNUSED (LOW)");
-    printf("  P12 | GP9  : %s\n", bal_4pin   ? "!DATA_R (Balanced Inv)" : "UNUSED (LOW)");
-    printf("  P14 | GP10 : %s\n", dem_active ? "DEM Clock A (TDA1541)"  : "DEM A (OFF)");
-    printf("  P15 | GP11 : %s\n", dem_active ? "DEM Clock B (TDA1541)"  : "DEM B (OFF)");
+    printf("  P24 | GP18 : %s\n", bal_4pin   ? "!DATA_L (Balanced Inv)" : "UNUSED (LOW)");
+    printf("  P25 | GP19 : %s\n", bal_4pin   ? "!DATA_R (Balanced Inv)" : "UNUSED (LOW)");
+    printf("  P11 | GP8  : %s\n", dem_active ? "DEM Clock A (TDA1541)"  : "DEM A (OFF)");
+    printf("  P12 | GP9  : %s\n", dem_active ? "DEM Clock B (TDA1541)"  : "DEM B (OFF)");
     printf("  -- Audio Input & Dual-TCXO --\n");
-    printf("  P05 | GP3  : I2S DATA IN (Slave)\n");
-    printf("  P06 | GP4  : I2S BCK IN\n");
-    printf("  P07 | GP5  : I2S LRCLK IN (+Auto-Fs)\n");
-    printf("  P04 | GP2  : S/PDIF RX (reserved)\n");
+    printf("  P14 | GP10 : I2S DATA IN (Slave)\n");
+    printf("  P15 | GP11 : I2S BCK IN\n");
+    printf("  P16 | GP12 : I2S LRCLK IN (+Auto-Fs)\n");
+    printf("  P10 | GP7  : S/PDIF RX (reserved)\n");
     if (cfg.clk_source == DSPMAX_CLK_SRC_INTERNAL) {
-        printf("  P25 | GP19 : TCXO 44.1k OE [OFF (INT PLL)]\n");
-        printf("  P27 | GP21 : TCXO 48.0k OE [OFF (INT PLL)]\n");
+        printf("  P27 | GP21 : TCXO 44.1k OE [OFF (INT PLL)]\n");
+        printf("  P29 | GP22 : TCXO 48.0k OE [OFF (INT PLL)]\n");
         printf("  P26 | GP20 : EXT MCLK IN (GPIN0) [UNUSED - INT PLL]\n");
     } else {
-        printf("  P25 | GP19 : TCXO 44.1k OE (22.5792M) [%s]\n", is_44k ? "ACTIVE" : "OFF");
-        printf("  P27 | GP21 : TCXO 48.0k OE (24.5760M) [%s]\n", is_44k ? "OFF" : "ACTIVE");
+        printf("  P27 | GP21 : TCXO 44.1k OE (22.5792M) [%s]\n", is_44k ? "ACTIVE" : "OFF");
+        printf("  P29 | GP22 : TCXO 48.0k OE (24.5760M) [%s]\n", is_44k ? "OFF" : "ACTIVE");
         printf("  P26 | GP20 : EXT MCLK IN (GPIN0) [%s]\n",
                st.ext_tcxo_detected ? "OK" : "no signal -> Int-PLL");
     }
     printf("  -- Controls & Interfaces --\n");
 #ifdef DSPMAX_SSD1322
-    printf("  P21 | GP16 : OLED SDIN (3SPI)\n  P22 | GP17 : OLED SCLK\n");
+    printf("  P06 | GP4  : OLED SDIN (3SPI)\n  P07 | GP5  : OLED SCLK\n");
 #else
-    printf("  P21 | GP16 : OLED I2C0 SDA (0x3C)\n");
-    printf("  P22 | GP17 : OLED I2C0 SCL\n");
+    printf("  P06 | GP4  : OLED I2C0 SDA (0x3C)\n");
+    printf("  P07 | GP5  : OLED I2C0 SCL\n");
 #endif
     printf("  P01 | GP0  : UART0 TX (115200 8N1)\n");
     printf("  P02 | GP1  : UART0 RX\n");
     printf("  P31 | GP26 : Encoder A\n");
     printf("  P32 | GP27 : Encoder B\n");
-    printf("  P29 | GP22 : Encoder Pushbutton\n");
-    printf("  P33 | GP28 : Volume Pot 10k lin (ADC2) [%s]\n",
+    printf("  P05 | GP3  : Encoder Pushbutton\n");
+    printf("  P34 | GP28 : Volume Pot 10k lin (ADC2) [%s]\n",
            cfg.vol_pot_enabled ? "ON" : "OFF (Encoder only)");
     printf("  -- Relay / Spare / Board / Power --\n");
-    printf("  P16 | GP12 : Hardware Mute Relay [%s]\n",
+    printf("  P04 | GP2  : Hardware Mute Relay [%s]\n",
            st.relay_on ? "ON (HIGH)" : "MUTE (LOW)");
 #ifdef DSPMAX_SSD1322
-    printf("  P24 | GP18 : OLED RESET# (CS# grounded)\n");
+    printf("  P09 | GP6  : OLED RESET# (CS# grounded)\n");
 #else
-    printf("  P24 | GP18 : FREE (25/26 header GPIOs used)\n");
+    printf("  P09 | GP6  : FREE (25/26 header GPIOs used)\n");
 #endif
     printf("  INT | GP25 : On-board LED (CPU load heartbeat)\n");
     printf("  GND : P03, P08, P13, P18, P23, P28, P33(AGND), P38\n");
@@ -859,33 +859,33 @@ static void oled_render_pinout(void) {
         if (cfg.dac_mode == DSPMAX_DAC_TDA1387_BAL) {
             const float bck_mhz = (float)(out_fs * 32u) / 1000000.0f;
             const float ws_khz  = (float)out_fs / 1000.0f;
-            snprintf(dyn[0], sizeof(dyn[0]), "P09 GP6 :DATA_L +/!");
-            snprintf(dyn[1], sizeof(dyn[1]), "P10 GP7 :DATA_R +/!");
+            snprintf(dyn[0], sizeof(dyn[0]), "P21 GP16:DATA_L +/!");
+            snprintf(dyn[1], sizeof(dyn[1]), "P22 GP17:DATA_R +/!");
             snprintf(dyn[2], sizeof(dyn[2]), "P19 GP14:BCK %.2fM", (double)bck_mhz);
             snprintf(dyn[3], sizeof(dyn[3]), "P20 GP15:WS %.1fk",  (double)ws_khz);
             snprintf(dyn[4], sizeof(dyn[4]), "P17 GP13:%s", mclk_lbl);
         } else if (bal_4pin) {
-            snprintf(dyn[0], sizeof(dyn[0]), "P09/10  :+DATA L/R");
-            snprintf(dyn[1], sizeof(dyn[1]), "P11/12  :!DATA L/R");
+            snprintf(dyn[0], sizeof(dyn[0]), "P21/22  :+DATA L/R");
+            snprintf(dyn[1], sizeof(dyn[1]), "P24/25  :!DATA L/R");
             snprintf(dyn[2], sizeof(dyn[2]), "P19/20  :BCK / LE");
-            snprintf(dyn[3], sizeof(dyn[3]), "P14/15  :DEM %s", dem_active ? "A/B ON" : "OFF");
+            snprintf(dyn[3], sizeof(dyn[3]), "P11/12  :DEM %s", dem_active ? "A/B ON" : "OFF");
             snprintf(dyn[4], sizeof(dyn[4]), "P17 GP13:%s", mclk_lbl);
         } else if (cfg.dac_mode == DSPMAX_DAC_TDA1541_SIM ||
                    cfg.dac_mode == DSPMAX_DAC_TDA1541_STAG) {
-            snprintf(dyn[0], sizeof(dyn[0]), "P09/10  :DATA L / R");
+            snprintf(dyn[0], sizeof(dyn[0]), "P21/22  :DATA L / R");
             snprintf(dyn[1], sizeof(dyn[1]), "P19 GP14:BCK");
             snprintf(dyn[2], sizeof(dyn[2]), "P20 GP15:LE");
-            snprintf(dyn[3], sizeof(dyn[3]), "P14/15  :DEM %s", dem_active ? "A/B ON" : "OFF");
+            snprintf(dyn[3], sizeof(dyn[3]), "P11/12  :DEM %s", dem_active ? "A/B ON" : "OFF");
             snprintf(dyn[4], sizeof(dyn[4]), "P17 GP13:%s", mclk_lbl);
         } else if (cfg.dac_mode == DSPMAX_DAC_TDA1540) {
-            snprintf(dyn[0], sizeof(dyn[0]), "P09/10  :DATA L/R 14");
+            snprintf(dyn[0], sizeof(dyn[0]), "P21/22  :DATA L/R 14");
             snprintf(dyn[1], sizeof(dyn[1]), "P19 GP14:CL (BCK)");
             snprintf(dyn[2], sizeof(dyn[2]), "P20 GP15:LE");
             snprintf(dyn[3], sizeof(dyn[3]), "P17 GP13:%s", mclk_lbl);
-            snprintf(dyn[4], sizeof(dyn[4]), "P14/15  :DEM %s", dem_active ? "ON" : "OFF");
+            snprintf(dyn[4], sizeof(dyn[4]), "P11/12  :DEM %s", dem_active ? "ON" : "OFF");
         } else {
-            snprintf(dyn[0], sizeof(dyn[0]), "P09 GP6 :DOL (%ub)", (unsigned)cfg.output_bits);
-            snprintf(dyn[1], sizeof(dyn[1]), "P10 GP7 :DOR (%ub)", (unsigned)cfg.output_bits);
+            snprintf(dyn[0], sizeof(dyn[0]), "P21 GP16:DOL (%ub)", (unsigned)cfg.output_bits);
+            snprintf(dyn[1], sizeof(dyn[1]), "P22 GP17:DOR (%ub)", (unsigned)cfg.output_bits);
             snprintf(dyn[2], sizeof(dyn[2]), "P19 GP14:BCKO (%ux)", (unsigned)cfg.osr_factor);
             snprintf(dyn[3], sizeof(dyn[3]), "P20 GP15:WCKO / LE");
             snprintf(dyn[4], sizeof(dyn[4]), "P17 GP13:%s", mclk_lbl);
@@ -894,15 +894,15 @@ static void oled_render_pinout(void) {
     } else if (g_pinout_page == 1u) {
         const bool is_i2s = (cfg.input_source == DSPMAX_INPUT_I2S_SLAVE);
         snprintf(hdr, sizeof(hdr), "PIN 2/5: IN & CLK");
-        snprintf(dyn[0], sizeof(dyn[0]), "P05/06  :%cI2S D/BCK", is_i2s ? '*' : ' ');
-        snprintf(dyn[1], sizeof(dyn[1]), "P07 GP5 :%cI2S LRCLK", is_i2s ? '*' : ' ');
-        snprintf(dyn[2], sizeof(dyn[2]), "P04 GP2 :%cSPDIF res",
+        snprintf(dyn[0], sizeof(dyn[0]), "P14/15  :%cI2S D/BCK", is_i2s ? '*' : ' ');
+        snprintf(dyn[1], sizeof(dyn[1]), "P16 GP12:%cI2S LRCLK", is_i2s ? '*' : ' ');
+        snprintf(dyn[2], sizeof(dyn[2]), "P10 GP7 :%cSPDIF res",
                  (cfg.input_source == DSPMAX_INPUT_SPDIF) ? '*' : ' ');
         if (cfg.clk_source == DSPMAX_CLK_SRC_INTERNAL) {
-            snprintf(dyn[3], sizeof(dyn[3]), "P25/27  :TCXO OFF");
+            snprintf(dyn[3], sizeof(dyn[3]), "P27/29  :TCXO OFF");
             snprintf(dyn[4], sizeof(dyn[4]), "P26 GP20:UNUSED(PLL)");
         } else {
-            snprintf(dyn[3], sizeof(dyn[3]), "P25/27  :TCXO %s", is_44k ? "*44/48" : "44/*48");
+            snprintf(dyn[3], sizeof(dyn[3]), "P27/29  :TCXO %s", is_44k ? "*44/48" : "44/*48");
             snprintf(dyn[4], sizeof(dyn[4]), "P26 GP20:EXT MCLK %s",
                      st.ext_tcxo_detected ? "OK" : "--");
         }
@@ -910,25 +910,25 @@ static void oled_render_pinout(void) {
     } else if (g_pinout_page == 2u) {
         snprintf(hdr, sizeof(hdr), "PIN 3/5: UI & CTRL");
 #ifdef DSPMAX_SSD1322
-        rows[0] = "P21/22  :OLED DIN/CK";
+        rows[0] = "P06/07  :OLED DIN/CK";
 #else
-        rows[0] = "P21/22  :OLED SDA/SC";
+        rows[0] = "P06/07  :OLED SDA/SC";
 #endif
         rows[1] = "P01/02  :UART TX/RX";
         rows[2] = "P31/32  :ENC A / B";
-        rows[3] = "P29 GP22:ENC BUTTON";
-        snprintf(dyn[4], sizeof(dyn[4]), "P33 GP28:%s",
+        rows[3] = "P05 GP3 :ENC BUTTON";
+        snprintf(dyn[4], sizeof(dyn[4]), "P34 GP28:%s",
                  cfg.vol_pot_enabled ? "POT ADC2 ON" : "POT OFF(ENC)");
         rows[4] = dyn[4];
     } else if (g_pinout_page == 3u) {
         snprintf(hdr, sizeof(hdr), "PIN 4/5: AUX & RELAY");
-        snprintf(dyn[0], sizeof(dyn[0]), "P16 GP12:RELAY %s", st.relay_on ? "ON" : "MUTE");
-        snprintf(dyn[1], sizeof(dyn[1]), "P14/15  :DEM %s", dem_active ? "ACTIVE" : "OFF");
-        snprintf(dyn[2], sizeof(dyn[2]), "P11/12  :!D %s",  bal_4pin   ? "ACTIVE" : "OFF");
+        snprintf(dyn[0], sizeof(dyn[0]), "P04 GP2 :RELAY %s", st.relay_on ? "ON" : "MUTE");
+        snprintf(dyn[1], sizeof(dyn[1]), "P11/12  :DEM %s", dem_active ? "ACTIVE" : "OFF");
+        snprintf(dyn[2], sizeof(dyn[2]), "P24/25  :!D %s",  bal_4pin   ? "ACTIVE" : "OFF");
 #ifdef DSPMAX_SSD1322
-        snprintf(dyn[3], sizeof(dyn[3]), "P24 GP18:OLED RESET");
+        snprintf(dyn[3], sizeof(dyn[3]), "P09 GP6 :OLED RESET");
 #else
-        snprintf(dyn[3], sizeof(dyn[3]), "P24 GP18:FREE (SPARE)");
+        snprintf(dyn[3], sizeof(dyn[3]), "P09 GP6 :FREE (SPARE)");
 #endif
         snprintf(dyn[4], sizeof(dyn[4]), "INT GP25:LED CPU LOAD");
         for (uint8_t i = 0u; i < 5u; ++i) rows[i] = dyn[i];

@@ -17,8 +17,8 @@
 ;         ISR = (bits - 2), Y = (latch_cycles - 2).
 ;
 ; Pins:
-;   OUT  pin 0 : DOL  (GPIO 6)      SIDE pin 0 : BCKO (GPIO 14)
-;   OUT  pin 1 : DOR  (GPIO 7)      SIDE pin 1 : WCKO (GPIO 15)
+;   OUT  pin 0 : DOL  (GPIO 16)      SIDE pin 0 : BCKO (GPIO 14)
+;   OUT  pin 1 : DOR  (GPIO 17)      SIDE pin 1 : WCKO (GPIO 15)
 ; =============================================================================
 
 .program dac_out_burrbrown

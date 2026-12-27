@@ -16,8 +16,8 @@
  *     Serienwiderstaende (22-33 Ohm) den 3,3V-TTL-Taktbus zu GPIO 20 (GPIN0)
  *     sowie zur externen Reclocking-Stufe nahe den DACs.
  *   - Umschaltung erfolgt zwingend Break-Before-Make ueber Tri-State OE-Pins:
- *       GPIO 19 : TCXO_44K_OE (22,5792 MHz -> 44,1 / 88,2 / 176,4 kHz)
- *       GPIO 21 : TCXO_48K_OE (24,5760 MHz -> 48,0 / 96,0 / 192,0 kHz)
+ *       GPIO 21 : TCXO_44K_OE (22,5792 MHz -> 44,1 / 88,2 / 176,4 kHz)
+ *       GPIO 22 : TCXO_48K_OE (24,5760 MHz -> 48,0 / 96,0 / 192,0 kHz)
  *   - Bei aktivem externem TCXO kann RP2350 clk_gpout0 (GPIO 13) direkt mit
  *     ganzzahligem Hardware-Teiler /2 (256x Fs_base = 11,2896 / 12,2880 MHz)
  *     aus GPIN0 gespeist werden (0 PLL-/PIO-/Fractional-Jitter).

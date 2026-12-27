@@ -5,10 +5,10 @@
 ; DSPMax - Philips TDA1387 Dual-Mono Balanced I2S Ausgang (16 Bit, bis 8x OSR)
 ;
 ; Architektur (2x TDA1387 im echten Dual-Mono-Differentialbetrieb):
-;   - TDA1387 #1 (Links):  DATA <- DATA_L (GPIO 6), BCK (GPIO 14), WS (GPIO 15)
+;   - TDA1387 #1 (Links):  DATA <- DATA_L (GPIO 16), BCK (GPIO 14), WS (GPIO 15)
 ;       WS=0 -> +L (16 Bit Two's Complement) -> AOL
 ;       WS=1 -> !L (16 Bit bit-invertiert)   -> AOR
-;   - TDA1387 #2 (Rechts): DATA <- DATA_R (GPIO 7), BCK (GPIO 14), WS (GPIO 15)
+;   - TDA1387 #2 (Rechts): DATA <- DATA_R (GPIO 17), BCK (GPIO 14), WS (GPIO 15)
 ;       WS=0 -> +R (16 Bit Two's Complement) -> AOL
 ;       WS=1 -> !R (16 Bit bit-invertiert)   -> AOR
 ;

@@ -26,7 +26,7 @@ typedef struct {
     bool                hw_mclk_active;
     bool                rx_locked;
     bool                muted;
-    bool                relay_on;           /* Hardware-Mute-Relais (GP12) freigegeben */
+    bool                relay_on;           /* Hardware-Mute-Relais (GP2) freigegeben */
     uint32_t            measured_tcxo_khz;  /* FC0-Messwert an GPIN0 (0 = kein TCXO) */
     uint8_t             cpu_load_pct;       /* Gemessene DSP-Auslastung (0..100 %, 250 ms Fenster) */
 } audio_engine_status_t;

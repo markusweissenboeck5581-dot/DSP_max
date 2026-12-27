@@ -8,9 +8,9 @@
  *   1. VREG 1,25 V, QMI-Flash-Teiler /5 im RAM (76,2 MHz), System-PLL 381 MHz
  *      (1524 MHz VCO / 4, aus 12-MHz-XOSC), UART0 (GPIO 0/1), I2C0 (400 kHz)
  *      + automatisches Watchdog-Rueckfallprofil (307,2 MHz @ 1,20 V, QMI /4)
- *   2. Mute-Relais (GPIO 12) sofort LOW, Watchdog-Ursache sichern,
+ *   2. Mute-Relais (GPIO 2) sofort LOW, Watchdog-Ursache sichern,
  *      Boot-Watchdog (8 s) aktivieren
- *   3. OLED (I2C or 3SPI), Encoder (GPIO 26/27/22), 10k-Poti (GPIO 28 / ADC2)
+ *   3. OLED (I2C or 3SPI), Encoder (GPIO 26/27/3), 10k-Poti (GPIO 28 / ADC2)
  *   4. Optionaler Factory-Reset (Encoder-Taster 3 s beim Einschalten halten)
  *   5. Flash-Konfiguration laden (CRC32) oder Defaults
  *   6. Audio-Engine (PIO0/1/2, DMA_IRQ_0 + Core 1 im SRAM); GPIO 20 = EXT MCLK (GPIN0)
