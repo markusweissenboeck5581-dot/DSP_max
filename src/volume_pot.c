@@ -69,18 +69,14 @@ void volume_pot_init(volume_pot_t *pot, uint gpio_pin, uint adc_channel) {
     pot->cal_min_raw = VOL_POT_DEFAULT_MIN_RAW;
     pot->cal_max_raw = VOL_POT_DEFAULT_MAX_RAW;
     pot->curve_gamma = 1.0f;
-    pot->enabled     = true;
+    pot->enabled     = false;
     pot->filter_mode = (uint8_t)DSPMAX_POT_FLT_STEEP;
 
     adc_init();
     adc_gpio_init(gpio_pin);
 
-    const float initial    = read_adc_avg(adc_channel);
-    pot->ema_raw           = initial;
-    pot->ema2_raw          = initial;
-    pot->last_reported_raw = initial;
-    pot->current_step      = raw_to_step(pot, initial);
-    pot->next_poll_ms      = to_ms_since_boot(get_absolute_time()) + VOL_POT_POLL_MS;
+    /* Sample the wiper on enable, after loading any saved calibration. */
+    pot->current_step      = DSPMAX_VOL_DEFAULT_STEP;
     pot->initialized       = true;
 }
 

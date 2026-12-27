@@ -735,14 +735,16 @@ static void load_and_init_dac_pio(dspmax_dac_mode_t mode, uint32_t fs_hz, uint8_
     float base_mclk_div;
     float base_dac_div;
 
-    if (sys_hz == 381000000u &&
+    const uint32_t period_q8 = dspmax_period_44_q8(sys_hz);
+    if (period_q8 != 0u &&
         tcxo_family_for_fs(fs_hz) == DSPMAX_CLK_FAMILY_44K &&
         osr_fs_hz > 0u) {
-        /* 381 MHz @ 44,1-kHz-Familie: kohaerente 1080 Systemtakte/Sample @ 352,8 kHz
-         * (-62,988 ppm: DAC div = 18 / 27 / 16,875 / 33,75; MCLK div = 16,875) */
+        /* Common nominal period in clk_sys cycles at 8x. All DAC and MCLK
+         * divisors fit PIO 16.8 exactly. 512 MHz gives -1.953 ppm. */
+        const float period = (float)period_q8 / 256.0f;
         const float osr_scale = 352800.0f / (float)osr_fs_hz;
-        base_mclk_div = 16.875f;
-        base_dac_div  = (1080.0f / (float)dac_cyc) * osr_scale;
+        base_mclk_div = period / 64.0f;
+        base_dac_div  = (period / (float)dac_cyc) * osr_scale;
     } else {
         base_mclk_div = clk_sys_hz / (2.0f * (float)mclk_hz);
         base_dac_div  = clk_sys_hz / ((float)dac_cyc * (float)osr_fs_hz);

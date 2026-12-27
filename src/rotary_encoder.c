@@ -42,10 +42,10 @@ static bool __not_in_flash_func(enc_timer_cb)(repeating_timer_t *rt) {
 
         if (enc->quarter_steps >= 4) {
             enc->quarter_steps = 0;
-            enc->detent_accum--;
+            enc->detent_accum++; /* Clockwise on the wired GP26/GP27 encoder. */
         } else if (enc->quarter_steps <= -4) {
             enc->quarter_steps = 0;
-            enc->detent_accum++;
+            enc->detent_accum--;
         }
     }
     return true;

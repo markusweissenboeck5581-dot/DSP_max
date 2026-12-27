@@ -10,7 +10,8 @@ enum vreg_voltage {
     VREG_VOLTAGE_1_15 = 12,
     VREG_VOLTAGE_1_20 = 13,
     VREG_VOLTAGE_1_25 = 14,
-    VREG_VOLTAGE_1_30 = 15
+    VREG_VOLTAGE_1_30 = 15,
+    VREG_VOLTAGE_1_50 = 18
 };
 
 #endif /* HOST_STUB_HARDWARE_VREG_H */

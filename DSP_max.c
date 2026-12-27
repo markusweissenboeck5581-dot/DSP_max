@@ -77,6 +77,10 @@ static void system_hardware_init(bool use_fallback) {
         set_flash_clkdiv_safe(DSPMAX_FB_FLASH_CLKDIV);
         set_sys_clock_pll(DSPMAX_FB_PLL_VCO_HZ, DSPMAX_FB_PLL_POSTDIV1, DSPMAX_FB_PLL_POSTDIV2);
     } else {
+#if DSPMAX_CLOCK_MHZ == 512
+        /* Explicit lab build only. Never lift the limit on the fallback path. */
+        vreg_disable_voltage_limit();
+#endif
         vreg_set_voltage(DSPMAX_VREG);
         sleep_ms(10);
         set_flash_clkdiv_safe(DSPMAX_FLASH_CLKDIV);
@@ -146,8 +150,8 @@ static void oled_message(bool oled_ok, const char *l1, const char *l2) {
         return;
     }
     oled_clear(&g_oled);
-    oled_draw_str(&g_oled, 2u, 16u, l1, false);
-    oled_draw_str(&g_oled, 2u, 32u, l2, false);
+    oled_draw_str(&g_oled, (OLED_WIDTH - 128u) / 2u + 2u, 16u, l1, false);
+    oled_draw_str(&g_oled, (OLED_WIDTH - 128u) / 2u + 2u, 32u, l2, false);
     oled_flush(&g_oled);
 }
 
@@ -201,6 +205,80 @@ static void run_post(bool oled_ok, const dspmax_runtime_config_t *cfg, const aud
 /* ============================================================================
  * Hauptfunktion
  * ============================================================================ */
+#if DSPMAX_CLOCK_MHZ == 512 && DSPMAX_ENABLE_PERF_DIAG
+#include "src/perf_diag.h"
+
+/* Arm once via SWD after boot. The bench never stores settings or drives
+ * the mute relay high. Only the foreground takes snapshots. */
+volatile uint32_t lab_request;
+volatile uint32_t lab_result[16];
+perf_diag_state_t lab_perf;
+
+static void lab_poll(void) {
+    static uint32_t start;
+    static unsigned phase;
+    static dspmax_runtime_config_t saved;
+    static audio_engine_status_t before;
+    uint32_t now = time_us_32();
+    if (!phase) {
+        if (lab_request != 0x44535035u) return;
+        lab_request = 0;
+        audio_engine_get_config(&saved);
+        audio_engine_get_status(&before);
+        if (clock_get_hz(clk_sys) != 512000000u || saved.sample_rate_hz != 44100u ||
+            saved.osr_factor != 8 || saved.input_source != DSPMAX_INPUT_I2S_SLAVE ||
+            before.relay_on || before.rx_locked || before.muted) {
+            lab_result[0] = 4;
+            return;
+        }
+        gpio_set_outover(DSPMAX_MUTE_RELAY_PIN, GPIO_OVERRIDE_LOW);
+        volume_pot_set_enabled(&g_vol_pot, false);
+        audio_engine_set_vol_pot_enabled(false);
+        audio_engine_set_volume_step(65);
+        audio_engine_set_siggen_level_db(-36.0f);
+        audio_engine_set_siggen_freq(1000.0f);
+        audio_engine_set_siggen_channel(SIGGEN_CH_BOTH);
+        audio_engine_set_siggen_wave(SIGGEN_WAVE_SINE);
+        start = now;
+        lab_result[0] = phase = 1;
+    } else if (phase == 1 && now - start >= 1000000u) {
+        lab_result[1] = frequency_count_khz(CLOCKS_FC0_SRC_VALUE_CLK_SYS);
+        lab_result[2] = vreg_get_voltage();
+        lab_result[3] = qmi_hw->m[0].timing;
+        audio_engine_get_status(&before);
+        perf_diag_reset();
+        start = time_us_32();
+        lab_result[0] = phase = 2;
+    } else if (phase == 2 && now - start >= 10000000u) {
+        audio_engine_status_t after;
+        dspmax_runtime_config_t cfg;
+        perf_diag_get_snapshot(&lab_perf);
+        audio_engine_get_status(&after);
+        audio_engine_get_config(&cfg);
+        lab_result[4] = now - start;
+        lab_result[5] = after.core1_timeouts - before.core1_timeouts;
+        lab_result[6] = after.late_refills - before.late_refills;
+        lab_result[7] = after.dma_rx_underruns - before.dma_rx_underruns;
+        lab_result[8] = after.dma_rx_overruns - before.dma_rx_overruns;
+        lab_result[9] = after.cpu_load_pct;
+        lab_result[10] = cfg.input_source;
+        lab_result[11] = cfg.volume_step;
+        lab_result[12] = gpio_get(DSPMAX_MUTE_RELAY_PIN);
+        lab_result[13] = cfg.dither_enabled;
+        lab_result[14] = cfg.shaper_order;
+        lab_result[15] = cfg.clk_mode;
+        audio_engine_set_siggen_wave(SIGGEN_WAVE_OFF);
+        audio_engine_set_volume_step(saved.volume_step);
+        audio_engine_set_vol_pot_enabled(saved.vol_pot_enabled);
+        volume_pot_set_enabled(&g_vol_pot, saved.vol_pot_enabled);
+        audio_engine_poll_supervisor();
+        gpio_set_outover(DSPMAX_MUTE_RELAY_PIN, GPIO_OVERRIDE_NORMAL);
+        phase = 0;
+        lab_result[0] = 3;
+    }
+}
+#endif
+
 int main(void) {
     /* 1. Watchdog-Ursache VOR watchdog_enable() pruefen -> ggf. 307,2-MHz-Rueckfall */
     const bool wdt_reboot   = watchdog_enable_caused_reboot();
@@ -271,7 +349,8 @@ int main(void) {
     printf("sys_clk: %lu Hz (%s) | UART0: GPIO%u/%u | OLED: %s\n",
            (unsigned long)clock_get_hz(clk_sys),
            use_fallback ? "FALLBACK 1.20V Flash/4" :
-               (DSPMAX_CLOCK_MHZ == 381 ? "381MHz 1.25V Flash/5" : "LAB 1.25V Flash/6"),
+               (DSPMAX_CLOCK_MHZ == 512 ? "LAB 1.50V Flash/7" :
+                DSPMAX_CLOCK_MHZ == 381 ? "381MHz 1.25V Flash/5" : "LAB 1.25V Flash/6"),
            (unsigned)DSPMAX_UART_TX_PIN,
            (unsigned)DSPMAX_UART_RX_PIN,
            oled_ok ? OLED_READY : "not detected");
@@ -305,6 +384,9 @@ int main(void) {
             boot_confirmed          = true;
         }
         ui_menu_poll();
+#if DSPMAX_CLOCK_MHZ == 512 && DSPMAX_ENABLE_PERF_DIAG
+        lab_poll();
+#endif
         audio_engine_poll_supervisor();
         status_led_poll(audio_engine_get_cpu_load_pct());
         tight_loop_contents();

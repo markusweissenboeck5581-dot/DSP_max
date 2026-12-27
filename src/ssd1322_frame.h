@@ -17,11 +17,10 @@ static const uint16_t ssd1322_window[] = {
 };
 
 static inline void ssd1322_pack(uint16_t *dst, const oled_t *disp) {
-    for (unsigned y = 0; y < OLED_HEIGHT; ++y) {
-        const uint8_t *page = &disp->fb[(y / 8u) * OLED_WIDTH];
-        for (unsigned x = 0; x < OLED_WIDTH; ++x) {
-            /* Each logical pixel fills both grayscale nibbles. */
-            *dst++ = SSD1322_DATA((page[x] & (1u << (y % 8u))) ? 255 : 0);
-        }
+    /* 180 degrees: reverse both the byte stream and the two pixels in
+     * each byte. Keep the known-good COM mapping and centered window. */
+    for (unsigned i = 0; i < OLED_FB_BYTES; ++i) {
+        uint8_t pair = disp->fb[OLED_FB_BYTES - 1u - i];
+        dst[i] = SSD1322_DATA((uint8_t)((pair >> 4) | (pair << 4)));
     }
 }

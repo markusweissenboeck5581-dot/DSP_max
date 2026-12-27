@@ -18,7 +18,7 @@ DSPMax is a real-time, ultra-low-latency (`< 4 ms`) digital audio processor insp
 - **Dual DEM Clock Oscillator:** Synchronized outputs (`GPIO 8/9`, permanently locked to `SLOW` slew / `2 mA` drive) at `1/8, 1/4, 1/2, 1×, 2×, 3× Fs` plus optional **Spread-DEM** (`±10 Hz` `SIN` / `COS` modulation).
 - **Integrated 64-bit Signal Generator:** `sine`, `sweep`, `white`, `impulse`, `square`, `imd` (CCIF 19+20 kHz), and `jtest` injected directly after the input stage.
 - **Trouble-Free Setup & Diagnostics:** Persistent CRC32 Flash config store (`save` / `factory` + 3 s boot-button reset), 32-entry SRAM Event/Error Log (OLED viewer + `!` alert indicator + `log` CLI), Power-On Self-Test (TCXO, OLED, Pot), Hardware Mute Relay supervisor (`GPIO 2`, 300 ms lock delay + instant drop on signal loss), RP2350 Hardware Watchdog, on-board LED CPU-load heartbeat (`GPIO 25`: `0–10%` every 2 s, `<50%` every 1 s, `≥50%` 3×/s), and a dynamic **5-page Pico 2 Pinout menu (`P01–P40` + `GP0–GP28`)**.
-- **Standalone English UI + USART CLI:** **SSD1309** (128×64 I²C) or **SSD1322** (256×64 3-wire SPI, doubled monochrome pixels) with always-visible top-right volume readout, rotary encoder with pushbutton (including inline **Volume** level editing), and synchronized `115200 8N1` USART command-line interface.
+- **Standalone English UI + USART CLI:** **SSD1309** (128×64 I²C) or **SSD1322** (256×64 3-wire SPI, native 5×7 glyphs and grayscale status panels) with always-visible top-right volume readout, rotary encoder with pushbutton (including inline **Volume** level editing), and synchronized `115200 8N1` USART command-line interface.
 
 ---
 
@@ -117,7 +117,7 @@ All signals are **3.3 V logic only**. See [`GPIO_PINOUT.md`](GPIO_PINOUT.md) for
 - **Menu Encoder (`GPIO 26/27/3`):**
   - On Home Screen: Rotate cycles Status Pages `1/3` → `2/3` → `3/3` (RP2350 System Info: `clk_sys`, `VREG`, QSPI Flash clock, SRAM usage, `CPU%`, Relay & Uptime) in both directions · Short press opens Main Menu · Long press (`≥ 700 ms`) toggles Soft-Mute.
   - Inside Menus: Rotate scrolls · Short press selects · Long press goes back one level.
-- **Volume Potentiometer (`GPIO 28 / ADC2`):** Active in `Pot+Enc` mode independently of the current menu, or disabled via the **Volume** menu / CLI (`vol pot off`) for pure encoder control; current dB / `MUTE` level is continuously displayed in the top-right corner of the OLED.
+- **Volume Potentiometer (`GPIO 28 / ADC2`):** Disabled by default (encoder only). Active in `Pot+Enc` mode independently of the current menu, or disabled via the **Volume** menu / CLI (`vol pot off`) for pure encoder control; current dB / `MUTE` level is continuously displayed in the top-right corner of the OLED.
 
 ### USART Commands (`115200 8N1`)
 ```text

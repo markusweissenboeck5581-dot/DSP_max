@@ -20,9 +20,9 @@ static const uint8_t k_font5x7[95][5] = {
     {0x08,0x08,0x3E,0x08,0x08}, /* '+' */
     {0x00,0x50,0x30,0x00,0x00}, /* ',' */
     {0x08,0x08,0x08,0x08,0x08}, /* '-' */
-    {0x00,0x60,0x60,0x00,0x00}, /* '.' */
+    {0x00,0x00,0x40,0x00,0x00}, /* '.' */
     {0x20,0x10,0x08,0x04,0x02}, /* '/' */
-    {0x3E,0x51,0x49,0x45,0x3E}, /* '0' */
+    {0x3E,0x41,0x41,0x41,0x3E}, /* '0' */
     {0x00,0x42,0x7F,0x40,0x00}, /* '1' */
     {0x42,0x61,0x51,0x49,0x46}, /* '2' */
     {0x21,0x41,0x45,0x4B,0x31}, /* '3' */
@@ -32,7 +32,7 @@ static const uint8_t k_font5x7[95][5] = {
     {0x01,0x71,0x09,0x05,0x03}, /* '7' */
     {0x36,0x49,0x49,0x49,0x36}, /* '8' */
     {0x06,0x49,0x49,0x29,0x1E}, /* '9' */
-    {0x00,0x36,0x36,0x00,0x00}, /* ':' */
+    {0x00,0x00,0x24,0x00,0x00}, /* ':' */
     {0x00,0x56,0x36,0x00,0x00}, /* ';' */
     {0x08,0x14,0x22,0x41,0x00}, /* '<' */
     {0x14,0x14,0x14,0x14,0x14}, /* '=' */
@@ -107,87 +107,55 @@ void oled_clear(oled_t *disp) {
     memset(disp->fb, 0, sizeof(disp->fb));
 }
 
-void oled_set_pixel(oled_t *disp, uint8_t x, uint8_t y, bool on) {
+void oled_set_pixel(oled_t *disp, uint16_t x, uint8_t y, bool on) {
+    oled_gray_pixel(disp, x, y, on ? 15u : 0u);
+}
+
+void oled_gray_pixel(oled_t *disp, uint16_t x, uint8_t y, uint8_t level) {
     if (x >= OLED_WIDTH || y >= OLED_HEIGHT) {
         return;
     }
+#ifdef DSPMAX_SSD1322
+    uint8_t *pair = &disp->fb[((unsigned)y * OLED_WIDTH + x) / 2u];
+    unsigned shift = (x & 1u) ? 0u : 4u;
+    *pair = (uint8_t)((*pair & ~(15u << shift)) | ((level & 15u) << shift));
+#else
     uint32_t idx  = ((uint32_t)(y >> 3) * OLED_WIDTH) + x;
     uint8_t  mask = (uint8_t)(1u << (y & 7u));
-    if (on) {
+    if (level) {
         disp->fb[idx] |= mask;
     } else {
         disp->fb[idx] &= (uint8_t)~mask;
     }
+#endif
 }
 
-void oled_fill_rect(oled_t *disp, uint8_t x, uint8_t y, uint8_t w, uint8_t h, bool on) {
-    for (uint16_t dy = 0u; dy < (uint16_t)h; ++dy) {
-        const uint16_t py = (uint16_t)y + dy;
-        if (py >= OLED_HEIGHT) {
-            break;
-        }
-        for (uint16_t dx = 0u; dx < (uint16_t)w; ++dx) {
-            const uint16_t px = (uint16_t)x + dx;
-            if (px >= OLED_WIDTH) {
-                break;
-            }
-            oled_set_pixel(disp, (uint8_t)px, (uint8_t)py, on);
-        }
-    }
+void oled_fill_rect(oled_t *disp, uint16_t x, uint8_t y, uint16_t w, uint8_t h, bool on) {
+    for (unsigned row = y; row < OLED_HEIGHT && row < (unsigned)y + h; ++row)
+        oled_draw_hline(disp, x, (uint8_t)row, w, on);
 }
 
-void oled_draw_hline(oled_t *disp, uint8_t x, uint8_t y, uint8_t w, bool on) {
+void oled_draw_hline(oled_t *disp, uint16_t x, uint8_t y, uint16_t w, bool on) {
     if (y >= OLED_HEIGHT) {
         return;
     }
-    for (uint16_t dx = 0u; dx < (uint16_t)w; ++dx) {
-        const uint16_t px = (uint16_t)x + dx;
-        if (px >= OLED_WIDTH) {
-            break;
-        }
-        oled_set_pixel(disp, (uint8_t)px, y, on);
-    }
+    for (unsigned px = x; px < OLED_WIDTH && px < (unsigned)x + w; ++px)
+        oled_set_pixel(disp, (uint16_t)px, y, on);
 }
 
-void oled_draw_str(oled_t *disp, uint8_t x, uint8_t y, const char *str, bool inverted) {
-    uint16_t cx = x;
-    while (*str && cx < OLED_WIDTH) {
-        unsigned char c = (unsigned char)*str++;
-        if (c < 0x20u || c > 0x7Eu) {
-            c = '?';
-        }
-        const uint8_t *glyph = k_font5x7[c - 0x20u];
+void oled_draw_str(oled_t *disp, uint16_t x, uint8_t y, const char *str, bool inverted) {
+    oled_text(disp, x, y, str, inverted ? 0u : 15u, inverted ? 15u : 0u);
+}
 
-        for (uint16_t col = 0u; col < 5u; ++col) {
-            const uint16_t px = cx + col;
-            if (px >= OLED_WIDTH) {
-                break;
-            }
-            uint8_t bits = glyph[col];
-            for (uint16_t row = 0u; row < 7u; ++row) {
-                const uint16_t py = (uint16_t)y + row;
-                if (py >= OLED_HEIGHT) {
-                    break;
-                }
-                bool px_on = ((bits >> row) & 1u) != 0u;
-                oled_set_pixel(disp, (uint8_t)px, (uint8_t)py, inverted ? !px_on : px_on);
-            }
-            const uint16_t py7 = (uint16_t)y + 7u;
-            if (py7 < OLED_HEIGHT) {
-                oled_set_pixel(disp, (uint8_t)px, (uint8_t)py7, inverted);
-            }
+void oled_text(oled_t *disp, uint16_t x, uint8_t y, const char *str, uint8_t fg, uint8_t bg) {
+    while (*str && x < OLED_WIDTH) {
+        unsigned char c = (unsigned char)*str++;
+        if (c < 32u || c > 126u) c = '?';
+        const uint8_t *glyph = k_font5x7[c - 32u];
+        for (unsigned col = 0; col < 6 && x < OLED_WIDTH; ++col, ++x) {
+            uint8_t bits = col < 5 ? glyph[col] : 0;
+            for (unsigned row = 0; row < 8 && y + row < OLED_HEIGHT; ++row)
+                oled_gray_pixel(disp, x, (uint8_t)(y + row), bits & (1u << row) ? fg : bg);
         }
-        /* 1-Pixel-Abstandsspalte zwischen Zeichen */
-        const uint16_t gap_x = cx + 5u;
-        if (gap_x < OLED_WIDTH) {
-            for (uint16_t row = 0u; row < 8u; ++row) {
-                const uint16_t py = (uint16_t)y + row;
-                if (py >= OLED_HEIGHT) {
-                    break;
-                }
-                oled_set_pixel(disp, (uint8_t)gap_x, (uint8_t)py, inverted);
-            }
-        }
-        cx += 6u;
     }
 }

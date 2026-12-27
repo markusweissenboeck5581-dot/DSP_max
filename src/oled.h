@@ -13,8 +13,13 @@
 #define OLED_READY "SSD1309 OK (0x3C)"
 #endif
 
-/* Logical monochrome canvas shared by both panel drivers. */
+#ifdef DSPMAX_SSD1322
+#define OLED_WIDTH   256u
+#define OLED_FB_BYTES (OLED_WIDTH * OLED_HEIGHT / 2u)
+#else
 #define OLED_WIDTH   128u
+#define OLED_FB_BYTES (OLED_WIDTH * OLED_PAGES)
+#endif
 #define OLED_HEIGHT  64u
 #define OLED_PAGES   (OLED_HEIGHT / 8u)
 
@@ -24,19 +29,21 @@ typedef struct {
     uint8_t     addr;
 #endif
     bool        present; /* SPI reports local readiness only. */
-    uint8_t     fb[OLED_PAGES * OLED_WIDTH];
+    uint8_t     fb[OLED_FB_BYTES];
 } oled_t;
 
 bool oled_init(oled_t *disp);
 
 /* Zeichenoperationen im lokalen Framebuffer */
 void oled_clear(oled_t *disp);
-void oled_set_pixel(oled_t *disp, uint8_t x, uint8_t y, bool on);
-void oled_fill_rect(oled_t *disp, uint8_t x, uint8_t y, uint8_t w, uint8_t h, bool on);
-void oled_draw_hline(oled_t *disp, uint8_t x, uint8_t y, uint8_t w, bool on);
+void oled_set_pixel(oled_t *disp, uint16_t x, uint8_t y, bool on);
+void oled_fill_rect(oled_t *disp, uint16_t x, uint8_t y, uint16_t w, uint8_t h, bool on);
+void oled_draw_hline(oled_t *disp, uint16_t x, uint8_t y, uint16_t w, bool on);
 
-/* Zeichnet ASCII-String mit integriertem 5x7-Font (6x8 Raster -> max. 21 Zeichen/Zeile) */
-void oled_draw_str(oled_t *disp, uint8_t x, uint8_t y, const char *str, bool inverted);
+/* 5x7 in a 6x8 cell. Gray levels 0..15, monochrome maps nonzero to on. */
+void oled_gray_pixel(oled_t *disp, uint16_t x, uint8_t y, uint8_t level);
+void oled_text(oled_t *disp, uint16_t x, uint8_t y, const char *str, uint8_t fg, uint8_t bg);
+void oled_draw_str(oled_t *disp, uint16_t x, uint8_t y, const char *str, bool inverted);
 
 /* Uebertraegt den kompletten Framebuffer ans Display */
 bool oled_flush(oled_t *disp);

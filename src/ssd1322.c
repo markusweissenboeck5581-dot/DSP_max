@@ -10,7 +10,7 @@
 
 enum { OLED_SM = 2, SCLK_HZ = 5000000 };
 static int channel;
-static uint16_t pixels[OLED_WIDTH * OLED_HEIGHT];
+static uint16_t pixels[OLED_FB_BYTES];
 
 static void send_words(const uint16_t *words, size_t count) {
     for (size_t i = 0; i < count; ++i)

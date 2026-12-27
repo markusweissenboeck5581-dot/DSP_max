@@ -552,7 +552,7 @@ static void print_uart_menu(menu_state_t s) {
 }
 
 /* ============================================================================
- * OLED-Rendering (128x64 OLED: 2-seitiger Live-Status & scrollbare Menues)
+ * OLED-Rendering (128x64 / 256x64: 3-seitiger Live-Status & scrollbare Menues)
  * ============================================================================ */
 /* Formatiert die aktuelle Lautstaerke kompakt rechtsbuendig (7 Zeichen) fuer die Kopfzeile */
 static void format_vol_header(char *buf, size_t len) {
@@ -581,6 +581,140 @@ static void format_vol_header(char *buf, size_t len) {
     }
 }
 
+#ifdef DSPMAX_SSD1322
+/* Two columns of 20 cells. Keep the 5x7 strokes at native panel resolution. */
+static void wide_meter(unsigned x, unsigned y, unsigned segments, unsigned pct) {
+    unsigned lit = (pct * segments + 50u) / 100u;
+    for (unsigned i = 0; i < segments; ++i)
+        for (unsigned dy = 0; dy < 5; ++dy)
+            for (unsigned dx = 0; dx < 2; ++dx)
+                oled_gray_pixel(g_oled, x + 3*i + dx, y + dy, i < lit ? 13 : 3);
+}
+
+static void wide_header(const char *title, const char *badge) {
+    char volume[16];
+    format_vol_header(volume, sizeof(volume));
+    oled_text(g_oled, 3, 2, title, 15, 0);
+    oled_text(g_oled, 135, 2, badge, 10, 0);
+    if (event_log_has_alert()) oled_text(g_oled, 124, 2, "!", 15, 0);
+    wide_meter(169, 3, 13, strstr(volume, "MUTE") ? 0 : audio_engine_get_volume_step());
+    oled_text(g_oled, 212, 2, volume, 15, 0);
+    for (unsigned x = 2; x < 254; ++x)
+        oled_gray_pixel(g_oled, x, 11, x < 40 ? 12 : 4);
+}
+
+static void wide_field(unsigned column, unsigned row, const char *label, const char *value) {
+    unsigned x = column ? 133 : 3;
+    unsigned y = 15 + 10 * row;
+    unsigned size = strlen(value);
+    if (size > 20) size = 20;
+    if (strlen(label) + size < 20)
+        oled_text(g_oled, x, y, label, 8, 0);
+    oled_text(g_oled, x + 6 * (20 - size), y, value, 15, 0);
+}
+
+static void wide_divider(unsigned x) {
+    for (unsigned y = 15; y < 62; ++y) oled_gray_pixel(g_oled, x, y, 4);
+}
+
+static void wide_status(const dspmax_runtime_config_t *cfg, const audio_engine_status_t *st,
+                        const siggen_config_t *sg) {
+    char title[24], value[40];
+    const bool gen = cfg->input_source == DSPMAX_INPUT_SIGGEN;
+    const char *names[] = {"AUDIO", "CLOCK", "SYSTEM"};
+    snprintf(title, sizeof(title), "DSPMax  %s  %u/3", names[g_home_page], g_home_page + 1u);
+    wide_header(title, gen ? "GEN" : st->rx_locked ? "LOCK" : "WAIT");
+    wide_divider(127);
+    const unsigned rate = cfg->sample_rate_hz;
+    const unsigned out = rate * cfg->osr_factor;
+    if (g_home_page == 0) {
+        wide_field(0, 0, gen ? "GEN" : "INPUT", gen ? siggen_wave_short(sg->wave) : input_name(cfg->input_source));
+        snprintf(value, sizeof(value), "%u.%u kHz", rate / 1000, rate / 100 % 10);
+        wide_field(0, 1, "RATE", value);
+        snprintf(value, sizeof(value), "%ux  %u.%u kHz", cfg->osr_factor, out / 1000, out / 100 % 10);
+        wide_field(0, 2, "OUT", value);
+        wide_field(0, 3, "FIR", cfg->osr_factor == 1 ? "Bypass" : filter_short(cfg->filter_mode));
+        wide_field(0, 4, "DAC", dac_short(cfg->dac_mode));
+        wide_field(1, 0, "CLOCK", st->ext_tcxo_detected ? "TCXO" : "INT PLL");
+        snprintf(value, sizeof(value), "%ub  NS %s", cfg->output_bits, shaper_short(cfg->shaper_order));
+        wide_field(1, 1, "FORMAT", value);
+        snprintf(value, sizeof(value), "%s / %s", cfg->dither_enabled ? "ON" : "OFF", cfg->slew_limit ? "LIM" : "OFF");
+        wide_field(1, 2, "DITH/SLW", value);
+        wide_field(1, 3, "CONTROL", cfg->vol_pot_enabled ? "Pot + Enc" : "Encoder");
+        snprintf(value, sizeof(value), "%u%%", st->cpu_load_pct);
+        wide_field(1, 4, "CPU", value);
+        wide_meter(162, 56, 20, st->cpu_load_pct);
+    } else if (g_home_page == 1) {
+        wide_field(0, 0, "SOURCE", clk_src_short(cfg->clk_source));
+        wide_field(0, 1, "TCXO", st->ext_tcxo_detected ? "Detected" : "Absent");
+        wide_field(0, 2, "MCLK", !cfg->mclk_out_enabled ? "OFF" :
+                   st->clk_family == DSPMAX_CLK_FAMILY_44K ? "11.2896 MHz" : "12.288 MHz");
+        snprintf(value, sizeof(value), "%+.1f ppm", (double)st->vcxo_trim_ppm);
+        wide_field(0, 3, cfg->clk_mode == DSPMAX_CLK_SYNC_SLAVE ? "SYNC" : "VCXO", value);
+        snprintf(value, sizeof(value), "%s %s", dem_short(cfg->dem_mode),
+                 cfg->dem_mode == DSPMAX_DEM_OFF ? "" : dem_spread_short(cfg->dem_spread));
+        wide_field(0, 4, "DEM", value);
+        snprintf(value, sizeof(value), "%lu / %u", (unsigned long)st->dma_rx_level, cfg->fifo_target_frames);
+        wide_field(1, 0, "RX / SET", gen ? "--" : value);
+        snprintf(value, sizeof(value), "%.2f ms", (double)st->latency_ms);
+        wide_field(1, 1, "LATENCY", gen ? "--" : value);
+        snprintf(value, sizeof(value), "%lu", (unsigned long)st->dma_rx_underruns);
+        wide_field(1, 2, "UNDERRUN", value);
+        snprintf(value, sizeof(value), "%lu", (unsigned long)st->dma_rx_overruns);
+        wide_field(1, 3, "OVERRUN", value);
+        if (gen) {
+            snprintf(value, sizeof(value), "%.0fHz %.0fdB %s", (double)sg->freq_hz,
+                     (double)sg->level_dbfs, siggen_ch_short(sg->channel));
+            wide_field(1, 4, "SG", value);
+        } else wide_field(1, 4, "AUTO FS", cfg->auto_fs ? "ON" : "OFF");
+    } else {
+        const uint32_t sys = clock_get_hz(clk_sys);
+        const uint32_t div = (qmi_hw->m[0].timing & QMI_M0_TIMING_CLKDIV_BITS) >> QMI_M0_TIMING_CLKDIV_LSB;
+        const uint32_t up = to_ms_since_boot(get_absolute_time()) / 1000u;
+        snprintf(value, sizeof(value), "%.1f MHz", sys / 1e6);
+        wide_field(0, 0, "RP2350", value);
+        wide_field(0, 1, "VREG SET", sys == DSPMAX_FB_SYS_CLOCK_HZ ? "1.20V" : DSPMAX_VREG_LABEL);
+        snprintf(value, sizeof(value), "%.1f MHz /%u", div ? sys / 1e6 / div : 0.0, (unsigned)div);
+        wide_field(0, 2, "FLASH", value);
+        snprintf(value, sizeof(value), "%u / 520 KiB", (unsigned)(((uintptr_t)__bss_end__ - SRAM_BASE) / 1024));
+        wide_field(0, 3, "STATIC", value);
+        snprintf(value, sizeof(value), "%02u:%02u:%02u", (unsigned)(up/3600), (unsigned)(up/60%60), (unsigned)(up%60));
+        wide_field(0, 4, "UPTIME", value);
+        snprintf(value, sizeof(value), "%u%%", st->cpu_load_pct);
+        wide_field(1, 0, "CPU", value);
+        wide_meter(162, 16, 20, st->cpu_load_pct);
+        wide_field(1, 1, "RELAY", st->relay_on ? "ACTIVE" : "MUTED");
+        snprintf(value, sizeof(value), "%lu", (unsigned long)st->core1_timeouts);
+        wide_field(1, 2, "C1 TIMEOUT", value);
+        snprintf(value, sizeof(value), "%lu", (unsigned long)st->late_refills);
+        wide_field(1, 3, "LATE DMA", value);
+        snprintf(value, sizeof(value), "%lu", (unsigned long)event_log_count());
+        wide_field(1, 4, "EVENTS", value);
+    }
+}
+
+/* Persistent context beside the scrollable list. */
+static void wide_sidebar(void) {
+    dspmax_runtime_config_t cfg;
+    audio_engine_status_t st;
+    char value[24];
+    audio_engine_get_config(&cfg);
+    audio_engine_get_status(&st);
+    wide_divider(146);
+    oled_text(g_oled, 154, 15, cfg.input_source == DSPMAX_INPUT_SIGGEN ? "GENERATOR" :
+              st.rx_locked ? "INPUT LOCKED" : "WAITING FOR IN", 9, 0);
+    snprintf(value, sizeof(value), "%u.%u kHz  %ux", (unsigned)(cfg.sample_rate_hz/1000),
+             (unsigned)(cfg.sample_rate_hz/100%10), cfg.osr_factor);
+    oled_draw_str(g_oled, 154, 25, value, false);
+    oled_draw_str(g_oled, 154, 35, dac_short(cfg.dac_mode), false);
+    oled_text(g_oled, 154, 45, cfg.vol_pot_enabled ? "POT + ENCODER" : "ENCODER", 9, 0);
+    snprintf(value, sizeof(value), "%u%%", st.cpu_load_pct);
+    oled_text(g_oled, 154, 55, "CPU", 9, 0);
+    wide_meter(178, 56, 16, st.cpu_load_pct);
+    oled_draw_str(g_oled, 229, 55, value, false);
+}
+#endif
+
 static void oled_render_home(void) {
     dspmax_runtime_config_t cfg;
     audio_engine_status_t   st;
@@ -589,6 +723,10 @@ static void oled_render_home(void) {
     audio_engine_get_status(&st);
     audio_engine_get_siggen_config(&sg);
 
+#ifdef DSPMAX_SSD1322
+    oled_clear(g_oled);
+    wide_status(&cfg, &st, &sg);
+#else
     char line[36];
     char vol_str[16];
     format_vol_header(vol_str, sizeof(vol_str));
@@ -676,7 +814,7 @@ static void oled_render_home(void) {
 
         snprintf(line, sizeof(line), "SYS: %.1fMHz %s",
                  (double)sys_hz / 1e6,
-                 (sys_hz >= DSPMAX_SYS_CLOCK_HZ) ? "1.25V" : "1.20V");
+                 (sys_hz >= DSPMAX_SYS_CLOCK_HZ) ? DSPMAX_VREG_LABEL : "1.20V");
         oled_draw_str(g_oled, 0u, 12u, line, false);
 
         snprintf(line, sizeof(line), "FLS: %.1fMHz (/%lu)",
@@ -697,15 +835,12 @@ static void oled_render_home(void) {
         oled_draw_str(g_oled, 0u, 54u, line, false);
     }
 
+#endif
     oled_flush(g_oled);
 }
 
 static void oled_render_menu(void) {
     const uint8_t count = menu_item_count(g_state);
-    char line[36];
-    char vol_str[16];
-    format_vol_header(vol_str, sizeof(vol_str));
-
     /* Scroll-Fenster nachfuehren, damit g_cursor immer sichtbar bleibt */
     if (g_cursor < g_scroll) {
         g_scroll = g_cursor;
@@ -715,11 +850,19 @@ static void oled_render_menu(void) {
 
     oled_clear(g_oled);
 
-    /* Invertierte Kopfzeile: Menuetitel links, aktuelle Lautstaerke immer rechts oben */
+#ifdef DSPMAX_SSD1322
+    char badge[12];
+    snprintf(badge, sizeof(badge), "%u/%u", g_cursor + 1u, (unsigned)count);
+    wide_header(menu_title(g_state), badge);
+    wide_sidebar();
+#else
+    char line[36], vol_str[16];
+    format_vol_header(vol_str, sizeof(vol_str));
     oled_fill_rect(g_oled, 0u, 0u, OLED_WIDTH, 10u, true);
     snprintf(line, sizeof(line), "%-13.13s %7s", menu_title(g_state), vol_str);
     oled_draw_str(g_oled, 1u, 1u, line, true);
 
+#endif
     /* Bis zu 5 sichtbare Menuezeilen rendern */
     for (uint8_t row = 0u; row < OLED_VISIBLE_ROWS; ++row) {
         const uint8_t idx = (uint8_t)(g_scroll + row);
@@ -732,7 +875,7 @@ static void oled_render_menu(void) {
         char lbl[24];
         menu_item_label(g_state, idx, lbl, sizeof(lbl));
         if (sel) {
-            oled_fill_rect(g_oled, 0u, (uint8_t)(y - 1u), OLED_WIDTH, 9u, true);
+            oled_fill_rect(g_oled, 0u, (uint8_t)(y - 1u), OLED_WIDTH == 256 ? 143 : OLED_WIDTH, 9u, true);
         }
         oled_draw_str(g_oled, 2u, y, lbl, sel);
     }
@@ -945,11 +1088,22 @@ static void oled_render_pinout(void) {
         rows[4] = "GND:P33(AGND), P38";
     }
 
+#ifdef DSPMAX_SSD1322
+    wide_header(hdr, "");
+    wide_sidebar();
+#else
     oled_fill_rect(g_oled, 0u, 0u, OLED_WIDTH, 10u, true);
     oled_draw_str(g_oled, 1u, 1u, hdr, true);
+#endif
     for (uint8_t row = 0u; row < OLED_VISIBLE_ROWS; ++row) {
         const uint8_t y = (uint8_t)(OLED_ROW_START_Y + (row * OLED_ROW_PITCH_Y));
+#ifdef DSPMAX_SSD1322
+        char clipped[24];
+        snprintf(clipped, sizeof(clipped), "%.23s", rows[row]);
+        oled_draw_str(g_oled, 2u, y, clipped, false);
+#else
         oled_draw_str(g_oled, 2u, y, rows[row], false);
+#endif
     }
     oled_flush(g_oled);
 }
@@ -1008,8 +1162,13 @@ static void oled_render_events(void) {
     const uint32_t total = event_log_count();
     char hdr[28];
     snprintf(hdr, sizeof(hdr), "EVENTS (%lu)", (unsigned long)total);
+#ifdef DSPMAX_SSD1322
+    wide_header(hdr, "");
+    wide_sidebar();
+#else
     oled_fill_rect(g_oled, 0u, 0u, OLED_WIDTH, 10u, true);
     oled_draw_str(g_oled, 1u, 1u, hdr, true);
+#endif
 
     if (total == 0u) {
         oled_draw_str(g_oled, 2u, OLED_ROW_START_Y, "(no entries)", false);
@@ -1911,7 +2070,7 @@ void ui_menu_poll(void) {
 
     /* 3. OLED bei Aenderung sofort oder alle 250 ms im Status-Screen aktualisieren */
     if (g_oled && g_oled->present) {
-        if (g_oled_dirty || (g_state == MENU_STATE_IDLE && time_reached(g_next_oled_refresh))) {
+        if (g_oled_dirty || ((OLED_WIDTH == 256 || g_state == MENU_STATE_IDLE) && time_reached(g_next_oled_refresh))) {
             g_next_oled_refresh = make_timeout_time_ms(250);
             oled_render_now();
         }

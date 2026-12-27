@@ -2,9 +2,11 @@
 """Check the actual profile macros with the WSL host compiler."""
 import subprocess
 
-for mhz, div in [(381, 5), (404, 6), (408, 6), (424, 6), (432, 6)]:
+for mhz, div in [(381, 5), (404, 6), (408, 6), (424, 6), (432, 6), (512, 7)]:
     source = f"""
 #include "dspmax_config.h"
+_Static_assert(DSPMAX_VREG == ({mhz} == 512 ? VREG_VOLTAGE_1_50 : VREG_VOLTAGE_1_25), "voltage");
+_Static_assert(DSPMAX_FB_VREG == VREG_VOLTAGE_1_20, "fallback voltage");
 _Static_assert(DSPMAX_SYS_CLOCK_HZ == {mhz}u * 1000000u, "sys");
 _Static_assert(DSPMAX_PLL_VCO_HZ % 12000000u == 0, "integer feedback");
 _Static_assert(DSPMAX_PLL_VCO_HZ <= 1600000000u && DSPMAX_PLL_VCO_HZ >= 750000000u, "VCO");
@@ -20,10 +22,13 @@ _Static_assert(DSPMAX_FB_SYS_CLOCK_HZ == 307200000u && DSPMAX_FB_FLASH_CLKDIV ==
         for cycles in (32, 40, 60, 64):
             ideal = mhz * 1e6 * 256 / (cycles * rate)
             actual = 1080 * 256 // cycles if (mhz, rate) == (381, 352800) else round(ideal)
+            if (mhz, rate) == (512, 352800):
+                assert actual * cycles == 371520
+                assert -1.954 < (ideal / actual - 1) * 1e6 < -1.952
             if (mhz, rate, cycles) == (404, 352800, 64):
                 assert actual == 4580 and 108 < (ideal / actual - 1) * 1e6 < 109
             else:
                 assert abs(ideal / actual - 1) < 0.0001
             if (mhz, rate) == (432, 384000):
                 assert ideal == actual
-print("PASS: five PLL/QMI profiles and 40 nominal PIO divider checks")
+print("PASS: six PLL/QMI profiles and 48 nominal PIO divider checks")

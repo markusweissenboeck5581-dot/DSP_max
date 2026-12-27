@@ -17,6 +17,15 @@
 #define DSPMAX_CLOCK_MHZ 381
 #endif
 #define DSPMAX_SYS_CLOCK_HZ (DSPMAX_CLOCK_MHZ * 1000000u)
+
+/* Common period at 352.8 kHz, expressed in 1/256 clk_sys cycles.
+ * Zero selects the general divider path, including watchdog fallback. */
+static inline uint32_t dspmax_period_44_q8(uint32_t sys_hz) {
+    if (sys_hz == 512000000u) return 371520u;
+    if (sys_hz == 381000000u) return 276480u;
+    return 0u;
+}
+
 #if DSPMAX_CLOCK_MHZ == 381
 #define DSPMAX_PLL_VCO_HZ       1524000000u
 #define DSPMAX_PLL_POSTDIV1     4u
@@ -27,13 +36,24 @@
 #define DSPMAX_PLL_POSTDIV1     3u
 #define DSPMAX_PLL_POSTDIV2     1u
 #define DSPMAX_FLASH_CLKDIV     6u
+#elif DSPMAX_CLOCK_MHZ == 512
+#define DSPMAX_PLL_VCO_HZ       1536000000u
+#define DSPMAX_PLL_POSTDIV1     3u
+#define DSPMAX_PLL_POSTDIV2     1u
+#define DSPMAX_FLASH_CLKDIV     7u
 #else
 #error Unsupported DSPMax clock profile
 #endif
 #if defined(PICO_FLASH_SPI_CLKDIV) && PICO_FLASH_SPI_CLKDIV != DSPMAX_FLASH_CLKDIV
 #error Flash divider mismatch
 #endif
+#if DSPMAX_CLOCK_MHZ == 512
+#define DSPMAX_VREG             VREG_VOLTAGE_1_50
+#define DSPMAX_VREG_LABEL       "1.50V"
+#else
 #define DSPMAX_VREG             VREG_VOLTAGE_1_25
+#define DSPMAX_VREG_LABEL       "1.25V"
+#endif
 
 /* --- Rueckfallprofil (307,2 MHz @ 1,20 V, Flash /4 = 76,8 MHz) --- */
 #define DSPMAX_FB_SYS_CLOCK_HZ  307200000u
@@ -276,7 +296,7 @@ typedef struct {
     .volume_step        = DSPMAX_VOL_DEFAULT_STEP,       \
     .vol_curve          = DSPMAX_VOL_CURVE_PERC,         \
     .vol_pot_filter     = DSPMAX_POT_FLT_STEEP,          \
-    .vol_pot_enabled    = true,                          \
+    .vol_pot_enabled    = false,                         \
     .vol_ramp_ms        = DSPMAX_VOL_RAMP_DEFAULT_MS,    \
     .sample_rate_hz     = DSPMAX_DEFAULT_FS_HZ           \
 }
