@@ -195,7 +195,7 @@ static uint g_dac_prog_off = 0u;
 static const pio_program_t *g_dac_inv_prog = NULL;
 static uint g_dac_inv_off  = 0u;
 
-/* PIO2: Dual DEM-Oszillator (SM0 auf GPIO 10/11) + LRCLK-Samplerate-Detektor (SM1 auf GPIO 3) */
+/* PIO2: Dual DEM-Oszillator (SM0 auf GPIO 10/11) + LRCLK-Samplerate-Detektor (SM1 auf GPIO 5) */
 static PIO  g_dem_pio        = pio2;
 static uint g_sm_dem         = 0u;
 static uint g_sm_lrclk_meas  = 1u;
@@ -922,7 +922,7 @@ void audio_engine_init(const dspmax_runtime_config_t *initial_cfg) {
                               DSPMAX_I2S_IN_BCK_PIN,
                               DSPMAX_I2S_IN_LRCLK_PIN);
 
-    /* PIO2 SM0: Dual DEM-Oszillator (GPIO 10/11) + SM1: LRCLK-Samplerate-Detektor (GPIO 3) */
+    /* PIO2 SM0: Dual DEM-Oszillator (GPIO 10/11) + SM1: LRCLK-Samplerate-Detektor (GPIO 5) */
     g_dem_prog_off = pio_add_program(g_dem_pio, &dem_clk_out_program);
     dem_clk_out_program_init(g_dem_pio, g_sm_dem, g_dem_prog_off,
                              DSPMAX_DEM_OUT1_PIN, (float)g_cfg.sample_rate_hz);

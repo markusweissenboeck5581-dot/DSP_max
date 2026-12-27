@@ -2,7 +2,7 @@
 /* SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial */
 
 /* ============================================================================
- * DSPMax - Vereinheitlichte Bedienmenue-Statemachine (SSD1309 + Encoder + USART)
+ * DSPMax - Vereinheitlichte Bedienmenue-Statemachine (OLED + Encoder + USART)
  *
  * Bedienung ueber Drehencoder + Pushbutton:
  *   - Home/Status: Drehen -> Status-Seite 1..3 | Kurzdruck -> Hauptmenue
@@ -34,7 +34,7 @@ extern char __bss_end__[];
 #define OLED_ROW_START_Y    13u
 #define OLED_ROW_PITCH_Y    10u
 
-static ssd1309_t        *g_oled           = NULL;
+static oled_t        *g_oled           = NULL;
 static rotary_encoder_t *g_enc            = NULL;
 static volume_pot_t     *g_vol_pot        = NULL;
 static uart_parser_t    *g_uart           = NULL;
@@ -530,7 +530,7 @@ static void print_uart_status(void) {
            (unsigned long)st.dma_rx_underruns,
            (unsigned long)st.dma_rx_overruns,
            (double)st.vcxo_trim_ppm,
-           (g_oled && g_oled->present) ? "SSD1309 OK" : "not detected");
+           (g_oled && g_oled->present) ? OLED_READY : "not detected");
 }
 
 static void print_uart_menu(menu_state_t s) {
@@ -552,7 +552,7 @@ static void print_uart_menu(menu_state_t s) {
 }
 
 /* ============================================================================
- * OLED-Rendering (128x64 SSD1309: 2-seitiger Live-Status & scrollbare Menues)
+ * OLED-Rendering (128x64 OLED: 2-seitiger Live-Status & scrollbare Menues)
  * ============================================================================ */
 /* Formatiert die aktuelle Lautstaerke kompakt rechtsbuendig (7 Zeichen) fuer die Kopfzeile */
 static void format_vol_header(char *buf, size_t len) {
@@ -592,15 +592,15 @@ static void oled_render_home(void) {
     char line[36];
     char vol_str[16];
     format_vol_header(vol_str, sizeof(vol_str));
-    ssd1309_clear(g_oled);
+    oled_clear(g_oled);
 
     /* Invertierte Titelzeile: Seite + Status links, Lautstaerke immer rechts oben */
-    ssd1309_fill_rect(g_oled, 0u, 0u, SSD1309_WIDTH, 10u, true);
+    oled_fill_rect(g_oled, 0u, 0u, OLED_WIDTH, 10u, true);
     const char *badge = (cfg.input_source == DSPMAX_INPUT_SIGGEN) ? "GEN " :
                         (st.rx_locked ? "LOCK" : "WAIT");
     snprintf(line, sizeof(line), "DSP %u/3 %s %7s",
              (unsigned)(g_home_page + 1u), badge, vol_str);
-    ssd1309_draw_str(g_oled, 1u, 1u, line, true);
+    oled_draw_str(g_oled, 1u, 1u, line, true);
 
     if (g_home_page == 0u) {
         if (cfg.input_source == DSPMAX_INPUT_SIGGEN) {
@@ -608,48 +608,48 @@ static void oled_render_home(void) {
         } else {
             snprintf(line, sizeof(line), "IN : %-16s", input_name(cfg.input_source));
         }
-        ssd1309_draw_str(g_oled, 0u, 12u, line, false);
+        oled_draw_str(g_oled, 0u, 12u, line, false);
 
         snprintf(line, sizeof(line), "FLT: %-16s", cfg.osr_factor == DSPMAX_OSR_1X ? "NOS (1x)" : filter_short(cfg.filter_mode));
-        ssd1309_draw_str(g_oled, 0u, 22u, line, false);
+        oled_draw_str(g_oled, 0u, 22u, line, false);
 
         snprintf(line, sizeof(line), "DAC: %-16s", dac_short(cfg.dac_mode));
-        ssd1309_draw_str(g_oled, 0u, 32u, line, false);
+        oled_draw_str(g_oled, 0u, 32u, line, false);
 
         snprintf(line, sizeof(line), "FS : %uk %ux %ub",
                  (unsigned)((cfg.sample_rate_hz / 1000u) & 0xFFu),
                  (unsigned)(cfg.osr_factor & 0xFu),
                  (unsigned)(cfg.output_bits & 0x3Fu));
-        ssd1309_draw_str(g_oled, 0u, 42u, line, false);
+        oled_draw_str(g_oled, 0u, 42u, line, false);
 
         snprintf(line, sizeof(line), "NS:%-3s D:%-2s SL:%s",
                  shaper_short(cfg.shaper_order),
                  cfg.dither_enabled ? "ON" : "OF",
                  cfg.slew_limit ? "LIM" : "OFF");
-        ssd1309_draw_str(g_oled, 0u, 54u, line, false);
+        oled_draw_str(g_oled, 0u, 54u, line, false);
     } else if (g_home_page == 1u) {
         const char *tcxo_lbl = (st.clk_family == DSPMAX_CLK_FAMILY_44K) ? "22.58M" : "24.58M";
         snprintf(line, sizeof(line), "TCXO:%s %s",
                  tcxo_lbl, st.ext_tcxo_detected ? "EXT" : "PLL");
-        ssd1309_draw_str(g_oled, 0u, 12u, line, false);
+        oled_draw_str(g_oled, 0u, 12u, line, false);
 
         snprintf(line, sizeof(line), "DMA:%lu/%u LAT:%.1fms",
                  (unsigned long)st.dma_rx_level,
                  (unsigned)st.dma_rx_capacity,
                  (double)st.latency_ms);
-        ssd1309_draw_str(g_oled, 0u, 22u, line, false);
+        oled_draw_str(g_oled, 0u, 22u, line, false);
 
         snprintf(line, sizeof(line), "%s:%+.0fppm CPU:%u%%",
                  (cfg.clk_mode == DSPMAX_CLK_SYNC_SLAVE) ? "SYNC" : "VCXO",
                  (double)st.vcxo_trim_ppm,
                  (unsigned)st.cpu_load_pct);
-        ssd1309_draw_str(g_oled, 0u, 32u, line, false);
+        oled_draw_str(g_oled, 0u, 32u, line, false);
 
         snprintf(line, sizeof(line), "UR:%lu OR:%lu A:%s",
                  (unsigned long)st.dma_rx_underruns,
                  (unsigned long)st.dma_rx_overruns,
                  cfg.auto_fs ? "ON" : "OF");
-        ssd1309_draw_str(g_oled, 0u, 42u, line, false);
+        oled_draw_str(g_oled, 0u, 42u, line, false);
 
         if (cfg.input_source == DSPMAX_INPUT_SIGGEN) {
             snprintf(line, sizeof(line), "SG:%.0fHz %.0fdB %s",
@@ -664,7 +664,7 @@ static void oled_render_home(void) {
             snprintf(line, sizeof(line), "ExtMCLK:GPIO%u 3V3",
                      (unsigned)DSPMAX_EXT_MCLK_GPIN0_PIN);
         }
-        ssd1309_draw_str(g_oled, 0u, 54u, line, false);
+        oled_draw_str(g_oled, 0u, 54u, line, false);
     } else {
         /* Seite 3/3: RP2350 System-Info (Takt, VREG, Flash, SRAM, CPU, Relais, Uptime) */
         const uint32_t sys_hz    = clock_get_hz(clk_sys);
@@ -677,27 +677,27 @@ static void oled_render_home(void) {
         snprintf(line, sizeof(line), "SYS: %.1fMHz %s",
                  (double)sys_hz / 1e6,
                  (sys_hz >= DSPMAX_SYS_CLOCK_HZ) ? "1.25V" : "1.20V");
-        ssd1309_draw_str(g_oled, 0u, 12u, line, false);
+        oled_draw_str(g_oled, 0u, 12u, line, false);
 
         snprintf(line, sizeof(line), "FLS: %.1fMHz (/%lu)",
                  flash_mhz, (unsigned long)qmi_div);
-        ssd1309_draw_str(g_oled, 0u, 22u, line, false);
+        oled_draw_str(g_oled, 0u, 22u, line, false);
 
         snprintf(line, sizeof(line), "RAM: %lu / 520 KB", (unsigned long)ram_kb);
-        ssd1309_draw_str(g_oled, 0u, 32u, line, false);
+        oled_draw_str(g_oled, 0u, 32u, line, false);
 
         snprintf(line, sizeof(line), "CPU: %u%%  REL:%s",
                  (unsigned)st.cpu_load_pct, st.relay_on ? "ON" : "OFF");
-        ssd1309_draw_str(g_oled, 0u, 42u, line, false);
+        oled_draw_str(g_oled, 0u, 42u, line, false);
 
         snprintf(line, sizeof(line), "UP : %02lu:%02lu:%02lu",
                  (unsigned long)((up_s / 3600u) % 100u),
                  (unsigned long)((up_s / 60u) % 60u),
                  (unsigned long)(up_s % 60u));
-        ssd1309_draw_str(g_oled, 0u, 54u, line, false);
+        oled_draw_str(g_oled, 0u, 54u, line, false);
     }
 
-    ssd1309_flush(g_oled);
+    oled_flush(g_oled);
 }
 
 static void oled_render_menu(void) {
@@ -713,12 +713,12 @@ static void oled_render_menu(void) {
         g_scroll = (uint8_t)(g_cursor - OLED_VISIBLE_ROWS + 1u);
     }
 
-    ssd1309_clear(g_oled);
+    oled_clear(g_oled);
 
     /* Invertierte Kopfzeile: Menuetitel links, aktuelle Lautstaerke immer rechts oben */
-    ssd1309_fill_rect(g_oled, 0u, 0u, SSD1309_WIDTH, 10u, true);
+    oled_fill_rect(g_oled, 0u, 0u, OLED_WIDTH, 10u, true);
     snprintf(line, sizeof(line), "%-13.13s %7s", menu_title(g_state), vol_str);
-    ssd1309_draw_str(g_oled, 1u, 1u, line, true);
+    oled_draw_str(g_oled, 1u, 1u, line, true);
 
     /* Bis zu 5 sichtbare Menuezeilen rendern */
     for (uint8_t row = 0u; row < OLED_VISIBLE_ROWS; ++row) {
@@ -732,12 +732,12 @@ static void oled_render_menu(void) {
         char lbl[24];
         menu_item_label(g_state, idx, lbl, sizeof(lbl));
         if (sel) {
-            ssd1309_fill_rect(g_oled, 0u, (uint8_t)(y - 1u), SSD1309_WIDTH, 9u, true);
+            oled_fill_rect(g_oled, 0u, (uint8_t)(y - 1u), OLED_WIDTH, 9u, true);
         }
-        ssd1309_draw_str(g_oled, 2u, y, lbl, sel);
+        oled_draw_str(g_oled, 2u, y, lbl, sel);
     }
 
-    ssd1309_flush(g_oled);
+    oled_flush(g_oled);
 }
 
 static void print_uart_pinout(void) {
@@ -790,39 +790,47 @@ static void print_uart_pinout(void) {
     printf("  P20 | GP15 : %s\n", gp15_fn);
     printf("  P17 | GP13 : MCLK OUT (%.4f MHz) [%s]\n",
            (double)mclk_mhz, cfg.mclk_out_enabled ? "ON" : "OFF");
-    printf("  P31 | GP26 : %s\n", bal_4pin   ? "!DATA_L (Balanced Inv)" : "UNUSED (LOW)");
-    printf("  P32 | GP27 : %s\n", bal_4pin   ? "!DATA_R (Balanced Inv)" : "UNUSED (LOW)");
+    printf("  P11 | GP8  : %s\n", bal_4pin   ? "!DATA_L (Balanced Inv)" : "UNUSED (LOW)");
+    printf("  P12 | GP9  : %s\n", bal_4pin   ? "!DATA_R (Balanced Inv)" : "UNUSED (LOW)");
     printf("  P14 | GP10 : %s\n", dem_active ? "DEM Clock A (TDA1541)"  : "DEM A (OFF)");
     printf("  P15 | GP11 : %s\n", dem_active ? "DEM Clock B (TDA1541)"  : "DEM B (OFF)");
     printf("  -- Audio Input & Dual-TCXO --\n");
-    printf("  P02 | GP1  : I2S DATA IN (Slave)\n");
-    printf("  P04 | GP2  : I2S BCK IN\n");
-    printf("  P05 | GP3  : I2S LRCLK IN (+Auto-Fs)\n");
-    printf("  P07 | GP5  : S/PDIF RX (reserved)\n");
+    printf("  P05 | GP3  : I2S DATA IN (Slave)\n");
+    printf("  P06 | GP4  : I2S BCK IN\n");
+    printf("  P07 | GP5  : I2S LRCLK IN (+Auto-Fs)\n");
+    printf("  P04 | GP2  : S/PDIF RX (reserved)\n");
     if (cfg.clk_source == DSPMAX_CLK_SRC_INTERNAL) {
-        printf("  P01 | GP0  : TCXO 44.1k OE [OFF (INT PLL)]\n");
-        printf("  P06 | GP4  : TCXO 48.0k OE [OFF (INT PLL)]\n");
+        printf("  P25 | GP19 : TCXO 44.1k OE [OFF (INT PLL)]\n");
+        printf("  P27 | GP21 : TCXO 48.0k OE [OFF (INT PLL)]\n");
         printf("  P26 | GP20 : EXT MCLK IN (GPIN0) [UNUSED - INT PLL]\n");
     } else {
-        printf("  P01 | GP0  : TCXO 44.1k OE (22.5792M) [%s]\n", is_44k ? "ACTIVE" : "OFF");
-        printf("  P06 | GP4  : TCXO 48.0k OE (24.5760M) [%s]\n", is_44k ? "OFF" : "ACTIVE");
+        printf("  P25 | GP19 : TCXO 44.1k OE (22.5792M) [%s]\n", is_44k ? "ACTIVE" : "OFF");
+        printf("  P27 | GP21 : TCXO 48.0k OE (24.5760M) [%s]\n", is_44k ? "OFF" : "ACTIVE");
         printf("  P26 | GP20 : EXT MCLK IN (GPIN0) [%s]\n",
                st.ext_tcxo_detected ? "OK" : "no signal -> Int-PLL");
     }
     printf("  -- Controls & Interfaces --\n");
-    printf("  P11 | GP8  : OLED I2C0 SDA (0x3C)\n");
-    printf("  P12 | GP9  : OLED I2C0 SCL\n");
-    printf("  P21 | GP16 : UART0 TX (115200 8N1)\n");
-    printf("  P22 | GP17 : UART0 RX\n");
-    printf("  P24 | GP18 : Encoder A\n");
-    printf("  P25 | GP19 : Encoder B\n");
-    printf("  P27 | GP21 : Encoder Pushbutton\n");
-    printf("  P34 | GP28 : Volume Pot 10k lin (ADC2) [%s]\n",
+#ifdef DSPMAX_SSD1322
+    printf("  P21 | GP16 : OLED SDIN (3SPI)\n  P22 | GP17 : OLED SCLK\n");
+#else
+    printf("  P21 | GP16 : OLED I2C0 SDA (0x3C)\n");
+    printf("  P22 | GP17 : OLED I2C0 SCL\n");
+#endif
+    printf("  P01 | GP0  : UART0 TX (115200 8N1)\n");
+    printf("  P02 | GP1  : UART0 RX\n");
+    printf("  P31 | GP26 : Encoder A\n");
+    printf("  P32 | GP27 : Encoder B\n");
+    printf("  P29 | GP22 : Encoder Pushbutton\n");
+    printf("  P33 | GP28 : Volume Pot 10k lin (ADC2) [%s]\n",
            cfg.vol_pot_enabled ? "ON" : "OFF (Encoder only)");
     printf("  -- Relay / Spare / Board / Power --\n");
     printf("  P16 | GP12 : Hardware Mute Relay [%s]\n",
            st.relay_on ? "ON (HIGH)" : "MUTE (LOW)");
-    printf("  P29 | GP22 : FREE (25/26 header GPIOs used)\n");
+#ifdef DSPMAX_SSD1322
+    printf("  P24 | GP18 : OLED RESET# (CS# grounded)\n");
+#else
+    printf("  P24 | GP18 : FREE (25/26 header GPIOs used)\n");
+#endif
     printf("  INT | GP25 : On-board LED (CPU load heartbeat)\n");
     printf("  GND : P03, P08, P13, P18, P23, P28, P33(AGND), P38\n");
     printf("  PWR : P35=ADC_VREF, P36=3V3(OUT), P39=VSYS, P40=VBUS\n\n");
@@ -840,7 +848,7 @@ static void oled_render_pinout(void) {
                                 ? (is_44k ? "MCLK 11.29M" : "MCLK 12.29M")
                                 : "MCLK OFF";
 
-    ssd1309_clear(g_oled);
+    oled_clear(g_oled);
     char hdr[32];
     const char *rows[5] = { "", "", "", "", "" };
     char dyn[5][28];
@@ -858,7 +866,7 @@ static void oled_render_pinout(void) {
             snprintf(dyn[4], sizeof(dyn[4]), "P17 GP13:%s", mclk_lbl);
         } else if (bal_4pin) {
             snprintf(dyn[0], sizeof(dyn[0]), "P09/10  :+DATA L/R");
-            snprintf(dyn[1], sizeof(dyn[1]), "P31/32  :!DATA L/R");
+            snprintf(dyn[1], sizeof(dyn[1]), "P11/12  :!DATA L/R");
             snprintf(dyn[2], sizeof(dyn[2]), "P19/20  :BCK / LE");
             snprintf(dyn[3], sizeof(dyn[3]), "P14/15  :DEM %s", dem_active ? "A/B ON" : "OFF");
             snprintf(dyn[4], sizeof(dyn[4]), "P17 GP13:%s", mclk_lbl);
@@ -886,52 +894,64 @@ static void oled_render_pinout(void) {
     } else if (g_pinout_page == 1u) {
         const bool is_i2s = (cfg.input_source == DSPMAX_INPUT_I2S_SLAVE);
         snprintf(hdr, sizeof(hdr), "PIN 2/5: IN & CLK");
-        snprintf(dyn[0], sizeof(dyn[0]), "P02/04  :%cI2S D/BCK", is_i2s ? '*' : ' ');
-        snprintf(dyn[1], sizeof(dyn[1]), "P05 GP3 :%cI2S LRCLK", is_i2s ? '*' : ' ');
-        snprintf(dyn[2], sizeof(dyn[2]), "P07 GP5 :%cSPDIF res",
+        snprintf(dyn[0], sizeof(dyn[0]), "P05/06  :%cI2S D/BCK", is_i2s ? '*' : ' ');
+        snprintf(dyn[1], sizeof(dyn[1]), "P07 GP5 :%cI2S LRCLK", is_i2s ? '*' : ' ');
+        snprintf(dyn[2], sizeof(dyn[2]), "P04 GP2 :%cSPDIF res",
                  (cfg.input_source == DSPMAX_INPUT_SPDIF) ? '*' : ' ');
         if (cfg.clk_source == DSPMAX_CLK_SRC_INTERNAL) {
-            snprintf(dyn[3], sizeof(dyn[3]), "P01/06  :TCXO OFF");
+            snprintf(dyn[3], sizeof(dyn[3]), "P25/27  :TCXO OFF");
             snprintf(dyn[4], sizeof(dyn[4]), "P26 GP20:UNUSED(PLL)");
         } else {
-            snprintf(dyn[3], sizeof(dyn[3]), "P01/06  :TCXO %s", is_44k ? "*44/48" : "44/*48");
+            snprintf(dyn[3], sizeof(dyn[3]), "P25/27  :TCXO %s", is_44k ? "*44/48" : "44/*48");
             snprintf(dyn[4], sizeof(dyn[4]), "P26 GP20:EXT MCLK %s",
                      st.ext_tcxo_detected ? "OK" : "--");
         }
         for (uint8_t i = 0u; i < 5u; ++i) rows[i] = dyn[i];
     } else if (g_pinout_page == 2u) {
         snprintf(hdr, sizeof(hdr), "PIN 3/5: UI & CTRL");
-        rows[0] = "P11/12  :OLED SDA/SC";
-        rows[1] = "P21/22  :UART TX/RX";
-        rows[2] = "P24/25  :ENC A / B";
-        rows[3] = "P27 GP21:ENC BUTTON";
-        snprintf(dyn[4], sizeof(dyn[4]), "P34 GP28:%s",
+#ifdef DSPMAX_SSD1322
+        rows[0] = "P21/22  :OLED DIN/CK";
+#else
+        rows[0] = "P21/22  :OLED SDA/SC";
+#endif
+        rows[1] = "P01/02  :UART TX/RX";
+        rows[2] = "P31/32  :ENC A / B";
+        rows[3] = "P29 GP22:ENC BUTTON";
+        snprintf(dyn[4], sizeof(dyn[4]), "P33 GP28:%s",
                  cfg.vol_pot_enabled ? "POT ADC2 ON" : "POT OFF(ENC)");
         rows[4] = dyn[4];
     } else if (g_pinout_page == 3u) {
         snprintf(hdr, sizeof(hdr), "PIN 4/5: AUX & RELAY");
         snprintf(dyn[0], sizeof(dyn[0]), "P16 GP12:RELAY %s", st.relay_on ? "ON" : "MUTE");
         snprintf(dyn[1], sizeof(dyn[1]), "P14/15  :DEM %s", dem_active ? "ACTIVE" : "OFF");
-        snprintf(dyn[2], sizeof(dyn[2]), "P31/32  :!D %s",  bal_4pin   ? "ACTIVE" : "OFF");
-        snprintf(dyn[3], sizeof(dyn[3]), "P29 GP22:FREE (SPARE)");
+        snprintf(dyn[2], sizeof(dyn[2]), "P11/12  :!D %s",  bal_4pin   ? "ACTIVE" : "OFF");
+#ifdef DSPMAX_SSD1322
+        snprintf(dyn[3], sizeof(dyn[3]), "P24 GP18:OLED RESET");
+#else
+        snprintf(dyn[3], sizeof(dyn[3]), "P24 GP18:FREE (SPARE)");
+#endif
         snprintf(dyn[4], sizeof(dyn[4]), "INT GP25:LED CPU LOAD");
         for (uint8_t i = 0u; i < 5u; ++i) rows[i] = dyn[i];
     } else {
         snprintf(hdr, sizeof(hdr), "PIN 5/5: PWR & GND");
         rows[0] = "P36:3V3  P35:ADC_VRF";
         rows[1] = "P39:VSYS P40:VBUS";
+#ifdef DSPMAX_SSD1322
+        rows[2] = "USED:26/26 HEADER IO";
+#else
         rows[2] = "USED:25/26 HEADER IO";
+#endif
         rows[3] = "GND:3,8,13,18,23,28";
         rows[4] = "GND:P33(AGND), P38";
     }
 
-    ssd1309_fill_rect(g_oled, 0u, 0u, SSD1309_WIDTH, 10u, true);
-    ssd1309_draw_str(g_oled, 1u, 1u, hdr, true);
+    oled_fill_rect(g_oled, 0u, 0u, OLED_WIDTH, 10u, true);
+    oled_draw_str(g_oled, 1u, 1u, hdr, true);
     for (uint8_t row = 0u; row < OLED_VISIBLE_ROWS; ++row) {
         const uint8_t y = (uint8_t)(OLED_ROW_START_Y + (row * OLED_ROW_PITCH_Y));
-        ssd1309_draw_str(g_oled, 2u, y, rows[row], false);
+        oled_draw_str(g_oled, 2u, y, rows[row], false);
     }
-    ssd1309_flush(g_oled);
+    oled_flush(g_oled);
 }
 
 static void do_save_config(void) {
@@ -984,15 +1004,15 @@ static void do_factory_reset(void) {
 }
 
 static void oled_render_events(void) {
-    ssd1309_clear(g_oled);
+    oled_clear(g_oled);
     const uint32_t total = event_log_count();
     char hdr[28];
     snprintf(hdr, sizeof(hdr), "EVENTS (%lu)", (unsigned long)total);
-    ssd1309_fill_rect(g_oled, 0u, 0u, SSD1309_WIDTH, 10u, true);
-    ssd1309_draw_str(g_oled, 1u, 1u, hdr, true);
+    oled_fill_rect(g_oled, 0u, 0u, OLED_WIDTH, 10u, true);
+    oled_draw_str(g_oled, 1u, 1u, hdr, true);
 
     if (total == 0u) {
-        ssd1309_draw_str(g_oled, 2u, OLED_ROW_START_Y, "(no entries)", false);
+        oled_draw_str(g_oled, 2u, OLED_ROW_START_Y, "(no entries)", false);
     } else {
         for (uint8_t row = 0u; row < OLED_VISIBLE_ROWS; ++row) {
             const uint32_t idx = (uint32_t)g_scroll + (uint32_t)row;
@@ -1004,11 +1024,11 @@ static void oled_render_events(void) {
                 char line[24];
                 event_log_format_short(&e, line, sizeof(line));
                 const uint8_t y = (uint8_t)(OLED_ROW_START_Y + (row * OLED_ROW_PITCH_Y));
-                ssd1309_draw_str(g_oled, 2u, y, line, false);
+                oled_draw_str(g_oled, 2u, y, line, false);
             }
         }
     }
-    ssd1309_flush(g_oled);
+    oled_flush(g_oled);
 }
 
 static void oled_render_now(void) {
@@ -1824,7 +1844,7 @@ static void handle_uart_cmd(const uart_cmd_t *cmd) {
 /* ============================================================================
  * Public API
  * ============================================================================ */
-void ui_menu_init(ssd1309_t *oled, rotary_encoder_t *enc,
+void ui_menu_init(oled_t *oled, rotary_encoder_t *enc,
                   volume_pot_t *vol_pot, uart_parser_t *uart) {
     g_oled               = oled;
     g_enc                = enc;
@@ -1889,7 +1909,7 @@ void ui_menu_poll(void) {
         }
     }
 
-    /* 3. SSD1309 OLED bei Aenderung sofort oder alle 250 ms im Status-Screen aktualisieren */
+    /* 3. OLED bei Aenderung sofort oder alle 250 ms im Status-Screen aktualisieren */
     if (g_oled && g_oled->present) {
         if (g_oled_dirty || (g_state == MENU_STATE_IDLE && time_reached(g_next_oled_refresh))) {
             g_next_oled_refresh = make_timeout_time_ms(250);

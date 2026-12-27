@@ -18,7 +18,7 @@ DSPMax is a real-time, ultra-low-latency (`< 4 ms`) digital audio processor insp
 - **Dual DEM Clock Oscillator:** Synchronized outputs (`GPIO 10/11`, permanently locked to `SLOW` slew / `2 mA` drive) at `1/8, 1/4, 1/2, 1×, 2×, 3× Fs` plus optional **Spread-DEM** (`±10 Hz` `SIN` / `COS` modulation).
 - **Integrated 64-bit Signal Generator:** `sine`, `sweep`, `white`, `impulse`, `square`, `imd` (CCIF 19+20 kHz), and `jtest` injected directly after the input stage.
 - **Trouble-Free Setup & Diagnostics:** Persistent CRC32 Flash config store (`save` / `factory` + 3 s boot-button reset), 32-entry SRAM Event/Error Log (OLED viewer + `!` alert indicator + `log` CLI), Power-On Self-Test (TCXO, OLED, Pot), Hardware Mute Relay supervisor (`GPIO 12`, 300 ms lock delay + instant drop on signal loss), RP2350 Hardware Watchdog, on-board LED CPU-load heartbeat (`GPIO 25`: `0–10%` every 2 s, `<50%` every 1 s, `≥50%` 3×/s), and a dynamic **5-page Pico 2 Pinout menu (`P01–P40` + `GP0–GP28`)**.
-- **Standalone English UI + USART CLI:** 128×64 landscape **SSD1309 I²C OLED** (`0x3C`) with always-visible top-right volume readout, rotary encoder with pushbutton (including inline **Volume** level editing), and synchronized `115200 8N1` USART command-line interface.
+- **Standalone English UI + USART CLI:** **SSD1309** (128×64 I²C) or **SSD1322** (256×64 3-wire SPI, doubled monochrome pixels) with always-visible top-right volume readout, rotary encoder with pushbutton (including inline **Volume** level editing), and synchronized `115200 8N1` USART command-line interface.
 
 ---
 
@@ -95,25 +95,26 @@ All signals are **3.3 V logic only**. See [`GPIO_PINOUT.md`](GPIO_PINOUT.md) for
 
 | Function | GPIOs | Details |
 | :--- | :--- | :--- |
-| **I²S Slave Input** | `GPIO 1, 2, 3` | `DATA`, `BCK`, `LRCLK` (`PIO0 SM0` + `PIO2 SM1` Auto-Fs) |
-| **S/PDIF Input** | `GPIO 5` | Reserved for 3.3 V optical receiver |
+| **I²S Slave Input** | `GPIO 3, 4, 5` | `DATA`, `BCK`, `LRCLK` (`PIO0 SM0` + `PIO2 SM1` Auto-Fs) |
+| **S/PDIF Input** | `GPIO 2` | Reserved for 3.3 V optical receiver |
 | **DAC Output (`PIO1`)** | `GPIO 6, 7, 14, 15` | `DOL/DATA_L+`, `DOR/DATA_R+`, `BCKO/CL`, `WCKO/WS/LE` |
-| **DAC Balanced `!DATA`** | `GPIO 26, 27` | `!DATA_L`, `!DATA_R` (`PIO1 SM1` for `tda1541_bal`; `LOW` otherwise) |
-| **Dual-TCXO & MCLK** | `GPIO 0, 4, 20, 13` | `OE_44K` (`0`), `OE_48K` (`4`), `GPIN0` (`20`, 3.3 V TTL), `MCLK_OUT` (`13`) |
+| **DAC Balanced `!DATA`** | `GPIO 8, 9` | `!DATA_L`, `!DATA_R` (`PIO1 SM1` for `tda1541_bal`; `LOW` otherwise) |
+| **Dual-TCXO & MCLK** | `GPIO 19, 21, 20, 13` | `OE_44K` (`19`), `OE_48K` (`21`), `GPIN0` (`20`, 3.3 V TTL), `MCLK_OUT` (`13`) |
 | **Dual DEM Clock** | `GPIO 10, 11` | `DEM1`, `DEM2` (`PIO2 SM0`, permanently `SLOW` slew / `2 mA`) |
-| **SSD1309 128×64 OLED** | `GPIO 8, 9` | `I2C0 SDA / SCL` (`400 kHz`, address `0x3C`) |
-| **Menu Rotary Encoder** | `GPIO 18, 19, 21` | `A`, `B`, `Pushbutton` (internal pull-ups, active LOW) |
+| **SSD1309 128×64 OLED** | `GPIO 16, 17` | `I2C0 SDA / SCL` (`400 kHz`, address `0x3C`) |
+| **SSD1322 256×64 OLED** | `GPIO 16, 17, 18` | SDIN, SCLK, RESET# (CS# and D/C# grounded) |
+| **Menu Rotary Encoder** | `GPIO 26, 27, 22` | `A`, `B`, `Pushbutton` (internal pull-ups, active LOW) |
 | **Volume Potentiometer** | `GPIO 28` (`ADC2`) | 10 kΩ linear pot (`3V3` / `GND`, 100 nF wiper cap recommended) |
-| **USART0 Console** | `GPIO 16, 17` | `TX`, `RX` (`115200 8N1`) |
+| **USART0 Console** | `GPIO 0, 1` | `TX`, `RX` (`115200 8N1`) |
 | **Hardware Mute Relay** | `GPIO 12` (`P16`) | Active-HIGH release (300 ms lock delay, instant drop on mute/loss/flash) |
-| **Free / Spare** | `GPIO 22` (`P29`) | Unassigned (25 / 26 header GPIOs used; dynamic pinout on OLED) |
+| **Free / Spare** | `GPIO 18` (`P24`) | SSD1309 only |
 
 ---
 
 ## Controls & USART CLI
 
 ### Hardware Controls
-- **Menu Encoder (`GPIO 18/19/21`):**
+- **Menu Encoder (`GPIO 26/27/22`):**
   - On Home Screen: Rotate cycles Status Pages `1/3` → `2/3` → `3/3` (RP2350 System Info: `clk_sys`, `VREG`, QSPI Flash clock, SRAM usage, `CPU%`, Relay & Uptime) in both directions · Short press opens Main Menu · Long press (`≥ 700 ms`) toggles Soft-Mute.
   - Inside Menus: Rotate scrolls · Short press selects · Long press goes back one level.
 - **Volume Potentiometer (`GPIO 28 / ADC2`):** Active in `Pot+Enc` mode independently of the current menu, or disabled via the **Volume** menu / CLI (`vol pot off`) for pure encoder control; current dB / `MUTE` level is continuously displayed in the top-right corner of the OLED.
@@ -154,7 +155,7 @@ gen    freq <Hz> | gen level <dBFS> | gen ch <both | left | right | invert>
 
 - **Flash:** ~124 KB / 4 MB (~3.0%)
 - **SRAM:** ~66 KB `.bss` (~80 KB total incl. stacks) / 520 KB (~15%, >440 KB free)
-- **DMA:** 5 / 16 channels · **PIO:** 6 / 12 state machines · **System Clock:** `381.0 MHz` (`1524 MHz VCO / 4`, `VREG 1.25 V`), **QSPI Flash Clock:** `76.2 MHz` (`PICO_FLASH_SPI_CLKDIV=5`). Automatic watchdog-safe fallback: `307.2 MHz` (`1536 MHz / 5`, `VREG 1.20 V`, `CLKDIV=4`).
+- **DMA:** 5 / 16 channels · **PIO:** 6 / 12 state machines (SSD1322 adds one DMA channel, one state machine and 16 KiB SRAM) · **System Clock:** `381.0 MHz` (`1524 MHz VCO / 4`, `VREG 1.25 V`), **QSPI Flash Clock:** `76.2 MHz` (`PICO_FLASH_SPI_CLKDIV=5`). Automatic watchdog-safe fallback: `307.2 MHz` (`1536 MHz / 5`, `VREG 1.20 V`, `CLKDIV=4`).
 
 ---
 
@@ -167,12 +168,17 @@ gen    freq <Hz> | gen level <dBFS> | gen ch <both | left | right | invert>
 
 ### Build
 ```bash
-cmake -B build -G Ninja -DPICO_BOARD=pico2
+cmake -B build -G Ninja -DPICO_BOARD=pico2 -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
 ### Flash
-Hold `BOOTSEL` on the Raspberry Pi Pico 2, connect USB, and copy `build/DSP_max.uf2` to the `RP2350` mass-storage drive (or flash via `picotool load -f build/DSP_max.uf2`).
+**Rewire first.** See [the Pico 2 pinout](GPIO_PINOUT.md). Each Release build produces both images. Choose only the one matching the wired display.
+
+- `build/DSP_max_SSD1309.uf2` for I²C
+- `build/DSP_max_SSD1322.uf2` for 3-wire SPI
+
+The old `DSP_max.uf2` is no longer generated. To install, hold BOOTSEL while connecting USB and copy the selected image to the RP2350 drive.
 
 ---
 
@@ -201,7 +207,9 @@ DSP_max/
     ├── tcxo_ctrl.{h,c}        # Dual-TCXO break-before-make OE, FC0 probe & HW GPOUT0 MCLK
     ├── soft_vcxo.{h,c}        # PI FIFO controller (Slow/Normal/Fast BW) + sync lock
     ├── siggen.{h,c}           # 64-bit RAM-resident test signal generator
-    ├── ssd1309.{h,c}          # 128x64 I2C OLED framebuffer driver
+    ├── oled.{h,c}             # Shared monochrome canvas
+    ├── ssd1309.c              # I2C display
+    ├── ssd1322.c              # 3-wire SPI display
     ├── rotary_encoder.{h,c}   # Gray-code quadrature encoder & pushbutton driver
     ├── volume_pot.{h,c}       # 10k linear ADC2 pot (oversampling, hysteresis, 3-pt cal, POST)
     ├── event_log.{h,c}        # 32-entry RAM-resident Event/Error ring buffer (OLED & UART)
@@ -216,8 +224,8 @@ DSP_max/
 
 ### 2026-12-18
 - **Signal Generator Menu (`ui_menu.c`):** Renamed `SigGen` to **`Signal Generator`** and reworked it with direct `State (ON/OFF)`, `Wave` cycling, live inline-editable `Freq` (adaptive `10 / 50 / 250 / 500 Hz` steps) & `Level` (`1 dB` steps), `Channel` (`L+R / L / R / L/-R`) cycling, and expanded `SigGen Presets` (`20 Hz..20 kHz`, `0..-90 dBFS`).
-- **OLED & Encoder Max Pad Drive/Slew (`DSP_max.c`, `rotary_encoder.c`, `GPIO_PINOUT.md`):** Explicitly forced `GPIO_SLEW_RATE_FAST` and `GPIO_DRIVE_STRENGTH_12MA` on the SSD1309 I²C pins (`GPIO 8/9`) and rotary encoder/button pins (`GPIO 18/19/21`) independently of the `PIO Slew` setting.
-- **Pinout Menu & Documentation Update (`ui_menu.{h,c}`, `GPIO_PINOUT.md`):** Expanded the live OLED Pinout viewer from 4 to **5 pages** (`P01–P40`, `GP0–GP28`, internal `GP25` CPU-load LED, `GP12` Mute Relay state, `GP13` MCLK frequency & enable state, `GP0/GP4/GP20` internal PLL vs. external TCXO state, `GP28` pot enable state, power/GND & `25/26` used header IOs), synchronized the UART `pinout` output with live runtime states, and updated `GPIO_PINOUT.md` accordingly.
+- **OLED & Encoder Max Pad Drive/Slew (`DSP_max.c`, `rotary_encoder.c`, `GPIO_PINOUT.md`):** Explicitly forced `GPIO_SLEW_RATE_FAST` and `GPIO_DRIVE_STRENGTH_12MA` on the SSD1309 I²C pins (`GPIO 16/17`) and rotary encoder/button pins (`GPIO 26/27/22`) independently of the `PIO Slew` setting.
+- **Pinout Menu & Documentation Update (`ui_menu.{h,c}`, `GPIO_PINOUT.md`):** Expanded the live OLED Pinout viewer from 4 to **5 pages** (`P01–P40`, `GP0–GP28`, internal `GP25` CPU-load LED, `GP12` Mute Relay state, `GP13` MCLK frequency & enable state, `GP19/GP21/GP20` internal PLL vs. external TCXO state, `GP28` pot enable state, power/GND & `25/26` or `26/26` used header IOs), synchronized the UART `pinout` output with live runtime states, and updated `GPIO_PINOUT.md` accordingly.
 - **English UI, Volume Menu & Adaptive Potentiometer LPF (`DSP_max.c`, `dspmax_config.h`, `volume_pot.{h,c}`, `audio_engine.{h,c}`, `ui_menu.{h,c}`, `uart_parser.{h,c}`, `event_log.c`):** Translated the entire OLED menu system, boot messages, and USART CLI to English; added an **adaptive cascaded 2nd-order low-pass filter** (`Off / Med / Steep`) on `ADC2` that applies heavy damping below `< 1%` delta and a 4-poll settling gate to stop floating/open-wiper display jitter while staying responsive above `1%`; added a dedicated **`Volume`** OLED menu with inline rotary encoder level control, `-20 dB` Dim toggle, `Pot+Enc` / `Encoder` source selection, `Perc / Log / Lin` taper curves, `Steep / Med / Off` pot filter, and `12 / 25 / 50 ms` gain ramp presets (with matching `vol curve|pot|filter|ramp` CLI commands and Flash config persistence).
 - **OLED UI & Encoder Navigation (`rotary_encoder.c`, `ui_menu.{h,c}`):** Reversed rotary encoder quadrature direction (`CW/CCW`), added bidirectional wrap-around navigation across all Status pages (`1/3..3/3`), menus, Pinout, and Events, added **Page 3/3 (RP2350 System Info)** showing live `clk_sys`, `VREG`, QSPI Flash clock, SRAM usage (`/ 520 KB`), CPU load, relay status, and uptime, and removed numeric prefixes from the Main Menu while reordering items by signal flow.
 - **381 MHz System Clock Architecture (`DSP_max.c`, `dspmax_config.h`, `CMakeLists.txt`, `audio_engine.c`, `soft_vcxo.{h,c}`, `dac_out_burrbrown.pio`):** Upgraded `clk_sys` to **381 MHz** (`1524 MHz VCO / 4`, `1.25 V VREG`, QSPI Flash `/5` = `76.2 MHz`, `PICO_FLASH_SPI_CLKDIV=5`) with automatic watchdog-safe **307.2 MHz (`1.20 V`, Flash `/4`) fallback** via `watchdog_hw->scratch[0]`. Changed Burr-Brown 20/24-bit PIO cycle count from 50 to **60** (`div = 18` @ 352.8 kHz), locked all `44.1 kHz`-family DAC modes and PIO MCLK to coherent **1080 `clk_sys`/sample** dividers (`-62.988 ppm`), cached Soft-VCXO PIO divider writes, set `INTERNAL` as default clock source, and hardened `audio_engine_flash_guard()` to stop TX DMA & PIOs before flash erase/program.

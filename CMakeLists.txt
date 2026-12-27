@@ -38,48 +38,6 @@ project(DSP_max C CXX ASM)
 # Initialise the Raspberry Pi Pico SDK
 pico_sdk_init()
 
-# Add executable. Default name is the project name, version 0.1
-add_executable(DSP_max
-        DSP_max.c
-        src/audio_dma.c
-        src/audio_engine.c
-        src/tcxo_ctrl.c
-        src/soft_vcxo.c
-        src/fir_filter.c
-        src/siggen.c
-        src/ssd1309.c
-        src/rotary_encoder.c
-        src/volume_pot.c
-        src/uart_parser.c
-        src/ui_menu.c
-        src/event_log.c
-        src/config_store.c
-        src/perf_diag.c
-)
-
-pico_set_program_name(DSP_max "DSP_max")
-pico_set_program_version(DSP_max "0.1")
-
-# Generate PIO headers
-pico_generate_pio_header(DSP_max ${CMAKE_CURRENT_LIST_DIR}/pio/i2s_slave_in.pio)
-pico_generate_pio_header(DSP_max ${CMAKE_CURRENT_LIST_DIR}/pio/mclk_out.pio)
-pico_generate_pio_header(DSP_max ${CMAKE_CURRENT_LIST_DIR}/pio/dac_out_burrbrown.pio)
-pico_generate_pio_header(DSP_max ${CMAKE_CURRENT_LIST_DIR}/pio/dac_out_tda1387_bal.pio)
-pico_generate_pio_header(DSP_max ${CMAKE_CURRENT_LIST_DIR}/pio/dac_out_tda_sim.pio)
-pico_generate_pio_header(DSP_max ${CMAKE_CURRENT_LIST_DIR}/pio/dac_out_tda_sim_bal_n.pio)
-pico_generate_pio_header(DSP_max ${CMAKE_CURRENT_LIST_DIR}/pio/dac_out_tda1541_staggered.pio)
-pico_generate_pio_header(DSP_max ${CMAKE_CURRENT_LIST_DIR}/pio/dem_clk_out.pio)
-pico_generate_pio_header(DSP_max ${CMAKE_CURRENT_LIST_DIR}/pio/lrclk_measure.pio)
-
-# Modify the below lines to enable/disable output over UART/USB
-pico_enable_stdio_uart(DSP_max 1)
-pico_enable_stdio_usb(DSP_max 0)
-
-# Hardware-Absicherung:
-# - PICO_FLASH_SPI_CLKDIV=5: QSPI-Flash laeuft bei 381 MHz sicher mit 76,2 MHz
-# - PICO_DOUBLE_IN_RAM=1 / PICO_FLOAT_IN_RAM=1: DCP-Double- & Float-Routinen im SRAM
-#   (keine XIP-Flash-Stalls waehrend der 64-Bit-FIR-Berechnung im DMA_IRQ_0)
-# - UART0 auf GPIO 16 (TX) / GPIO 17 (RX), damit kein Konflikt mit I2S_IN_DATA (GPIO 1) entsteht
 # Optional lab builds only. Keep the normal VS Code Release at 381 MHz.
 set(DSPMAX_CLOCK_MHZ "381" CACHE STRING "System clock profile in MHz")
 set_property(CACHE DSPMAX_CLOCK_MHZ PROPERTY STRINGS 381 404 408 424 432)
@@ -90,43 +48,103 @@ elseif(DSPMAX_CLOCK_MHZ MATCHES "^(404|408|424|432)$")
 else()
     message(FATAL_ERROR "Unsupported DSPMax clock profile")
 endif()
-target_compile_definitions(DSP_max PRIVATE
-        DSPMAX_CLOCK_MHZ=${DSPMAX_CLOCK_MHZ}
-        PICO_FLASH_SPI_CLKDIV=${DSPMAX_QMI_DIV}
-        PICO_DOUBLE_IN_RAM=1
-        PICO_FLOAT_IN_RAM=1
-        DSPMAX_ENABLE_PERF_DIAG=$<BOOL:${DSPMAX_ENABLE_PERF_DIAG}>
-        PICO_DEFAULT_UART_TX_PIN=16
-        PICO_DEFAULT_UART_RX_PIN=17
-)
 
-# Strengere Compiler-Warnungen fuer sauberen Echtzeit-Code
-target_compile_options(DSP_max PRIVATE
-        -Wall
-        -Wextra
-)
+# Separate generated headers allow Ninja to build both variants concurrently.
+function(dspmax_firmware display)
+    set(target DSP_max_${display})
+    set(pio_dir ${CMAKE_CURRENT_BINARY_DIR}/generated/${display})
+    file(MAKE_DIRECTORY ${pio_dir})
+    add_executable(${target}
+            DSP_max.c
+            src/audio_dma.c
+            src/audio_engine.c
+            src/tcxo_ctrl.c
+            src/soft_vcxo.c
+            src/fir_filter.c
+            src/siggen.c
+            src/oled.c
+            src/rotary_encoder.c
+            src/volume_pot.c
+            src/uart_parser.c
+            src/ui_menu.c
+            src/event_log.c
+            src/config_store.c
+            src/perf_diag.c
+    )
 
-# Add the standard library to the build
-target_link_libraries(DSP_max
-        pico_stdlib
-        pico_multicore
-)
+    if(display STREQUAL "SSD1322")
+        target_sources(${target} PRIVATE src/ssd1322.c)
+        target_compile_definitions(${target} PRIVATE DSPMAX_SSD1322=1)
+        pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/oled_spi.pio OUTPUT_DIR ${pio_dir})
+    else()
+        target_sources(${target} PRIVATE src/ssd1309.c)
+        target_link_libraries(${target} hardware_i2c)
+    endif()
 
-# Add the standard include files to the build
-target_include_directories(DSP_max PRIVATE
-        ${CMAKE_CURRENT_LIST_DIR}
-        ${CMAKE_CURRENT_LIST_DIR}/src
-)
+    pico_set_program_name(${target} "${target}")
+    pico_set_program_version(${target} "0.1")
 
-# Add hardware libraries
-target_link_libraries(DSP_max
-        hardware_adc
-        hardware_i2c
-        hardware_dma
-        hardware_pio
-        hardware_clocks
-        hardware_flash
-        hardware_watchdog
-)
+    # Generate PIO headers
+    pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/i2s_slave_in.pio OUTPUT_DIR ${pio_dir})
+    pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/mclk_out.pio OUTPUT_DIR ${pio_dir})
+    pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/dac_out_burrbrown.pio OUTPUT_DIR ${pio_dir})
+    pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/dac_out_tda1387_bal.pio OUTPUT_DIR ${pio_dir})
+    pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/dac_out_tda_sim.pio OUTPUT_DIR ${pio_dir})
+    pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/dac_out_tda_sim_bal_n.pio OUTPUT_DIR ${pio_dir})
+    pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/dac_out_tda1541_staggered.pio OUTPUT_DIR ${pio_dir})
+    pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/dem_clk_out.pio OUTPUT_DIR ${pio_dir})
+    pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/lrclk_measure.pio OUTPUT_DIR ${pio_dir})
 
-pico_add_extra_outputs(DSP_max)
+    # Modify the below lines to enable/disable output over UART/USB
+    pico_enable_stdio_uart(${target} 1)
+    pico_enable_stdio_usb(${target} 0)
+
+    # Hardware-Absicherung:
+    # - PICO_FLASH_SPI_CLKDIV=5: QSPI-Flash laeuft bei 381 MHz sicher mit 76,2 MHz
+    # - PICO_DOUBLE_IN_RAM=1 / PICO_FLOAT_IN_RAM=1: DCP-Double- & Float-Routinen im SRAM
+    #   (keine XIP-Flash-Stalls waehrend der 64-Bit-FIR-Berechnung im DMA_IRQ_0)
+    # - UART0 GPIO 0/1
+    target_compile_definitions(${target} PRIVATE
+            DSPMAX_CLOCK_MHZ=${DSPMAX_CLOCK_MHZ}
+            PICO_FLASH_SPI_CLKDIV=${DSPMAX_QMI_DIV}
+            PICO_DOUBLE_IN_RAM=1
+            PICO_FLOAT_IN_RAM=1
+            DSPMAX_ENABLE_PERF_DIAG=$<BOOL:${DSPMAX_ENABLE_PERF_DIAG}>
+            PICO_DEFAULT_UART_TX_PIN=0
+            PICO_DEFAULT_UART_RX_PIN=1
+    )
+
+    # Strengere Compiler-Warnungen fuer sauberen Echtzeit-Code
+    target_compile_options(${target} PRIVATE
+            -Wall
+            -Wextra
+    )
+
+    # Add the standard library to the build
+    target_link_libraries(${target}
+            pico_stdlib
+            pico_multicore
+    )
+
+    # Add the standard include files to the build
+    target_include_directories(${target} PRIVATE
+            ${CMAKE_CURRENT_LIST_DIR}
+            ${CMAKE_CURRENT_LIST_DIR}/src
+    )
+
+    # Add hardware libraries
+    target_link_libraries(${target}
+            hardware_adc
+            hardware_dma
+            hardware_pio
+            hardware_clocks
+            hardware_flash
+            hardware_watchdog
+    )
+
+    pico_add_extra_outputs(${target})
+endfunction()
+
+dspmax_firmware(SSD1309)
+dspmax_firmware(SSD1322)
+add_custom_target(DSP_max ALL DEPENDS DSP_max_SSD1309 DSP_max_SSD1322)

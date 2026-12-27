@@ -6,11 +6,11 @@
  *
  * Boot-Sequenz (Trouble-Free-Setup):
  *   1. VREG 1,25 V, QMI-Flash-Teiler /5 im RAM (76,2 MHz), System-PLL 381 MHz
- *      (1524 MHz VCO / 4, aus 12-MHz-XOSC), UART0 (GPIO 16/17), I2C0 (400 kHz)
+ *      (1524 MHz VCO / 4, aus 12-MHz-XOSC), UART0 (GPIO 0/1), I2C0 (400 kHz)
  *      + automatisches Watchdog-Rueckfallprofil (307,2 MHz @ 1,20 V, QMI /4)
  *   2. Mute-Relais (GPIO 12) sofort LOW, Watchdog-Ursache sichern,
  *      Boot-Watchdog (8 s) aktivieren
- *   3. OLED (SSD1309, 0x3C), Encoder (GPIO 18/19/21), 10k-Poti (GPIO 28 / ADC2)
+ *   3. OLED (I2C or 3SPI), Encoder (GPIO 26/27/22), 10k-Poti (GPIO 28 / ADC2)
  *   4. Optionaler Factory-Reset (Encoder-Taster 3 s beim Einschalten halten)
  *   5. Flash-Konfiguration laden (CRC32) oder Defaults
  *   6. Audio-Engine (PIO0/1/2, DMA_IRQ_0 + Core 1 im SRAM); GPIO 20 = EXT MCLK (GPIN0)
@@ -22,7 +22,6 @@
 #include <stdio.h>
 #include "pico.h"
 #include "pico/stdlib.h"
-#include "hardware/i2c.h"
 #include "hardware/clocks.h"
 #include "hardware/vreg.h"
 #include "hardware/sync.h"
@@ -32,7 +31,7 @@
 
 #include "src/dspmax_config.h"
 #include "src/audio_engine.h"
-#include "src/ssd1309.h"
+#include "src/oled.h"
 #include "src/rotary_encoder.h"
 #include "src/volume_pot.h"
 #include "src/uart_parser.h"
@@ -46,7 +45,7 @@
 #define DSPMAX_BOOT_MAGIC_381     0x44535038u /* "DSP8" - 381-MHz-Boot laeuft */
 #define DSPMAX_BOOT_MAGIC_FB      0x44535046u /* "DSPF" - 307,2-MHz-Rueckfall aktiv */
 
-static ssd1309_t        g_oled;
+static oled_t        g_oled;
 static rotary_encoder_t g_encoder;
 static volume_pot_t     g_vol_pot;
 static uart_parser_t    g_uart_parser;
@@ -85,6 +84,7 @@ static void system_hardware_init(bool use_fallback) {
     }
     stdio_init_all();
 
+#ifndef DSPMAX_SSD1322
     i2c_init(DSPMAX_I2C_PORT, DSPMAX_I2C_BAUD_HZ);
     gpio_set_function(DSPMAX_I2C_SDA_PIN, GPIO_FUNC_I2C);
     gpio_set_function(DSPMAX_I2C_SCL_PIN, GPIO_FUNC_I2C);
@@ -94,6 +94,7 @@ static void system_hardware_init(bool use_fallback) {
     gpio_set_slew_rate(DSPMAX_I2C_SCL_PIN, GPIO_SLEW_RATE_FAST);
     gpio_set_drive_strength(DSPMAX_I2C_SDA_PIN, GPIO_DRIVE_STRENGTH_12MA);
     gpio_set_drive_strength(DSPMAX_I2C_SCL_PIN, GPIO_DRIVE_STRENGTH_12MA);
+#endif
 }
 
 static void mute_relay_init_off(void) {
@@ -144,10 +145,10 @@ static void oled_message(bool oled_ok, const char *l1, const char *l2) {
     if (!oled_ok) {
         return;
     }
-    ssd1309_clear(&g_oled);
-    ssd1309_draw_str(&g_oled, 2u, 16u, l1, false);
-    ssd1309_draw_str(&g_oled, 2u, 32u, l2, false);
-    ssd1309_flush(&g_oled);
+    oled_clear(&g_oled);
+    oled_draw_str(&g_oled, 2u, 16u, l1, false);
+    oled_draw_str(&g_oled, 2u, 32u, l2, false);
+    oled_flush(&g_oled);
 }
 
 /* Factory reset only when encoder button is held for 3s on boot (debounced, cancellable) */
@@ -182,9 +183,13 @@ static void run_post(bool oled_ok, const dspmax_runtime_config_t *cfg, const aud
     } else {
         event_log_push(EVT_WARN, EVT_POST_TCXO_FALLBACK, (uint16_t)(st->measured_tcxo_khz / 10u));
     }
+#ifndef DSPMAX_SSD1322
     if (!oled_ok) {
         event_log_push(EVT_WARN, EVT_POST_OLED_MISSING, DSPMAX_OLED_I2C_ADDR);
     }
+#else
+    (void)oled_ok;
+#endif
     if (cfg->vol_pot_enabled) {
         uint16_t spread = 0u;
         if (!volume_pot_self_test(&g_vol_pot, &spread)) {
@@ -221,7 +226,7 @@ int main(void) {
     }
 
     /* 3. Bedienelemente */
-    const bool oled_ok = ssd1309_init(&g_oled, DSPMAX_I2C_PORT, DSPMAX_OLED_I2C_ADDR);
+    const bool oled_ok = oled_init(&g_oled);
     rotary_encoder_init(&g_encoder, DSPMAX_ENC_A_PIN, DSPMAX_ENC_B_PIN, DSPMAX_ENC_BTN_PIN);
     volume_pot_init(&g_vol_pot, DSPMAX_VOL_POT_PIN, DSPMAX_VOL_POT_ADC_CH);
     uart_parser_init(&g_uart_parser);
@@ -263,13 +268,13 @@ int main(void) {
     watchdog_enable(DSPMAX_WDT_RUN_MS, true);
 
     printf("\n=== DSPMax (PMD100-Edition) RP2350 ===\n");
-    printf("sys_clk: %lu Hz (%s) | UART0: GPIO%u/%u | OLED SSD1309: %s\n",
+    printf("sys_clk: %lu Hz (%s) | UART0: GPIO%u/%u | OLED: %s\n",
            (unsigned long)clock_get_hz(clk_sys),
            use_fallback ? "FALLBACK 1.20V Flash/4" :
                (DSPMAX_CLOCK_MHZ == 381 ? "381MHz 1.25V Flash/5" : "LAB 1.25V Flash/6"),
            (unsigned)DSPMAX_UART_TX_PIN,
            (unsigned)DSPMAX_UART_RX_PIN,
-           oled_ok ? "OK (0x3C)" : "not detected");
+           oled_ok ? OLED_READY : "not detected");
     printf("Menu Enc: A=GPIO%u B=GPIO%u BTN=GPIO%u | Vol Pot (10k lin): GPIO%u (ADC%u, %s)\n",
            (unsigned)DSPMAX_ENC_A_PIN,
            (unsigned)DSPMAX_ENC_B_PIN,

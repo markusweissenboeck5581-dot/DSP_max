@@ -5,7 +5,7 @@
 #define DSPMAX_UI_MENU_H
 
 #include <stdbool.h>
-#include "ssd1309.h"
+#include "oled.h"
 #include "rotary_encoder.h"
 #include "volume_pot.h"
 #include "uart_parser.h"
@@ -33,7 +33,7 @@ typedef enum {
     MENU_STATE_EVENTS           /* Event-/Error-Log Viewer (OLED) */
 } menu_state_t;
 
-void ui_menu_init(ssd1309_t *oled, rotary_encoder_t *enc,
+void ui_menu_init(oled_t *oled, rotary_encoder_t *enc,
                   volume_pot_t *vol_pot, uart_parser_t *uart);
 
 /* Nicht-blockierend in main()-Schleife aufrufen: verarbeitet Encoder, USART,

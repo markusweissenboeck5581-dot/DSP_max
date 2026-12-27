@@ -44,39 +44,45 @@
 #define DSPMAX_FB_VREG          VREG_VOLTAGE_1_20
 
 /* --- I2S Slave Input (Priority 1, 3.3V logic only! Must be consecutive pins) --- */
-#define DSPMAX_I2S_IN_DATA_PIN      1u
-#define DSPMAX_I2S_IN_BCK_PIN       2u  /* DATA + 1 */
-#define DSPMAX_I2S_IN_LRCLK_PIN     3u  /* DATA + 2 (also JMP pin) */
+#define DSPMAX_I2S_IN_DATA_PIN      3u
+#define DSPMAX_I2S_IN_BCK_PIN       4u  /* DATA + 1 */
+#define DSPMAX_I2S_IN_LRCLK_PIN     5u  /* DATA + 2 (also JMP pin) */
 
 /* --- S/PDIF Toslink Input (3.3V receiver e.g. TORX141 / PLR135) --- */
-#define DSPMAX_SPDIF_IN_PIN         5u
+#define DSPMAX_SPDIF_IN_PIN         2u
 
 /* --- Universal Stereo DAC Output (PIO1 SM0 + optional SM1 fuer !DATA Balanced) ---
- * Hinweis zu GPIO 26 / 27: Auf dem Raspberry Pi Pico 2 (Pin 31/32) sind dies zugleich
- * ADC0/ADC1, jedoch vollwertige Digital-/PIO1-Ausgaenge (im Projekt wird kein ADC genutzt).
- * Bei Drittanbieter-RP2350-Boards mit ggf. analoger Vorbeschaltung boardseitig pruefen! */
+ */
 #define DSPMAX_DAC_OUT_DOL_PIN      6u  /* DATA_L / DL / I2S-DATA */
 #define DSPMAX_DAC_OUT_DOR_PIN      7u  /* DATA_R / DR (DOL + 1) */
-#define DSPMAX_DAC_OUT_DOL_N_PIN    26u /* !DATA_L fuer TDA1541_SIM_BAL (Chip 1 Pin 4, Pico2 ADC0) */
-#define DSPMAX_DAC_OUT_DOR_N_PIN    27u /* !DATA_R fuer TDA1541_SIM_BAL (Chip 2 Pin 4, Pico2 ADC1) */
+#define DSPMAX_DAC_OUT_DOL_N_PIN    8u /* !DATA_L fuer TDA1541_SIM_BAL (Chip 1 Pin 4) */
+#define DSPMAX_DAC_OUT_DOR_N_PIN    9u /* !DATA_R fuer TDA1541_SIM_BAL (Chip 2 Pin 4) */
 #define DSPMAX_DAC_OUT_BCKO_PIN     14u /* BCKO / BCK / CL */
 #define DSPMAX_DAC_OUT_WCKO_PIN     15u /* WCKO / WS / LE (BCKO + 1) */
 
+#ifdef DSPMAX_SSD1322
+/* Dedicated PIO2 SM2 bus. Strap CS# low and select 3-wire on the module. */
+#define DSPMAX_OLED_DATA_PIN  16u
+#define DSPMAX_OLED_CLK_PIN   17u
+#define DSPMAX_OLED_RESET_PIN 18u
+#else
 /* --- Control Surface / I2C (SSD1309 128x64 OLED Display) --- */
 #define DSPMAX_I2C_PORT             i2c0
-#define DSPMAX_I2C_SDA_PIN          8u
-#define DSPMAX_I2C_SCL_PIN          9u
+#define DSPMAX_I2C_SDA_PIN          16u
+#define DSPMAX_I2C_SCL_PIN          17u
 #define DSPMAX_I2C_BAUD_HZ          400000u
 #define DSPMAX_OLED_I2C_ADDR        0x3Cu   /* Standard SSD1309 I2C-Adresse (alternativ 0x3D) */
 
+#endif
+
 /* --- Rotary Encoder #1: Menue + Pushbutton (interner Pull-Up, aktiv LOW gegen GND) --- */
-#define DSPMAX_ENC_A_PIN            18u     /* Quadratur-Phase A */
-#define DSPMAX_ENC_B_PIN            19u     /* Quadratur-Phase B */
-#define DSPMAX_ENC_BTN_PIN          21u     /* Pushbutton (kurz = OK/Menue, lang = Zurueck/Mute) */
+#define DSPMAX_ENC_A_PIN            26u     /* Quadratur-Phase A */
+#define DSPMAX_ENC_B_PIN            27u     /* Quadratur-Phase B */
+#define DSPMAX_ENC_BTN_PIN          22u     /* Pushbutton (kurz = OK/Menue, lang = Zurueck/Mute) */
 
 /* --- Analoges 10k-Linear-Potentiometer fuer 64-Bit-Lautstaerke (RP2350 ADC2) ---
  *   10k lin zwischen 3V3 und GND, Schleifer an GPIO 28 (+ 100 nF gegen GND empfohlen).
- *   GPIO 12 & GPIO 22 sind dadurch wieder komplett frei! */
+ *   GPIO 12: relay, GPIO 18: optional OLED reset. */
 #define DSPMAX_VOL_POT_PIN          28u     /* ADC2 Eingang fuer 10k lin Lautstaerke-Poti */
 #define DSPMAX_VOL_POT_ADC_CH       2u      /* RP2350A ADC-Kanal 2 = GPIO 28 */
 #define DSPMAX_VOL_STEPS_MAX        100u    /* 0 = Mute (-inf dB) .. 100 = Max */
@@ -92,8 +98,8 @@
  *   Gemeinsamer Bus (Serienwiderstaende 22-33 Ohm) speist GPIN0 (GPIO 20) & DAC-Reclocking. */
 #define DSPMAX_MCLK_OUT_PIN         13u     /* 256x Fs_base (HW clk_gpout0=GPIN0/2 oder PIO0 SM1) */
 #define DSPMAX_EXT_MCLK_GPIN0_PIN   20u     /* Ext. 3,3V TTL Dual-TCXO Eingang (RP2350 GPIN0) */
-#define DSPMAX_TCXO_44K_OE_PIN      0u      /* Enable (OE, aktiv HIGH) fuer 22,5792 MHz TCXO */
-#define DSPMAX_TCXO_48K_OE_PIN      4u      /* Enable (OE, aktiv HIGH) fuer 24,5760 MHz TCXO */
+#define DSPMAX_TCXO_44K_OE_PIN      19u      /* Enable (OE, aktiv HIGH) fuer 22,5792 MHz TCXO */
+#define DSPMAX_TCXO_48K_OE_PIN      21u      /* Enable (OE, aktiv HIGH) fuer 24,5760 MHz TCXO */
 #define DSPMAX_TCXO_44K_HZ          22579200u
 #define DSPMAX_TCXO_48K_HZ          24576000u
 #define DSPMAX_TCXO_DEADTIME_MS     2u      /* Tri-State Break-Before-Make Totzeit */
@@ -103,9 +109,9 @@
 #define DSPMAX_DEM_OUT1_PIN         10u     /* DEM-Clock Ausgang 1 (z. B. TDA1541 #1) */
 #define DSPMAX_DEM_OUT2_PIN         11u     /* DEM-Clock Ausgang 2 (z. B. TDA1541 #2, DEM1 + 1) */
 
-/* --- USART Console / Parser (verlegt auf GPIO 16/17, da GPIO 1 = I2S_IN_DATA!) --- */
-#define DSPMAX_UART_TX_PIN          16u
-#define DSPMAX_UART_RX_PIN          17u
+/* --- USART Console / Parser (UART0) --- */
+#define DSPMAX_UART_TX_PIN          0u
+#define DSPMAX_UART_RX_PIN          1u
 
 /* --- Hardware Mute-Relais (P16 / GP12: HIGH = Freigabe, LOW = Stumm/Boot) --- */
 #define DSPMAX_MUTE_RELAY_PIN       12u

@@ -8,8 +8,8 @@
 ; `pio_enable_sm_multi_mask_in_sync` -> exakt 40 PIO-Takte / Sample (16 Bit).
 ;
 ; Pins:
-;   OUT pin 0 : !DATA_L (GPIO 26 -> TDA1541A #1 Pin 4)
-;   OUT pin 1 : !DATA_R (GPIO 27 -> TDA1541A #2 Pin 4)
+;   OUT pin 0 : !DATA_L (GPIO 8 -> TDA1541A #1 Pin 4)
+;   OUT pin 1 : !DATA_R (GPIO 9 -> TDA1541A #2 Pin 4)
 ; =============================================================================
 
 .program dac_out_tda_sim_bal_n

@@ -5,9 +5,9 @@
 ; DSPMax - I2S Slave Receiver (Philips I2S, 64 BCK pro Frame, MSB first)
 ;
 ; Pins (RELATIV zur IN-Basis, damit die Pinbelegung nur in dspmax_config.h steht):
-;   in pin 0 : I2S_IN_DATA   (GPIO 1)
-;   in pin 1 : I2S_IN_BCK    (GPIO 2)
-;   in pin 2 : I2S_IN_LRCLK  (GPIO 3)  -> zusaetzlich als JMP-Pin konfiguriert
+;   in pin 0 : I2S_IN_DATA   (GPIO 3)
+;   in pin 1 : I2S_IN_BCK    (GPIO 4)
+;   in pin 2 : I2S_IN_LRCLK  (GPIO 5)  -> zusaetzlich als JMP-Pin konfiguriert
 ;
 ; Ablauf:
 ;   - resync: Einmalige Synchronisation auf die fallende LRCLK-Flanke
