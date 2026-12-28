@@ -35,7 +35,14 @@ typedef enum {
     UART_CMD_SET_DAC,           /* dac <bb24|bb20|bb18|bb16|tda1387|tda1541_sim|tda1541_bal|tda1540|tda1541_staggered> */
     UART_CMD_SET_BITS,          /* bits <14|16|18|20|24> */
     UART_CMD_SET_DITHER,        /* dither <on|off> */
-    UART_CMD_SET_SHAPER,        /* shaper <0|1|2> */
+    UART_CMD_SET_SHAPER,        /* shaper <0|1|2|3|4|5> */
+    UART_CMD_SET_HDCD,          /* hdcd <off|auto|pmd100> */
+    UART_CMD_SET_DEEMPH,        /* deemph <off|on|auto> */
+    UART_CMD_SET_PHASE,         /* phase <0|180> */
+    UART_CMD_SET_BALANCE,       /* bal <-6..+6 half-dB> */
+    UART_CMD_SET_DC_BLOCK,      /* dc <on|off> */
+    UART_CMD_SET_CROSSFEED,     /* xfeed <on|off> */
+    UART_CMD_SET_METER,         /* meter <vu|fft> */
     UART_CMD_SET_SLEW,          /* slew <off|lim> */
     UART_CMD_SET_DEM,           /* dem <off|1/8|1/4|1/2|1x|2x|3x> */
     UART_CMD_SET_DEM_SPREAD,    /* dem spread <off|sin|cos> */
@@ -73,6 +80,10 @@ typedef struct {
         dspmax_dem_mode_t     dem_mode;
         dspmax_dem_spread_t   dem_spread;
         dspmax_clk_mode_t     clk_mode;
+        dspmax_hdcd_mode_t    hdcd_mode;
+        dspmax_deemph_mode_t  deemph_mode;
+        dspmax_meter_mode_t   meter_mode;
+        int8_t                balance_half_db;
         dspmax_clk_source_t   clk_source;
         dspmax_vcxo_bw_t      vcxo_bw;
         dspmax_vol_curve_t    vol_curve;

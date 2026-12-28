@@ -10,12 +10,18 @@
 static uint32_t dac_mode_tx_block_words(dspmax_dac_mode_t mode, uint32_t osr_samples) {
     uint32_t bits_per_sample;
     switch (mode) {
-        case DSPMAX_DAC_BURRBROWN_24:    bits_per_sample = 48u; break;
-        case DSPMAX_DAC_BURRBROWN_20:    bits_per_sample = 40u; break;
-        case DSPMAX_DAC_BURRBROWN_18:    bits_per_sample = 36u; break;
-        case DSPMAX_DAC_TDA1387_BAL:     bits_per_sample = 64u; break;
-        case DSPMAX_DAC_TDA1540:         bits_per_sample = 28u; break;
-        default:                         bits_per_sample = 32u; break;
+        case DSPMAX_DAC_I2S_32_BAL:      bits_per_sample = 128u; break;
+        case DSPMAX_DAC_I2S_16_BAL:
+        case DSPMAX_DAC_I2S_32:          bits_per_sample = 64u;  break;
+        case DSPMAX_DAC_BURRBROWN_24:
+        case DSPMAX_DAC_BURRBROWN_24_BAL:bits_per_sample = 48u;  break;
+        case DSPMAX_DAC_BURRBROWN_20:
+        case DSPMAX_DAC_BURRBROWN_20_BAL:bits_per_sample = 40u;  break;
+        case DSPMAX_DAC_BURRBROWN_18:
+        case DSPMAX_DAC_BURRBROWN_18_BAL:bits_per_sample = 36u;  break;
+        case DSPMAX_DAC_TDA1540:
+        case DSPMAX_DAC_TDA1540_BAL:     bits_per_sample = 28u;  break;
+        default:                         bits_per_sample = 32u;  break;
     }
     return (osr_samples * bits_per_sample) / 32u;
 }
@@ -63,7 +69,58 @@ static void __not_in_flash_func(pack_osr_block_for_dac)(
     uint32_t *block)
 {
     switch (mode) {
-        case DSPMAX_DAC_BURRBROWN_24: {
+        case DSPMAX_DAC_I2S_16: {
+            /* Standard Philips I2S Stereo (32 BCK/Frame): 16b L | 16b R */
+            for (uint32_t s = 0; s < osr_samples; ++s) {
+                const uint32_t ul = ((uint32_t)l_samples[s] >> 8) & 0xFFFFu;
+                const uint32_t ur = ((uint32_t)r_samples[s] >> 8) & 0xFFFFu;
+                block[s] = (ul << 16) | ur;
+            }
+            break;
+        }
+
+        case DSPMAX_DAC_I2S_16_BAL: {
+            /* Dual-Mono Balanced I2S (32 BCK/Frame): Wort 0 = Morton(+L,+R), Wort 1 = Morton(!L,!R) */
+            for (uint32_t s = 0; s < osr_samples; ++s) {
+                const uint32_t ul = ((uint32_t)l_samples[s] >> 8) & 0xFFFFu;
+                const uint32_t ur = ((uint32_t)r_samples[s] >> 8) & 0xFFFFu;
+                const uint32_t w0 = spread16(ul) | (spread16(ur) << 1);
+                block[2u * s]      = w0;
+                block[2u * s + 1u] = ~w0;
+            }
+            break;
+        }
+
+        case DSPMAX_DAC_I2S_32: {
+            /* Standard Philips I2S Stereo (64 BCK/Frame): 24b linksbuendig im 32b-Slot */
+            for (uint32_t s = 0; s < osr_samples; ++s) {
+                block[2u * s]      = (uint32_t)l_samples[s] << 8;
+                block[2u * s + 1u] = (uint32_t)r_samples[s] << 8;
+            }
+            break;
+        }
+
+        case DSPMAX_DAC_I2S_32_BAL: {
+            /* Dual-Mono Balanced I2S (64 BCK/Frame): +L/+R (2 Worte) dann -L/-R (2 Worte) */
+            for (uint32_t s = 0; s < osr_samples; ++s) {
+                const int32_t  ls = l_samples[s];
+                const int32_t  rs = r_samples[s];
+                const int32_t  nl = (ls <= -8388608) ? 8388607 : -ls;
+                const int32_t  nr = (rs <= -8388608) ? 8388607 : -rs;
+                const uint32_t ul = (uint32_t)ls << 8;
+                const uint32_t ur = (uint32_t)rs << 8;
+                const uint32_t unl = (uint32_t)nl << 8;
+                const uint32_t unr = (uint32_t)nr << 8;
+                block[4u * s]      = spread16(ul >> 16)  | (spread16(ur >> 16)  << 1);
+                block[4u * s + 1u] = spread16(ul & 0xFFFFu) | (spread16(ur & 0xFFFFu) << 1);
+                block[4u * s + 2u] = spread16(unl >> 16) | (spread16(unr >> 16) << 1);
+                block[4u * s + 3u] = spread16(unl & 0xFFFFu) | (spread16(unr & 0xFFFFu) << 1);
+            }
+            break;
+        }
+
+        case DSPMAX_DAC_BURRBROWN_24:
+        case DSPMAX_DAC_BURRBROWN_24_BAL: {
             uint32_t w = 0u;
             for (uint32_t s = 0; s < osr_samples; s += 2u) {
                 const uint32_t ul0 = (uint32_t)l_samples[s]      & 0x00FFFFFFu;
@@ -83,7 +140,8 @@ static void __not_in_flash_func(pack_osr_block_for_dac)(
             break;
         }
 
-        case DSPMAX_DAC_BURRBROWN_20: {
+        case DSPMAX_DAC_BURRBROWN_20:
+        case DSPMAX_DAC_BURRBROWN_20_BAL: {
             bitwriter_t bw = { .out = block, .idx = 0u, .acc = 0ULL, .bits = 0u };
             for (uint32_t s = 0; s < osr_samples; ++s) {
                 const uint32_t ul  = (uint32_t)l_samples[s] & 0x00FFFFFFu;
@@ -96,7 +154,8 @@ static void __not_in_flash_func(pack_osr_block_for_dac)(
             break;
         }
 
-        case DSPMAX_DAC_BURRBROWN_18: {
+        case DSPMAX_DAC_BURRBROWN_18:
+        case DSPMAX_DAC_BURRBROWN_18_BAL: {
             bitwriter_t bw = { .out = block, .idx = 0u, .acc = 0ULL, .bits = 0u };
             for (uint32_t s = 0; s < osr_samples; ++s) {
                 const uint32_t ul  = (uint32_t)l_samples[s] & 0x00FFFFFFu;
@@ -110,23 +169,12 @@ static void __not_in_flash_func(pack_osr_block_for_dac)(
         }
 
         case DSPMAX_DAC_BURRBROWN_16:
+        case DSPMAX_DAC_BURRBROWN_16_BAL:
         case DSPMAX_DAC_TDA1541_STAG: {
             for (uint32_t s = 0; s < osr_samples; ++s) {
                 const uint32_t ul = ((uint32_t)l_samples[s] >> 8) & 0xFFFFu;
                 const uint32_t ur = ((uint32_t)r_samples[s] >> 8) & 0xFFFFu;
                 block[s] = spread16(ul) | (spread16(ur) << 1);
-            }
-            break;
-        }
-
-        case DSPMAX_DAC_TDA1387_BAL: {
-            /* TDA1387 Dual-Mono Balanced I2S: Wort 0 = Morton(+L,+R), Wort 1 = Morton(!L,!R) */
-            for (uint32_t s = 0; s < osr_samples; ++s) {
-                const uint32_t ul = ((uint32_t)l_samples[s] >> 8) & 0xFFFFu;
-                const uint32_t ur = ((uint32_t)r_samples[s] >> 8) & 0xFFFFu;
-                const uint32_t w0 = spread16(ul) | (spread16(ur) << 1);
-                block[2u * s]      = w0;
-                block[2u * s + 1u] = ~w0;
             }
             break;
         }
@@ -143,7 +191,8 @@ static void __not_in_flash_func(pack_osr_block_for_dac)(
             break;
         }
 
-        case DSPMAX_DAC_TDA1540: {
+        case DSPMAX_DAC_TDA1540:
+        case DSPMAX_DAC_TDA1540_BAL: {
             /* TDA1540: 14-Bit OFFSET BINARY (MSB invertiert -> Bit 13!), 28 Bit / Sample */
             bitwriter_t bw = { .out = block, .idx = 0u, .acc = 0ULL, .bits = 0u };
             for (uint32_t s = 0; s < osr_samples; ++s) {

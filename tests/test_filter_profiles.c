@@ -5,9 +5,9 @@
 #include "uart_parser.c"
 
 int main(void) {
-    const unsigned ids[] = {0, 3};
-    const char *commands[] = {"filter reference", "filter audiophile"};
-    assert(FILTER_PROFILE_COUNT == 2);
+    const unsigned ids[] = {0, 3, 8};
+    const char *commands[] = {"filter reference", "filter audiophile", "filter legacy"};
+    assert(FILTER_PROFILE_COUNT == 3);
     uart_cmd_t cmd;
     for (unsigned i = 0; i < FILTER_PROFILE_COUNT; ++i) {
         parse_line(commands[i], &cmd);
@@ -28,13 +28,13 @@ int main(void) {
     }
     parse_line("osr nos", &cmd);
     assert(cmd.id == UART_CMD_SET_OSR && cmd.arg.osr == 1);
-    for (unsigned id = 0; id <= 8; ++id) {
+    for (unsigned id = 0; id <= 9; ++id) {
         dspmax_runtime_config_t cfg = DSPMAX_RUNTIME_CONFIG_DEFAULT;
         cfg.filter_mode = (dspmax_filter_mode_t)id;
         cfg.osr_factor = 4;
         cfg.sample_rate_hz = 96000;
         filter_restore(&cfg);
-        assert(cfg.filter_mode == ((id == 3) ? id : 0));
+        assert(cfg.filter_mode == ((id == 3 || id == 8) ? id : 0));
         assert(cfg.osr_factor == (id == 7 ? 1 : 4));
         assert(cfg.sample_rate_hz == 96000);
     }

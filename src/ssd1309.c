@@ -56,6 +56,29 @@ bool oled_init(oled_t *disp) {
     return disp->present;
 }
 
+void oled_set_brightness(oled_t *disp, uint8_t pct) {
+    if (!disp || !disp->present) {
+        return;
+    }
+    if (pct > 100u) pct = 100u;
+    if (pct < 5u)   pct = 5u;
+    const uint8_t contrast = (uint8_t)(8u + (pct * 247u) / 100u);
+    const uint8_t cmds[2]  = { 0x81u, contrast };
+    (void)send_cmds(disp, cmds, sizeof(cmds));
+}
+
+void oled_set_pixel_shift(oled_t *disp, int8_t dx, int8_t dy) {
+    if (!disp) {
+        return;
+    }
+    if (dx < -2) dx = -2;
+    if (dx >  2) dx =  2;
+    if (dy < -1) dy = -1;
+    if (dy >  1) dy =  1;
+    disp->shift_x = dx;
+    disp->shift_y = dy;
+}
+
 bool oled_flush(oled_t *disp) {
     if (!disp->present) {
         return false;
@@ -73,7 +96,28 @@ bool oled_flush(oled_t *disp) {
         if (!send_cmds(disp, page_cmds, sizeof(page_cmds))) {
             return false;
         }
-        memcpy(&tx[1], &disp->fb[(uint32_t)page * OLED_WIDTH], OLED_WIDTH);
+        if (disp->shift_x == 0 && disp->shift_y == 0) {
+            memcpy(&tx[1], &disp->fb[(uint32_t)page * OLED_WIDTH], OLED_WIDTH);
+        } else {
+            const int dx = disp->shift_x;
+            const int dy = disp->shift_y;
+            for (unsigned x = 0u; x < OLED_WIDTH; ++x) {
+                uint8_t col_byte = 0u;
+                const int sx = (int)x - dx;
+                if (sx >= 0 && sx < (int)OLED_WIDTH) {
+                    for (unsigned bit = 0u; bit < 8u; ++bit) {
+                        const int sy = (int)(page * 8u + bit) - dy;
+                        if (sy >= 0 && sy < (int)OLED_HEIGHT) {
+                            const uint8_t src_b = disp->fb[((unsigned)sy >> 3) * OLED_WIDTH + (unsigned)sx];
+                            if (src_b & (1u << (sy & 7))) {
+                                col_byte |= (uint8_t)(1u << bit);
+                            }
+                        }
+                    }
+                }
+                tx[1u + x] = col_byte;
+            }
+        }
         int rc = i2c_write_timeout_us(disp->i2c, disp->addr, tx, sizeof(tx),
                                       false, SSD1309_I2C_TIMEOUT_US);
         if (rc != (int)sizeof(tx)) {

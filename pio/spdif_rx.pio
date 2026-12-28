@@ -1,0 +1,50 @@
+; SPDX-FileCopyrightText: 2026 Markus Weissenböck
+; SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial
+
+; =============================================================================
+; DSPMax - S/PDIF Bi-Phase-Mark Flanken-Zeit-Capture auf GPIO 7 (PIO0 SM2)
+;
+; Misst abwechselnd die Dauer von HIGH- und LOW-Pulsen in Einheiten von
+; 2 clk_sys-Takten (~3,91 ns @ 512 MHz):
+;   - 44,1 kHz: 1T = 45,4 Ticks, 2T = 90,7 Ticks, 3T = 136,1 Ticks
+;   - 192  kHz: 1T = 10,4 Ticks, 2T = 20,8 Ticks, 3T =  31,3 Ticks
+; Alle gueltigen Pulsbreiten passen in 8 Bit (DMA_SIZE_8 -> 1024-Byte Ringpuffer).
+; Nur 12 Instruktionen -> passt direkt neben i2s_slave_in & mclk_out in PIO0!
+; =============================================================================
+
+.program spdif_rx
+
+.wrap_target
+    set y, 0
+wait_low:
+    jmp pin high_cnt
+    jmp push_h
+high_cnt:
+    jmp y-- wait_low
+push_h:
+    mov isr, ~y
+    push noblock
+    set y, 0
+wait_high:
+    jmp pin push_l
+    jmp y-- wait_high
+push_l:
+    mov isr, ~y
+    push noblock
+.wrap
+
+% c-sdk {
+#include "hardware/pio.h"
+
+static inline void spdif_rx_program_init(PIO pio, uint sm, uint offset, uint pin) {
+    pio_sm_config c = spdif_rx_program_get_default_config(offset);
+    sm_config_set_jmp_pin(&c, pin);
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
+    sm_config_set_clkdiv(&c, 1.0f);
+
+    pio_gpio_init(pio, pin);
+    gpio_pull_down(pin);
+    pio_sm_set_consecutive_pindirs(pio, sm, pin, 1, false);
+    pio_sm_init(pio, sm, offset, &c);
+}
+%}

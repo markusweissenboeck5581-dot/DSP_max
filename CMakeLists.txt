@@ -38,20 +38,16 @@ project(DSP_max C CXX ASM)
 # Initialise the Raspberry Pi Pico SDK
 pico_sdk_init()
 
-# Optional lab builds only. Keep the normal VS Code Release at 381 MHz.
-set(DSPMAX_CLOCK_MHZ "381" CACHE STRING "System clock profile in MHz")
-set_property(CACHE DSPMAX_CLOCK_MHZ PROPERTY STRINGS 381 404 408 424 432 512)
-option(DSPMAX_ALLOW_1500MV "Allow experimental RP2350 overvoltage at 512 MHz (permanent damage possible)" OFF)
+# Default Release runs at 512 MHz / 1.50 V (QSPI /7 = 73.1 MHz).
+set(DSPMAX_CLOCK_MHZ "512" CACHE STRING "System clock profile in MHz")
+set_property(CACHE DSPMAX_CLOCK_MHZ PROPERTY STRINGS 512 381 404 408 424 432)
+option(DSPMAX_ALLOW_1500MV "Enable standalone 512 MHz SRAM stress test targets (oc_ram_test / oc_stress_60s)" OFF)
 if(DSPMAX_CLOCK_MHZ STREQUAL "381")
     set(DSPMAX_QMI_DIV 5)
 elseif(DSPMAX_CLOCK_MHZ MATCHES "^(404|408|424|432)$")
     set(DSPMAX_QMI_DIV 6)
 elseif(DSPMAX_CLOCK_MHZ STREQUAL "512")
-    if(NOT DSPMAX_ALLOW_1500MV)
-        message(FATAL_ERROR "512 MHz requires explicit DSPMAX_ALLOW_1500MV=ON. Risk of permanent damage.")
-    endif()
     set(DSPMAX_QMI_DIV 7)
-    message(WARNING "Experimental 512 MHz / 1.50 V build exceeds the RP2350 safe voltage range")
 else()
     message(FATAL_ERROR "Unsupported DSPMax clock profile")
 endif()
@@ -59,9 +55,6 @@ endif()
 # Separate generated headers allow Ninja to build both variants concurrently.
 function(dspmax_firmware display)
     set(target DSP_max_${display})
-    if(DSPMAX_CLOCK_MHZ STREQUAL "512")
-        string(APPEND target "_LAB_512MHz_1500mV")
-    endif()
     set(pio_dir ${CMAKE_CURRENT_BINARY_DIR}/generated/${display})
     file(MAKE_DIRECTORY ${pio_dir})
     add_executable(${target}
@@ -71,6 +64,8 @@ function(dspmax_firmware display)
             src/tcxo_ctrl.c
             src/soft_vcxo.c
             src/fir_filter.c
+            src/hdcd_decoder.c
+            src/spdif_rx.c
             src/siggen.c
             src/oled.c
             src/rotary_encoder.c
@@ -96,9 +91,11 @@ function(dspmax_firmware display)
 
     # Generate PIO headers
     pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/i2s_slave_in.pio OUTPUT_DIR ${pio_dir})
+    pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/spdif_rx.pio OUTPUT_DIR ${pio_dir})
     pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/mclk_out.pio OUTPUT_DIR ${pio_dir})
     pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/dac_out_burrbrown.pio OUTPUT_DIR ${pio_dir})
-    pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/dac_out_tda1387_bal.pio OUTPUT_DIR ${pio_dir})
+    pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/dac_out_i2s_stereo.pio OUTPUT_DIR ${pio_dir})
+    pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/dac_out_i2s_bal.pio OUTPUT_DIR ${pio_dir})
     pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/dac_out_tda_sim.pio OUTPUT_DIR ${pio_dir})
     pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/dac_out_tda_sim_bal_n.pio OUTPUT_DIR ${pio_dir})
     pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/dac_out_tda1541_staggered.pio OUTPUT_DIR ${pio_dir})
@@ -110,7 +107,7 @@ function(dspmax_firmware display)
     pico_enable_stdio_usb(${target} 0)
 
     # Hardware-Absicherung:
-    # - PICO_FLASH_SPI_CLKDIV=5: QSPI-Flash laeuft bei 381 MHz sicher mit 76,2 MHz
+    # - PICO_FLASH_SPI_CLKDIV=7: QSPI-Flash laeuft bei 512 MHz sicher mit 73,1 MHz
     # - PICO_DOUBLE_IN_RAM=1 / PICO_FLOAT_IN_RAM=1: DCP-Double- & Float-Routinen im SRAM
     #   (keine XIP-Flash-Stalls waehrend der 64-Bit-FIR-Berechnung im DMA_IRQ_0)
     # - UART0 GPIO 0/1

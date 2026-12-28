@@ -10,7 +10,7 @@
 
 int main(void) {
     dspmax_filter_design_init();
-    const float stage1[] = {63.5f, 2.5f};
+    const float stage1[] = {63.5f, 2.5f, 42.5f};
     assert(FILTER_PROFILE_COUNT == sizeof(stage1) / sizeof(stage1[0]));
     for (unsigned i = 0; i < FILTER_PROFILE_COUNT; ++i) {
         dspmax_runtime_config_t cfg = DSPMAX_RUNTIME_CONFIG_DEFAULT;
@@ -18,10 +18,10 @@ int main(void) {
         cfg.output_bits = 24;
         cfg.dither_enabled = false;
         cfg.shaper_order = DSPMAX_SHAPER_OFF;
-        for (unsigned osr = 1; osr <= 8; osr *= 2) {
+        for (unsigned osr = 1; osr <= 16; osr *= 2) {
             cfg.osr_factor = osr;
-            const float expected = osr == 1 ? 0 : (osr == 8 && i == 0 ? 87.5f : stage1[i])
-                + (osr >= 4 ? 5.25f : 0) + (osr == 8 ? 1.375f : 0);
+            const float expected = osr == 1 ? 0 : (osr >= 4 && i == 0 ? 87.5f : stage1[i])
+                + (osr >= 4 ? 6.25f : 0) + (osr >= 8 ? 2.125f : 0) + (osr >= 16 ? 0.4375f : 0);
             assert(dspmax_filter_group_delay_samples(cfg.filter_mode, osr) == expected);
             dspmax_channel_state_t ch;
             dspmax_channel_init(&ch, 1);
@@ -30,7 +30,7 @@ int main(void) {
             int32_t maximum = 0;
             int64_t sum = 0;
             for (unsigned n = 0; n < 220; n++) {
-                int32_t out[8];
+                int32_t out[16];
                 dspmax_process_sample(&ch, n ? 0 : (1 << 30), &cfg, INT32_MAX, 0, out);
                 for (unsigned j = 0; j < osr; j++) {
                     sum += out[j];
@@ -46,6 +46,6 @@ int main(void) {
                 assert(peak == (unsigned)(expected * osr));
         }
     }
-    puts("PASS: firmware FIR impulse, gain and latency at 1x/2x/4x/8x");
+    puts("PASS: firmware FIR impulse, gain and latency at 1x/2x/4x/8x/16x");
     return 0;
 }

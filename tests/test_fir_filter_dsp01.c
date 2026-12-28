@@ -196,7 +196,7 @@ static void ref_process(ref_ch_t *ch, int32_t in_32, const dspmax_runtime_config
             ref_poly2(ch->s1, ch->s1_pos, g_q0_super_slow, g_q1_super_slow, g_p2_super_slow.len, &s1[0], &s1[1]);
             break;
         default:
-            if (cfg->osr_factor == 8)
+            if (cfg->osr_factor >= 4)
                 ref_hb(ch->s1, ch->s1_pos, g_ref8, 176, 87, &s1[0], &s1[1]);
             else
                 ref_hb(ch->s1, ch->s1_pos, g_q_s1_sharp, g_hb_s1_sharp.len, g_hb_s1_sharp.center, &s1[0], &s1[1]);

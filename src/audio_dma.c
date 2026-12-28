@@ -325,8 +325,8 @@ void __not_in_flash_func(audio_dma_rx_reset_read_ptr)(audio_dma_t *dma) {
 void __not_in_flash_func(audio_dma_rx_read_block)(audio_dma_t *dma,
                                                   int32_t *left, int32_t *right,
                                                   uint32_t frames) {
-    /* The caller checked the completed write count for this entire block. */
+    const uint32_t read_frame = dma->rx_read_frame;
     __dmb();
-    rx_copy_frames(g_rx_ring_buf, dma->rx_read_frame, left, right, frames);
-    dma->rx_read_frame += frames;
+    rx_copy_frames(g_rx_ring_buf, read_frame, left, right, frames);
+    dma->rx_read_frame = read_frame + frames;
 }

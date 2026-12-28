@@ -26,18 +26,63 @@
 #define FIR_NS2_C2_Q16  (-45875LL)      /* -0.70 * 65536 */
 #define FIR_Q30_SCALE   1073741824.0    /* 2^30 (Koeffizienten Q2.30, Bereich [-2, +2)) */
 
+/* Chebyshev-optimale Multi-Bit NTF-Koeffizienten (Q16, symmetrisch -> max. 2 Multiplikationen!):
+ *   Tier 0: out_fs >= 300 kHz (8x @ 44.1/48k, 4x @ 88.2/96k, 2x @ 176.4/192k)
+ *   Tier 1: out_fs >= 150 kHz (4x @ 44.1/48k, 2x @ 88.2/96k)
+ *   Tier 2: out_fs <  150 kHz (2x @ 44.1/48k)
+ *   Order 3: fb = a1*(e1 - e2) + e3
+ *   Order 4: fb = a1*(e1 + e3) - a2*e2 - e4
+ *   Order 5: fb = a1*(e1 - e4) - a2*(e2 - e3) + e5  (Full-In Extreme: 14b ~163 dB / 16b ~175 dB!) */
+static const int64_t k_ns3_a1_q16[3] = { 190421LL, 172445LL, 108866LL };
+static const int64_t k_ns4_a1_q16[3] = { 253895LL, 229926LL, 145065LL };
+static const int64_t k_ns4_a2_q16[3] = { 376849LL, 330801LL, 187499LL };
+static const int64_t k_ns5_a1_q16[3] = { 317369LL, 287407LL, 181333LL };
+static const int64_t k_ns5_a2_q16[3] = { 624752LL, 539543LL, 284436LL };
+
+/* Redbook De-Emphasis (50 us / 15 us) Q2.30 Koeffizienten & Auto-Status (SRAM) */
+static volatile bool    g_deemph_auto_flag = false;
+static volatile int32_t g_deemph_b0_q30    = 1073741824; /* 1.0 */
+static volatile int32_t g_deemph_b1_q30    = 0;
+static volatile int32_t g_deemph_a1_q30    = 0;
+static uint32_t         g_deemph_fs_hz     = 0u;
+
+void dspmax_filter_set_deemph_state(bool auto_detected, uint32_t out_fs_hz) {
+    g_deemph_auto_flag = auto_detected;
+    if (out_fs_hz < 44100u || out_fs_hz == g_deemph_fs_hz) {
+        return;
+    }
+    /* Exakte bilineare Transformation fuer H(s) = (1 + s*T2) / (1 + s*T1),
+     * T1 = 50 us, T2 = 15 us, bei OSR-Rate (z. B. 352,8 kHz: < 0,004 dB Fehler bis 20 kHz!) */
+    const double fs = (double)out_fs_hz;
+    const double k  = 2.0 * fs;
+    const double t1 = 50.0e-6;
+    const double t2 = 15.0e-6;
+    const double a0 = 1.0 + k * t1;
+    const double b0 = (1.0 + k * t2) / a0;
+    const double b1 = (1.0 - k * t2) / a0;
+    const double a1 = (1.0 - k * t1) / a0;
+    g_deemph_b0_q30 = (int32_t)llround(b0 * FIR_Q30_SCALE);
+    g_deemph_b1_q30 = (int32_t)llround(b1 * FIR_Q30_SCALE);
+    g_deemph_a1_q30 = (int32_t)llround(a1 * FIR_Q30_SCALE);
+    g_deemph_fs_hz  = out_fs_hz;
+}
+
 /* --- Q2.30 Echtzeit-Koeffizientenspeicher (1-Takt Cortex-M33 SMLAL, 64-Bit Akkumulator) --- */
-static int32_t g_ref8[FIR_S1_HIST];
-static int32_t g_audio8_even[FIR_AUDIO_8X_TAPS / 2u];
-static int32_t g_audio8_odd[FIR_AUDIO_8X_TAPS / 2u];
-static int32_t g_q_s1_sharp[FIR_HB_HIST(FIR_S1_SHARP_TAPS)];
+_Alignas(8) static int32_t g_ref8[FIR_S1_HIST];
+_Alignas(8) static int32_t g_audio8_even[FIR_AUDIO_8X_TAPS / 2u];
+_Alignas(8) static int32_t g_audio8_odd[FIR_AUDIO_8X_TAPS / 2u];
+_Alignas(8) static int32_t g_q_s1_sharp[FIR_HB_HIST(FIR_S1_SHARP_TAPS)];
 #ifdef DSPMAX_TEST_LEGACY_FIR
-static int32_t g_q_s1_slow[FIR_HB_HIST(FIR_S1_SLOW_TAPS)];
+_Alignas(8) static int32_t g_q_s1_slow[FIR_HB_HIST(FIR_S1_SLOW_TAPS)];
 #endif
-static int32_t g_q0_min_sharp[FIR_S1_MIN_SHARP_TAPS / 2u];
-static int32_t g_q1_min_sharp[FIR_S1_MIN_SHARP_TAPS / 2u];
-static int32_t g_q_s2[FIR_S2_HIST];
-static int32_t g_q_s3[FIR_S3_HIST];
+_Alignas(8) static int32_t g_q0_min_sharp[FIR_S1_MIN_SHARP_TAPS / 2u];
+_Alignas(8) static int32_t g_q1_min_sharp[FIR_S1_MIN_SHARP_TAPS / 2u];
+_Alignas(8) static int32_t g_q_leg_7030[FIR_HB_HIST(FIR_LEG_7030_TAPS)];
+_Alignas(8) static int32_t g_q_leg_7220[FIR_HB_HIST(FIR_LEG_7220_TAPS)];
+_Alignas(8) static int32_t g_q_leg_5847[FIR_HB_HIST(FIR_LEG_5847_TAPS)];
+_Alignas(8) static int32_t g_q_s2[FIR_S2_HIST];
+_Alignas(8) static int32_t g_q_s3[FIR_S3_HIST];
+_Alignas(8) static int32_t g_q_s4[FIR_S4_HIST];
 
 static void convert_to_q30(const double *src, int32_t *dst, uint32_t len) {
     for (uint32_t i = 0u; i < len; ++i) {
@@ -55,32 +100,21 @@ typedef struct {
     uint32_t      center;
 } hb_coeffs_t;
 
-/* Two polyphase branches for Minimum Phase Sharp. */
+/* Two polyphase branches for Audiophile (minimum-phase). */
 typedef struct {
     const double *e0;
     const double *e1;
     uint32_t      len;
 } poly2_coeffs_t;
 
-/* Boot-time coefficient design buffers. */
-static double g_e_s1_sharp[FIR_HB_HIST(FIR_S1_SHARP_TAPS)];
-#ifdef DSPMAX_TEST_LEGACY_FIR
-static double g_e_s1_slow[FIR_HB_HIST(FIR_S1_SLOW_TAPS)];
-#endif
-
-
-static double g_e0_min_sharp[FIR_S1_MIN_SHARP_TAPS / 2u];
-static double g_e1_min_sharp[FIR_S1_MIN_SHARP_TAPS / 2u];
-
-static double g_e_s2[FIR_S2_HIST];
-static double g_e_s3[FIR_S3_HIST];
-
+/* Boot-time coefficient descriptors (tiny metadata; design buffers share scratch). */
 static hb_coeffs_t        g_hb_s1_sharp;
 #ifdef DSPMAX_TEST_LEGACY_FIR
 static hb_coeffs_t        g_hb_s1_slow;
 #endif
 static hb_coeffs_t        g_hb_s2;
 static hb_coeffs_t        g_hb_s3;
+static hb_coeffs_t        g_hb_s4;
 
 static poly2_coeffs_t     g_p2_min_sharp;
 
@@ -224,15 +258,13 @@ static void design_cepstrum_phase(uint32_t taps, double fc_2x, double beta,
                                   double *e0, double *e1, poly2_coeffs_t *out) {
     static double re[DESIGN_FFT_N];
     static double im[DESIGN_FFT_N];
-    static double proto[FIR_AUDIO_8X_TAPS];
 
-    design_linear_lp(proto, taps, fc_2x, beta);
+    /* Reuse `im` as prototype buffer before FFT to save 1.8 KB permanent .bss. */
+    design_linear_lp(im, taps, fc_2x, beta);
 
     memset(re, 0, sizeof(re));
+    memcpy(re, im, (size_t)taps * sizeof(double));
     memset(im, 0, sizeof(im));
-    for (uint32_t n = 0u; n < taps; ++n) {
-        re[n] = proto[n];
-    }
     fft_radix2(re, im, false);
 
     const double floor_mag = 1e-6;
@@ -261,10 +293,10 @@ static void design_cepstrum_phase(uint32_t taps, double fc_2x, double beta,
 
     for (uint32_t n = 0u; n < taps; ++n) {
         const uint32_t src = (n + DESIGN_FFT_N - pre_shift) & (DESIGN_FFT_N - 1u);
-        proto[n] = re[src];
+        im[n] = re[src];
     }
 
-    split_polyphase2(proto, taps, e0, e1, taps / 2u, out);
+    split_polyphase2(im, taps, e0, e1, taps / 2u, out);
 }
 
 #ifdef DSPMAX_TEST_LEGACY_FIR
@@ -272,12 +304,16 @@ static void design_cepstrum_phase(uint32_t taps, double fc_2x, double beta,
 #endif
 
 void dspmax_filter_design_init(void) {
-    /* Design once at boot. Reuse scratch space after quantizing the half-band. */
+    hdcd_tables_init();
+    dspmax_filter_set_deemph_state(false, 352800u);
+    /* Design once at boot. Reuse a single scratch buffer to save ~3.9 KB permanent .bss. */
     static double scratch[FIR_AUDIO_8X_TAPS];
     hb_coeffs_t hb;
     poly2_coeffs_t mp;
     _Static_assert(FIR_AUDIO_8X_TAPS >= FIR_S1_HIST, "half-band scratch");
     _Static_assert(FIR_AUDIO_8X_TAPS / 2u <= FIR_S1_HIST, "polyphase history");
+    _Static_assert(FIR_AUDIO_8X_TAPS >= FIR_S2_HIST && FIR_AUDIO_8X_TAPS >= FIR_S3_HIST, "s2/s3 scratch");
+
     design_halfband(scratch, FIR_REF_8X_TAPS, 17.0, &hb);
     convert_to_q30(scratch, g_ref8, hb.len);
     design_cepstrum_phase(FIR_AUDIO_8X_TAPS, 0.247, 15.0, 1.0, 0u,
@@ -285,30 +321,49 @@ void dspmax_filter_design_init(void) {
     convert_to_q30(mp.e0, g_audio8_even, mp.len);
     convert_to_q30(mp.e1, g_audio8_odd, mp.len);
 
-    /* Compact profiles for 2x and 4x. */
-    design_halfband(g_e_s1_sharp, FIR_S1_SHARP_TAPS, 12.0, &g_hb_s1_sharp);
+    /* Compact profile for 2x (beta=15.0 gives >146 dB stopband @ 20..24.1 kHz). */
+    design_halfband(scratch, FIR_S1_SHARP_TAPS, 15.0, &g_hb_s1_sharp);
+    convert_to_q30(scratch, g_q_s1_sharp, FIR_HB_HIST(FIR_S1_SHARP_TAPS));
+    g_hb_s1_sharp.e = NULL;
 #ifdef DSPMAX_TEST_LEGACY_FIR
-    design_halfband(g_e_s1_slow,  FIR_S1_SLOW_TAPS,  8.0,  &g_hb_s1_slow);
+    design_halfband(scratch, FIR_S1_SLOW_TAPS, 8.0, &g_hb_s1_slow);
+    convert_to_q30(scratch, g_q_s1_slow, FIR_HB_HIST(FIR_S1_SLOW_TAPS));
+    g_hb_s1_slow.e = NULL;
 #endif
 
-    /* Minimum Phase Sharp */
+    /* Minimum Phase Sharp (Audiophile 2x/4x) */
     design_cepstrum_phase(FIR_S1_MIN_SHARP_TAPS, 0.240, 10.5, 1.0, 0u,
-                          g_e0_min_sharp, g_e1_min_sharp, &g_p2_min_sharp);
+                          scratch, scratch + FIR_S1_MIN_SHARP_TAPS / 2u, &g_p2_min_sharp);
+    convert_to_q30(g_p2_min_sharp.e0, g_q0_min_sharp, FIR_S1_MIN_SHARP_TAPS / 2u);
+    convert_to_q30(g_p2_min_sharp.e1, g_q1_min_sharp, FIR_S1_MIN_SHARP_TAPS / 2u);
+    g_p2_min_sharp.e0 = NULL;
+    g_p2_min_sharp.e1 = NULL;
+
+    /* Legacy-Profile (automatisch passend zum gewaehlten DAC):
+     *   - SAA7030 (TDA1540): 75T, beta=4.9 -> -54.8 dB SB @ 24.3 kHz, +/-0.016 dB PB
+     *   - SAA7220 (TDA1541): 95T, beta=6.2 -> -63.7 dB SB @ 24.1 kHz, +/-0.006 dB PB
+     *   - SM5847  (BB/I2S): 171T, beta=12.4 -> -121.9 dB SB (Q3.29) / >117 dB @ 24b, +/-0.000007 dB PB */
+    design_halfband(scratch, FIR_LEG_7030_TAPS, 4.9, &hb);
+    convert_to_q30(scratch, g_q_leg_7030, hb.len);
+    design_halfband(scratch, FIR_LEG_7220_TAPS, 6.2, &hb);
+    convert_to_q30(scratch, g_q_leg_7220, hb.len);
+    design_halfband(scratch, FIR_LEG_5847_TAPS, 12.4, &hb);
+    convert_to_q30(scratch, g_q_leg_5847, hb.len);
 
     /* Shared stages 2 and 3. */
-    /* Kaiser windows optimized over the original input band (0..Fs/2). */
-    design_halfband(g_e_s2, FIR_S2_TAPS, 16.5, &g_hb_s2);
-    design_halfband(g_e_s3, FIR_S3_TAPS, 13.0, &g_hb_s3);
-
-    /* Convert to Q2.30. */
-    convert_to_q30(g_e_s1_sharp,    g_q_s1_sharp,    FIR_HB_HIST(FIR_S1_SHARP_TAPS));
-#ifdef DSPMAX_TEST_LEGACY_FIR
-    convert_to_q30(g_e_s1_slow,     g_q_s1_slow,     FIR_HB_HIST(FIR_S1_SLOW_TAPS));
-#endif
-    convert_to_q30(g_e0_min_sharp,  g_q0_min_sharp,  FIR_S1_MIN_SHARP_TAPS / 2u);
-    convert_to_q30(g_e1_min_sharp,  g_q1_min_sharp,  FIR_S1_MIN_SHARP_TAPS / 2u);
-    convert_to_q30(g_e_s2,          g_q_s2,          FIR_S2_HIST);
-    convert_to_q30(g_e_s3,          g_q_s3,          FIR_S3_HIST);
+    /* Kaiser windows optimized over the original input band (0..Fs/2):
+     *   S2 (51 taps, beta=17.5): >162 dB image rejection (68.2..88.2 kHz @ 44.1 kHz)
+     *   S3 (35 taps, beta=17.0): >165 dB image rejection (156.4..176.4 kHz @ 44.1 kHz) */
+    design_halfband(scratch, FIR_S2_TAPS, 17.5, &g_hb_s2);
+    convert_to_q30(scratch, g_q_s2, FIR_S2_HIST);
+    g_hb_s2.e = NULL;
+    design_halfband(scratch, FIR_S3_TAPS, 17.0, &g_hb_s3);
+    convert_to_q30(scratch, g_q_s3, FIR_S3_HIST);
+    g_hb_s3.e = NULL;
+    /* S4 (15 taps, beta=16.0): >160 dB image rejection (332.8..352.8 kHz @ 44.1 kHz, 8x -> 16x) */
+    design_halfband(scratch, FIR_S4_TAPS, 16.0, &g_hb_s4);
+    convert_to_q30(scratch, g_q_s4, FIR_S4_HIST);
+    g_hb_s4.e = NULL;
 #ifdef DSPMAX_TEST_LEGACY_FIR
     legacy_filter_design_init();
 #endif
@@ -328,7 +383,7 @@ void dspmax_filter_design_init(void) {
  *   3. Ueberlauf- & Saettigungsgrenzen:
  *      - Stufe 1 arbeitet auf x_q29 = in_sample_32 >> 2 in [-2^29, +2^29 - 1];
  *        daher gilt |x[i] + x[len-1-i]| <= 2^30 < INT32_MAX (kein int32-Ueberlauf).
- *      - Stufe 1 SHARP/SLOW haben L1 > 2 (3,139 / 2,369), weshalb |s1| > 2^30
+ *      - Stufe 1 SHARP/SLOW haben L1 > 2 (3,068 / 2,369), weshalb |s1| > 2^30
  *        erreichen kann. Stufe 2 und 3 nutzen daher hb_interp2_wide() ohne 32-Bit-
  *        Paarsumme (zwei 32x32->64 SMLAL-Befehle, |acc| <= 4,66e18 << INT64_MAX).
  *      - q59_to_q29() saettigt symmetrisch auf [-2147483647, +2147483647].
@@ -347,39 +402,65 @@ static inline void hb_push(int32_t *buf, uint32_t *pos, uint32_t hist_len, int32
     *pos = p;
 }
 
-/* Stufe-1 Half-Band mit 32-Bit-Symmetriefaltung: nur zulaessig fuer |x| <= 2^29 */
+/* Single-instruction signed 32x32->64 SMULL >> 31 on Cortex-M33.
+ * Prevents GCC from emitting a 5-instruction 64x64 multiply sequence when
+ * the caller already holds a sign-extended int64_t intermediate. */
+static inline int32_t mul_q29_q31(int32_t a, int32_t b) {
+#if defined(__ARM_ARCH_8M_MAIN__)
+    int32_t lo, hi;
+    __asm__ ("smull %0, %1, %2, %3" : "=&r"(lo), "=&r"(hi) : "r"(a), "r"(b));
+    return (int32_t)(((uint32_t)lo >> 31) | ((uint32_t)hi << 1));
+#else
+    return (int32_t)(((int64_t)a * (int64_t)b) >> 31);
+#endif
+}
+
+/* Stufe-1 Half-Band mit 32-Bit-Symmetriefaltung: nur zulaessig fuer |x| <= 2^29.
+ * Zwei unabhaengige 64-Bit-Akkumulatoren brechen die serielle SMLAL-Abhaengigkeitskette
+ * und vermeiden Register-Spilling auf Cortex-M33 (kein #pragma GCC unroll 4). */
 static inline void hb_interp2(const int32_t *buf, uint32_t pos, const int32_t *e,
                               uint32_t len, uint32_t center,
                               int32_t *y0, int32_t *y1) {
     const int32_t *x    = &buf[pos];
+    const int32_t *xr   = &buf[pos + len - 1u];
     const uint32_t half = len >> 1;
-    int64_t acc = 0;
+    int64_t acc0 = 0;
+    int64_t acc1 = 0;
+    uint32_t i = 0u;
 
-    #pragma GCC unroll 4
-    for (uint32_t i = 0u; i < half; ++i) {
-        const int32_t sum = x[i] + x[len - 1u - i];
-        acc += (int64_t)e[i] * (int64_t)sum;
+    for (; i + 1u < half; i += 2u) {
+        const int32_t s0 = x[i]      + xr[-(int32_t)i];
+        const int32_t s1 = x[i + 1u] + xr[-(int32_t)(i + 1u)];
+        const int32_t c0 = e[i];
+        const int32_t c1 = e[i + 1u];
+        acc0 += (int64_t)c0 * (int64_t)s0;
+        acc1 += (int64_t)c1 * (int64_t)s1;
+    }
+    if (i < half) {
+        acc0 += (int64_t)e[i] * (int64_t)(x[i] + xr[-(int32_t)i]);
     }
 
-    *y0 = q59_to_q29(acc);
+    *y0 = q59_to_q29(acc0 + acc1);
     *y1 = x[center];
 }
 
-/* Stufe-2/3 Half-Band ohne 32-Bit-Vorsumme: sicher fuer vollen int32-Bereich */
+/* Stufe-2/3 Half-Band ohne 32-Bit-Vorsumme: sicher fuer vollen int32-Bereich.
+ * Zwei Akkumulatoren trennen die beiden SMLALs jedes symmetrischen Paares. */
 static inline void hb_interp2_wide(const int32_t *buf, uint32_t pos, const int32_t *e,
                                    uint32_t len, uint32_t center,
                                    int32_t *y0, int32_t *y1) {
     const int32_t *x    = &buf[pos];
     const uint32_t half = len >> 1;
-    int64_t acc = 0;
+    int64_t acc0 = 0;
+    int64_t acc1 = 0;
 
     for (uint32_t i = 0u; i < half; ++i) {
         const int32_t ei = e[i];
-        acc += (int64_t)ei * (int64_t)x[i];
-        acc += (int64_t)ei * (int64_t)x[len - 1u - i];
+        acc0 += (int64_t)ei * (int64_t)x[i];
+        acc1 += (int64_t)ei * (int64_t)x[len - 1u - i];
     }
 
-    *y0 = q59_to_q29(acc);
+    *y0 = q59_to_q29(acc0 + acc1);
     *y1 = x[center];
 }
 
@@ -413,6 +494,7 @@ void dspmax_channel_init(dspmax_channel_state_t *ch, uint32_t prng_seed) {
     memset(ch, 0, sizeof(*ch));
     ch->prng_state   = (prng_seed != 0u) ? prng_seed : 0xA5A55A5Au;
     ch->vol_gain_q31 = 0; /* Sanftes Hochfahren ab 0 beim Systemstart */
+    hdcd_channel_init(&ch->hdcd);
 }
 
 static inline int32_t __not_in_flash_func(apply_smooth_volume_q29)(dspmax_channel_state_t *ch,
@@ -428,7 +510,7 @@ static inline int32_t __not_in_flash_func(apply_smooth_volume_q29)(dspmax_channe
     }
     if (g != target_q31) {
         int32_t diff = target_q31 - g;
-        int32_t step = (int32_t)(((int64_t)diff * (int64_t)alpha_q31) >> 31);
+        int32_t step = mul_q29_q31(diff, alpha_q31);
         if (step == 0) {
             g = target_q31;
         } else {
@@ -439,47 +521,53 @@ static inline int32_t __not_in_flash_func(apply_smooth_volume_q29)(dspmax_channe
     if (g == INT32_MAX) {
         return sample_q29;
     }
-    return (int32_t)(((int64_t)sample_q29 * (int64_t)g) >> 31);
+    return mul_q29_q31(sample_q29, g);
 }
 
 void __not_in_flash_func(dspmax_channel_reset_shaper)(dspmax_channel_state_t *ch) {
-    ch->ns_err1_q32 = 0;
-    ch->ns_err2_q32 = 0;
+    ch->ns_err1_q32   = 0;
+    ch->ns_err2_q32   = 0;
+    ch->ns_err3_q32   = 0;
+    ch->ns_err4_q32   = 0;
+    ch->ns_err5_q32   = 0;
+    ch->deemph_x1_q29 = 0;
+    ch->deemph_y1_q29 = 0;
 }
 
-int32_t __not_in_flash_func(dspmax_quantize_dither)(dspmax_channel_state_t *ch,
-                                                    int32_t sample_q29,
-                                                    uint8_t target_bits,
-                                                    bool enable_dither,
-                                                    uint8_t shaper_order,
-                                                    uint8_t osr_factor) {
-    if (target_bits < 14u) target_bits = 14u;
-    if (target_bits > 24u) target_bits = 24u;
+static inline int32_t __not_in_flash_func(apply_dc_blocker_q29)(dspmax_channel_state_t *ch, int32_t x_q29) {
+    /* 1st-Order HPF: y[n] = x[n] - x[n-1] + (1 - 2^-11) * y[n-1] (~3.4 Hz @ 44.1 kHz) */
+    const int64_t diff = (int64_t)x_q29 - (int64_t)ch->dc_x1_q29;
+    const int64_t y    = diff + ch->dc_y1_q29 - (ch->dc_y1_q29 >> 11);
+    ch->dc_x1_q29 = x_q29;
+    ch->dc_y1_q29 = y;
+    if (y >  1073741823LL) return  1073741823;
+    if (y < -1073741823LL) return -1073741823;
+    return (int32_t)y;
+}
 
-    /* Sicherheits-Bypass: Bei 1x NOS wuerde Noise-Shaping Rauschen direkt ins
-     * Hoerband (12-22 kHz) heben -> automatisch auf reines TPDF zurueckfallen! */
-    uint8_t eff_shaper = (osr_factor <= DSPMAX_OSR_1X) ? DSPMAX_SHAPER_OFF : shaper_order;
+static inline int32_t __not_in_flash_func(apply_deemph_q29)(dspmax_channel_state_t *ch,
+                                                            int32_t x_q29,
+                                                            int32_t b0_q30,
+                                                            int32_t b1_q30,
+                                                            int32_t a1_q30) {
+    const int64_t acc = (int64_t)b0_q30 * (int64_t)x_q29 +
+                        (int64_t)b1_q30 * (int64_t)ch->deemph_x1_q29 -
+                        (int64_t)a1_q30 * (int64_t)ch->deemph_y1_q29;
+    const int32_t y = q59_to_q29(acc);
+    ch->deemph_x1_q29 = x_q29;
+    ch->deemph_y1_q29 = y;
+    return y;
+}
 
-    /* Pflicht-Invariante gegen Idle Tones / Grenzzyklen:
-     * Im 2.-Ordnung-Error-Feedback-Pfad bleibt TPDF-Dither (+/-1 LSB dreieckig)
-     * IMMER unmittelbar vor dem Quantisierer aktiv. */
-    const bool eff_dither = enable_dither || (eff_shaper >= DSPMAX_SHAPER_2ND);
-
-    /* Quantisierer-Sicherheitsabstand gegen 0-dBFS-Grenzclipping durch Dither/Shaper:
-     *   - 2nd-Order: 4 LSB | 1st-Order: 2 LSB | reines TPDF: 1 LSB | ungedithert: 0 LSB */
-    uint32_t lsb_margin_u = 0u;
-    if (eff_shaper >= DSPMAX_SHAPER_2ND) {
-        lsb_margin_u = 4u;
-    } else if (eff_shaper == DSPMAX_SHAPER_1ST) {
-        lsb_margin_u = 2u;
-    } else if (eff_dither) {
-        lsb_margin_u = 1u;
-    }
-
-    /* At most 24 bits: even the Q29 -> Q32 factor fits in int32_t.
-     * One signed 32x32 -> 64 multiply retains every fractional bit. */
-    const int32_t fs_i = (int32_t)(1u << (target_bits - 1u));
-    const int32_t scale = (fs_i - (int32_t)lsb_margin_u) * 8;
+/* Inlined core quantizer with pre-validated block-constant parameters. */
+static inline int32_t __not_in_flash_func(quantize_dither_core)(dspmax_channel_state_t *ch,
+                                                                int32_t sample_q29,
+                                                                uint8_t target_bits,
+                                                                bool eff_dither,
+                                                                uint8_t eff_shaper,
+                                                                uint8_t rate_tier,
+                                                                int32_t fs_i,
+                                                                int32_t scale) {
     const int64_t v_q32 = (int64_t)sample_q29 * scale;
 
     int64_t d_q32 = 0;
@@ -493,10 +581,24 @@ int32_t __not_in_flash_func(dspmax_quantize_dither)(dspmax_channel_state_t *ch,
     int64_t shaped = v_q32;
     if (eff_shaper == DSPMAX_SHAPER_1ST) {
         shaped = v_q32 - ch->ns_err1_q32;
-    } else if (eff_shaper >= DSPMAX_SHAPER_2ND) {
+    } else if (eff_shaper == DSPMAX_SHAPER_2ND) {
         shaped = v_q32 -
                  ((ch->ns_err1_q32 >> 16) * FIR_NS2_C1_Q16) -
                  ((ch->ns_err2_q32 >> 16) * FIR_NS2_C2_Q16);
+    } else if (eff_shaper == DSPMAX_SHAPER_3RD) {
+        const int64_t fb = (((ch->ns_err1_q32 - ch->ns_err2_q32) >> 16) * k_ns3_a1_q16[rate_tier]) +
+                           ch->ns_err3_q32;
+        shaped = v_q32 - fb;
+    } else if (eff_shaper == DSPMAX_SHAPER_4TH) {
+        const int64_t fb = (((ch->ns_err1_q32 + ch->ns_err3_q32) >> 16) * k_ns4_a1_q16[rate_tier]) -
+                           ((ch->ns_err2_q32 >> 16) * k_ns4_a2_q16[rate_tier]) -
+                           ch->ns_err4_q32;
+        shaped = v_q32 - fb;
+    } else if (eff_shaper >= DSPMAX_SHAPER_5TH) {
+        const int64_t fb = (((ch->ns_err1_q32 - ch->ns_err4_q32) >> 16) * k_ns5_a1_q16[rate_tier]) -
+                           (((ch->ns_err2_q32 - ch->ns_err3_q32) >> 16) * k_ns5_a2_q16[rate_tier]) +
+                           ch->ns_err5_q32;
+        shaped = v_q32 - fb;
     }
 
     int32_t qi = (int32_t)((shaped + d_q32 + (INT64_C(1) << 31)) >> 32);
@@ -504,18 +606,108 @@ int32_t __not_in_flash_func(dspmax_quantize_dither)(dspmax_channel_state_t *ch,
     if (qi < -fs_i) qi = -fs_i;
 
     if (eff_shaper != DSPMAX_SHAPER_OFF) {
-        int64_t err_q32 = qi * INT64_C(4294967296) - shaped;
+        int64_t err_q32 = (int64_t)qi * INT64_C(4294967296) - shaped;
         const int64_t max_err_q32 = (INT64_C(2) << 32);
         if (err_q32 >  max_err_q32) err_q32 =  max_err_q32;
         if (err_q32 < -max_err_q32) err_q32 = -max_err_q32;
+        ch->ns_err5_q32 = ch->ns_err4_q32;
+        ch->ns_err4_q32 = ch->ns_err3_q32;
+        ch->ns_err3_q32 = ch->ns_err2_q32;
         ch->ns_err2_q32 = ch->ns_err1_q32;
         ch->ns_err1_q32 = err_q32;
     } else {
         ch->ns_err1_q32 = 0;
         ch->ns_err2_q32 = 0;
+        ch->ns_err3_q32 = 0;
+        ch->ns_err4_q32 = 0;
+        ch->ns_err5_q32 = 0;
     }
 
     return (int32_t)qi * (int32_t)(1u << (24u - target_bits));
+}
+
+static inline uint8_t shaper_rate_tier(uint32_t out_fs_hz) {
+    if (out_fs_hz >= 300000u) return 0u; /* 352.8 / 384 kHz (8x-Klasse) */
+    if (out_fs_hz >= 150000u) return 1u; /* 176.4 / 192 kHz (4x-Klasse) */
+    return 2u;                           /*  88.2 /  96 kHz (2x-Klasse) */
+}
+
+static inline void prepare_quant_params(uint8_t bits_in, bool dither_in,
+                                        uint8_t shaper_in, uint8_t osr_in,
+                                        uint8_t *bits_out, bool *eff_dither_out,
+                                        uint8_t *eff_shaper_out,
+                                        int32_t *fs_i_out, int32_t *scale_out) {
+    uint8_t target_bits = bits_in;
+    if (target_bits < 14u) target_bits = 14u;
+    if (target_bits > 24u) target_bits = 24u;
+
+    /* Sicherheits-Bypass: Bei 1x NOS wuerde Noise-Shaping Rauschen direkt ins
+     * Hoerband (12-22 kHz) heben -> automatisch auf reines TPDF zurueckfallen! */
+    const uint8_t eff_shaper = (osr_in <= DSPMAX_OSR_1X) ? DSPMAX_SHAPER_OFF : shaper_in;
+
+    /* Pflicht-Invariante gegen Idle Tones / Grenzzyklen:
+     * Ab 2.-Ordnung-Error-Feedback bleibt TPDF-Dither (+/-1 LSB dreieckig)
+     * IMMER unmittelbar vor dem Quantisierer aktiv. */
+    const bool eff_dither = dither_in || (eff_shaper >= DSPMAX_SHAPER_2ND);
+
+    /* Quantisierer-Sicherheitsabstand gegen 0-dBFS-Grenzclipping durch Dither/Shaper:
+     *   - 5th: 48 LSB | 4th: 24 LSB | 3rd: 12 LSB | 2nd: 4 LSB | 1st: 2 LSB | TPDF: 1 LSB */
+    uint32_t lsb_margin_u = 0u;
+    if (eff_shaper >= DSPMAX_SHAPER_5TH) {
+        lsb_margin_u = 48u;
+    } else if (eff_shaper == DSPMAX_SHAPER_4TH) {
+        lsb_margin_u = 24u;
+    } else if (eff_shaper == DSPMAX_SHAPER_3RD) {
+        lsb_margin_u = 12u;
+    } else if (eff_shaper == DSPMAX_SHAPER_2ND) {
+        lsb_margin_u = 4u;
+    } else if (eff_shaper == DSPMAX_SHAPER_1ST) {
+        lsb_margin_u = 2u;
+    } else if (eff_dither) {
+        lsb_margin_u = 1u;
+    }
+
+    const int32_t fs_i = (int32_t)(1u << (target_bits - 1u));
+    *bits_out       = target_bits;
+    *eff_dither_out = eff_dither;
+    *eff_shaper_out = eff_shaper;
+    *fs_i_out       = fs_i;
+    *scale_out      = (fs_i - (int32_t)lsb_margin_u) * 8;
+}
+
+int32_t __not_in_flash_func(dspmax_quantize_dither)(dspmax_channel_state_t *ch,
+                                                    int32_t sample_q29,
+                                                    uint8_t target_bits,
+                                                    bool enable_dither,
+                                                    uint8_t shaper_order,
+                                                    uint8_t osr_factor) {
+    uint8_t q_bits, q_shaper;
+    bool    q_dither;
+    int32_t q_fs_i, q_scale;
+    prepare_quant_params(target_bits, enable_dither, shaper_order, osr_factor,
+                         &q_bits, &q_dither, &q_shaper, &q_fs_i, &q_scale);
+    const uint8_t tier = (osr_factor >= DSPMAX_OSR_8X) ? 0u : ((osr_factor >= DSPMAX_OSR_4X) ? 1u : 2u);
+    return quantize_dither_core(ch, sample_q29, q_bits, q_dither, q_shaper, tier, q_fs_i, q_scale);
+}
+
+static inline int32_t __not_in_flash_func(finalize_osr_sample)(dspmax_channel_state_t *ch,
+                                                               int32_t s_q29,
+                                                               bool deemph_on,
+                                                               int32_t de_b0, int32_t de_b1, int32_t de_a1,
+                                                               bool invert_phase,
+                                                               int32_t target_gain_q31,
+                                                               int32_t gain_alpha_q31,
+                                                               uint8_t q_bits, bool q_dither,
+                                                               uint8_t q_shaper, uint8_t q_tier,
+                                                               int32_t q_fs_i, int32_t q_scale) {
+    if (deemph_on) {
+        s_q29 = apply_deemph_q29(ch, s_q29, de_b0, de_b1, de_a1);
+    }
+    int32_t v = apply_smooth_volume_q29(ch, s_q29, target_gain_q31, gain_alpha_q31);
+    if (invert_phase) {
+        v = (v <= -2147483647) ? 2147483647 : -v;
+    }
+    return quantize_dither_core(ch, v, q_bits, q_dither, q_shaper, q_tier, q_fs_i, q_scale);
 }
 
 /* Branch sizes are fixed by the Q2.30 arrays. Keeping them constant lets
@@ -533,13 +725,33 @@ void __not_in_flash_func(dspmax_process_sample)(dspmax_channel_state_t *ch,
     const bool    dither = cfg->dither_enabled;
     const uint8_t shaper = cfg->shaper_order;
     const uint8_t osr    = cfg->osr_factor;
-    const int32_t x_q29  = in_sample_32 >> 2;
+    int32_t x_q29        = (cfg->sample_rate_hz == 44100u && cfg->hdcd_mode != DSPMAX_HDCD_OFF)
+                               ? hdcd_process_sample_q29(&ch->hdcd, in_sample_32,
+                                                         cfg->hdcd_mode, target_gain_q31)
+                               : (in_sample_32 >> 2);
+    if (cfg->dc_blocker) {
+        x_q29 = apply_dc_blocker_q29(ch, x_q29);
+    }
+
+    uint8_t q_bits, q_shaper;
+    bool    q_dither;
+    int32_t q_fs_i, q_scale;
+    prepare_quant_params(bits, dither, shaper, osr,
+                         &q_bits, &q_dither, &q_shaper, &q_fs_i, &q_scale);
+    const uint8_t q_tier     = shaper_rate_tier(cfg->sample_rate_hz * (uint32_t)osr);
+    const bool    deemph_on  = (cfg->deemph_mode == DSPMAX_DEEMPH_ON) ||
+                               (cfg->deemph_mode == DSPMAX_DEEMPH_AUTO && g_deemph_auto_flag);
+    const int32_t de_b0      = g_deemph_b0_q30;
+    const int32_t de_b1      = g_deemph_b1_q30;
+    const int32_t de_a1      = g_deemph_a1_q30;
+    const bool    inv_phase  = cfg->invert_phase;
 
     /* 1x NOS (oder NOS-Filter-Bypass): Q32.32 Volume direkt vor Quantisierung */
     if (osr <= DSPMAX_OSR_1X || cfg->filter_mode == DSPMAX_FILTER_NOS) {
         for (uint32_t i = 0u; i < (uint32_t)osr; ++i) {
-            const int32_t v = apply_smooth_volume_q29(ch, x_q29, target_gain_q31, gain_alpha_q31);
-            out_samples[i] = dspmax_quantize_dither(ch, v, bits, dither, shaper, osr);
+            out_samples[i] = finalize_osr_sample(ch, x_q29, deemph_on, de_b0, de_b1, de_a1,
+                                                 inv_phase, target_gain_q31, gain_alpha_q31,
+                                                 q_bits, q_dither, q_shaper, q_tier, q_fs_i, q_scale);
         }
         return;
     }
@@ -567,15 +779,26 @@ void __not_in_flash_func(dspmax_process_sample)(dspmax_channel_state_t *ch,
             break;
 #endif
         case DSPMAX_FILTER_MIN_SHARP:
-            if (osr == DSPMAX_OSR_8X)
+            if (osr >= DSPMAX_OSR_8X)
                 poly2_interp2(ch->s1, ch->s1_pos, g_audio8_even, g_audio8_odd,
                               BRANCH_LEN(g_audio8_even), &s1[0], &s1[1]);
             else
                 poly2_interp2(ch->s1, ch->s1_pos, g_q0_min_sharp, g_q1_min_sharp, BRANCH_LEN(g_q0_min_sharp), &s1[0], &s1[1]);
             break;
+        case DSPMAX_FILTER_LEGACY:
+            if (cfg->dac_mode == DSPMAX_DAC_TDA1540 || cfg->dac_mode == DSPMAX_DAC_TDA1540_BAL) {
+                hb_interp2(ch->s1, ch->s1_pos, HB_PARAMS(g_q_leg_7030), &s1[0], &s1[1]);
+            } else if (cfg->dac_mode == DSPMAX_DAC_TDA1541_SIM ||
+                       cfg->dac_mode == DSPMAX_DAC_TDA1541_SIM_BAL ||
+                       cfg->dac_mode == DSPMAX_DAC_TDA1541_STAG) {
+                hb_interp2(ch->s1, ch->s1_pos, HB_PARAMS(g_q_leg_7220), &s1[0], &s1[1]);
+            } else {
+                hb_interp2(ch->s1, ch->s1_pos, HB_PARAMS(g_q_leg_5847), &s1[0], &s1[1]);
+            }
+            break;
         case DSPMAX_FILTER_SHARP:
         default:
-            if (osr == DSPMAX_OSR_8X)
+            if (osr >= DSPMAX_OSR_4X)
                 hb_interp2(ch->s1, ch->s1_pos, HB_PARAMS(g_ref8), &s1[0], &s1[1]);
             else
                 hb_interp2(ch->s1, ch->s1_pos, HB_PARAMS(g_q_s1_sharp), &s1[0], &s1[1]);
@@ -584,13 +807,14 @@ void __not_in_flash_func(dspmax_process_sample)(dspmax_channel_state_t *ch,
 
     if (osr == DSPMAX_OSR_2X) {
         for (uint32_t i = 0u; i < 2u; ++i) {
-            const int32_t v = apply_smooth_volume_q29(ch, s1[i], target_gain_q31, gain_alpha_q31);
-            out_samples[i] = dspmax_quantize_dither(ch, v, bits, dither, shaper, osr);
+            out_samples[i] = finalize_osr_sample(ch, s1[i], deemph_on, de_b0, de_b1, de_a1,
+                                                 inv_phase, target_gain_q31, gain_alpha_q31,
+                                                 q_bits, q_dither, q_shaper, q_tier, q_fs_i, q_scale);
         }
         return;
     }
 
-    /* Stufe 2: 2x -> 4x (43-Tap Half-Band) */
+    /* Stufe 2: 2x -> 4x (51-Tap Half-Band) */
     int32_t s2[4];
     for (uint32_t i = 0u; i < 2u; ++i) {
         hb_push(ch->s2, &ch->s2_pos, FIR_S2_HIST, s1[i]);
@@ -600,21 +824,46 @@ void __not_in_flash_func(dspmax_process_sample)(dspmax_channel_state_t *ch,
 
     if (osr == DSPMAX_OSR_4X) {
         for (uint32_t i = 0u; i < 4u; ++i) {
-            const int32_t v = apply_smooth_volume_q29(ch, s2[i], target_gain_q31, gain_alpha_q31);
-            out_samples[i] = dspmax_quantize_dither(ch, v, bits, dither, shaper, osr);
+            out_samples[i] = finalize_osr_sample(ch, s2[i], deemph_on, de_b0, de_b1, de_a1,
+                                                 inv_phase, target_gain_q31, gain_alpha_q31,
+                                                 q_bits, q_dither, q_shaper, q_tier, q_fs_i, q_scale);
         }
         return;
     }
 
-    /* Stufe 3: 4x -> 8x (23-Tap Half-Band) + Volume + Quantisierung */
+    /* Stufe 3: 4x -> 8x (35-Tap Half-Band) */
+    if (osr == DSPMAX_OSR_8X) {
+        for (uint32_t i = 0u; i < 4u; ++i) {
+            int32_t q0, q1;
+            hb_push(ch->s3, &ch->s3_pos, FIR_S3_HIST, s2[i]);
+            hb_interp2_wide(ch->s3, ch->s3_pos, HB_PARAMS(g_q_s3), &q0, &q1);
+            out_samples[2u * i]      = finalize_osr_sample(ch, q0, deemph_on, de_b0, de_b1, de_a1,
+                                                           inv_phase, target_gain_q31, gain_alpha_q31,
+                                                           q_bits, q_dither, q_shaper, q_tier, q_fs_i, q_scale);
+            out_samples[2u * i + 1u] = finalize_osr_sample(ch, q1, deemph_on, de_b0, de_b1, de_a1,
+                                                           inv_phase, target_gain_q31, gain_alpha_q31,
+                                                           q_bits, q_dither, q_shaper, q_tier, q_fs_i, q_scale);
+        }
+        return;
+    }
+
+    /* Stufe 4: 8x -> 16x (15-Tap Half-Band, 4 MACs -> 705,6 / 768 kHz fuer PCM58/1702/1704/AD1862) */
     for (uint32_t i = 0u; i < 4u; ++i) {
-        int32_t q0, q1;
+        int32_t s3[2];
         hb_push(ch->s3, &ch->s3_pos, FIR_S3_HIST, s2[i]);
-        hb_interp2_wide(ch->s3, ch->s3_pos, HB_PARAMS(g_q_s3), &q0, &q1);
-        const int32_t y0 = apply_smooth_volume_q29(ch, q0, target_gain_q31, gain_alpha_q31);
-        const int32_t y1 = apply_smooth_volume_q29(ch, q1, target_gain_q31, gain_alpha_q31);
-        out_samples[2u * i]      = dspmax_quantize_dither(ch, y0, bits, dither, shaper, osr);
-        out_samples[2u * i + 1u] = dspmax_quantize_dither(ch, y1, bits, dither, shaper, osr);
+        hb_interp2_wide(ch->s3, ch->s3_pos, HB_PARAMS(g_q_s3), &s3[0], &s3[1]);
+        for (uint32_t j = 0u; j < 2u; ++j) {
+            int32_t q0, q1;
+            hb_push(ch->s4, &ch->s4_pos, FIR_S4_HIST, s3[j]);
+            hb_interp2_wide(ch->s4, ch->s4_pos, HB_PARAMS(g_q_s4), &q0, &q1);
+            const uint32_t idx = (i * 4u) + (j * 2u);
+            out_samples[idx]      = finalize_osr_sample(ch, q0, deemph_on, de_b0, de_b1, de_a1,
+                                                        inv_phase, target_gain_q31, gain_alpha_q31,
+                                                        q_bits, q_dither, q_shaper, q_tier, q_fs_i, q_scale);
+            out_samples[idx + 1u] = finalize_osr_sample(ch, q1, deemph_on, de_b0, de_b1, de_a1,
+                                                        inv_phase, target_gain_q31, gain_alpha_q31,
+                                                        q_bits, q_dither, q_shaper, q_tier, q_fs_i, q_scale);
+        }
     }
 }
 
@@ -630,12 +879,14 @@ float dspmax_filter_group_delay_samples(dspmax_filter_mode_t mode, uint8_t osr_f
         case DSPMAX_FILTER_SLOW:      delay = (FIR_S1_SLOW_TAPS - 1u) / 4.0f; break;
 #endif
         case DSPMAX_FILTER_MIN_SHARP: delay = 5.0f / 2.0f; break;
+        case DSPMAX_FILTER_LEGACY:    delay = (FIR_LEG_5847_TAPS - 1u) / 4.0f; break;
         case DSPMAX_FILTER_SHARP:
         default:
-            delay = ((osr_factor == DSPMAX_OSR_8X ? FIR_REF_8X_TAPS : FIR_S1_SHARP_TAPS) - 1u) / 4.0f;
+            delay = ((osr_factor >= DSPMAX_OSR_4X ? FIR_REF_8X_TAPS : FIR_S1_SHARP_TAPS) - 1u) / 4.0f;
             break;
     }
-    if (osr_factor >= DSPMAX_OSR_4X) delay += (FIR_S2_TAPS - 1u) / 8.0f;
-    if (osr_factor >= DSPMAX_OSR_8X) delay += (FIR_S3_TAPS - 1u) / 16.0f;
+    if (osr_factor >= DSPMAX_OSR_4X)  delay += (FIR_S2_TAPS - 1u) / 8.0f;
+    if (osr_factor >= DSPMAX_OSR_8X)  delay += (FIR_S3_TAPS - 1u) / 16.0f;
+    if (osr_factor >= DSPMAX_OSR_16X) delay += (FIR_S4_TAPS - 1u) / 32.0f;
     return delay;
 }

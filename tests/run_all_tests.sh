@@ -93,6 +93,8 @@ discover_test_sources() {
                 srcs+=("${candidate}")
             fi
         done
+    elif grep -Eq '^[[:space:]]*#[[:space:]]*include[[:space:]]*"fir_filter\.c"' "${test_file}"; then
+        srcs+=("src/hdcd_decoder.c")
     fi
 
     echo "${srcs[*]}"
@@ -109,65 +111,136 @@ discover_test_ldflags() {
     fi
 }
 
-# 1. Compile and execute every C host test (tests/test_*.c)
+# 1. Discover and run all C host tests (tests/test_*.c) and Python checks
+#    (tests/verify_*.py) in parallel while preserving full per-test reporting.
 shopt -s nullglob
 C_TESTS=(tests/test_*.c)
 PY_TESTS=(tests/verify_*.py)
 shopt -u nullglob
 
-for test_file in "${C_TESTS[@]}"; do
+LOG_DIR="${BUILD_ROOT}/.logs"
+mkdir -p "${LOG_DIR}"
+MAX_JOBS="${DSPMAX_TEST_JOBS:-$(nproc 2>/dev/null || echo 4)}"
+if [[ "${MAX_JOBS}" -lt 1 ]]; then
+    MAX_JOBS=1
+fi
+
+run_c_test() {
+    local test_file="$1"
+    local test_name test_build_dir test_bin log_file status_file
     test_name="$(basename "${test_file}" .c)"
     test_build_dir="${BUILD_ROOT}/${test_name}"
     test_bin="${test_build_dir}/${test_name}"
+    log_file="${LOG_DIR}/${test_name}.log"
+    status_file="${LOG_DIR}/${test_name}.status"
     mkdir -p "${test_build_dir}"
 
+    local -a test_srcs=()
+    local -a test_ldflags=()
     read -r -a test_srcs <<< "$(discover_test_sources "${test_file}")"
     read -r -a test_ldflags <<< "$(discover_test_ldflags "${test_file}")"
 
-    TOTAL_TESTS=$((TOTAL_TESTS + 1))
-    echo ""
-    echo "[BUILD C] ${test_file} (sources: ${test_srcs[*]})"
+    {
+        echo "[BUILD C] ${test_file} (sources: ${test_srcs[*]})"
+        "${CC}" "${MANDATORY_CFLAGS[@]}" "${test_srcs[@]}" "${test_ldflags[@]}" -o "${test_bin}"
+        local cc_rc=$?
+        if [[ ${cc_rc} -ne 0 ]]; then
+            echo "[FAIL] ${test_name}: compilation failed (exit code ${cc_rc})"
+            echo "FAIL|${test_name}|compile exit=${cc_rc}" > "${status_file}"
+            return 0
+        fi
+        echo "[RUN C]   ${test_bin}"
+        "${test_bin}"
+        local run_rc=$?
+        if [[ ${run_rc} -ne 0 ]]; then
+            echo "[FAIL] ${test_name}: runtime/UBSan/assertion failure (exit code ${run_rc})"
+            echo "FAIL|${test_name}|run exit=${run_rc}" > "${status_file}"
+        else
+            echo "[PASS] ${test_name} (exit code 0)"
+            echo "PASS|${test_name}|exit=0 (UBSan clean)" > "${status_file}"
+        fi
+    } > "${log_file}" 2>&1
+}
 
-    "${CC}" "${MANDATORY_CFLAGS[@]}" "${test_srcs[@]}" "${test_ldflags[@]}" -o "${test_bin}"
-    cc_rc=$?
-    if [[ ${cc_rc} -ne 0 ]]; then
-        echo "[FAIL] ${test_name}: compilation failed (exit code ${cc_rc})"
-        FAILED_TESTS=$((FAILED_TESTS + 1))
-        RESULTS+=("FAIL | ${test_name} | compile exit=${cc_rc}")
-        continue
-    fi
+run_py_test() {
+    local py_file="$1"
+    local py_name log_file status_file
+    py_name="$(basename "${py_file}")"
+    log_file="${LOG_DIR}/${py_name}.log"
+    status_file="${LOG_DIR}/${py_name}.status"
 
-    echo "[RUN C]   ${test_bin}"
-    "${test_bin}"
-    run_rc=$?
-    if [[ ${run_rc} -ne 0 ]]; then
-        echo "[FAIL] ${test_name}: runtime/UBSan/assertion failure (exit code ${run_rc})"
-        FAILED_TESTS=$((FAILED_TESTS + 1))
-        RESULTS+=("FAIL | ${test_name} | run exit=${run_rc}")
-    else
-        echo "[PASS] ${test_name} (exit code 0)"
-        PASSED_TESTS=$((PASSED_TESTS + 1))
-        RESULTS+=("PASS | ${test_name} | exit=0 (UBSan clean)")
-    fi
-done
+    {
+        echo "[RUN PY]  ${py_file}"
+        "${PYTHON_BIN}" "${py_file}"
+        local py_rc=$?
+        if [[ ${py_rc} -ne 0 ]]; then
+            echo "[FAIL] ${py_name}: verification failed (exit code ${py_rc})"
+            echo "FAIL|${py_name}|exit=${py_rc}" > "${status_file}"
+        else
+            echo "[PASS] ${py_name} (exit code 0)"
+            echo "PASS|${py_name}|exit=0" > "${status_file}"
+        fi
+    } > "${log_file}" 2>&1
+}
 
-# 2. Execute every Python numerical reference / verification script (tests/verify_*.py)
+echo "  Jobs     : ${MAX_JOBS}"
+echo "========================================================================"
+
+declare -a ORDERED_NAMES=()
+declare -a JOB_PIDS=()
+
+wait_for_slot() {
+    while [[ "${#JOB_PIDS[@]}" -ge "${MAX_JOBS}" ]]; do
+        local -a remaining=()
+        local reaped=0
+        for pid in "${JOB_PIDS[@]}"; do
+            if kill -0 "${pid}" 2>/dev/null; then
+                remaining+=("${pid}")
+            else
+                wait "${pid}" 2>/dev/null || true
+                reaped=1
+            fi
+        done
+        JOB_PIDS=("${remaining[@]}")
+        if [[ ${reaped} -eq 0 && "${#JOB_PIDS[@]}" -gt 0 ]]; then
+            wait "${JOB_PIDS[0]}" 2>/dev/null || true
+            JOB_PIDS=("${JOB_PIDS[@]:1}")
+        fi
+    done
+}
+
+# Launch heaviest Python reference script alongside C compilations.
 for py_file in "${PY_TESTS[@]}"; do
     py_name="$(basename "${py_file}")"
-    TOTAL_TESTS=$((TOTAL_TESTS + 1))
-    echo ""
-    echo "[RUN PY]  ${py_file}"
+    ORDERED_NAMES+=("${py_name}")
+    wait_for_slot
+    run_py_test "${py_file}" &
+    JOB_PIDS+=($!)
+done
 
-    "${PYTHON_BIN}" "${py_file}"
-    py_rc=$?
-    if [[ ${py_rc} -ne 0 ]]; then
-        echo "[FAIL] ${py_name}: verification failed (exit code ${py_rc})"
-        FAILED_TESTS=$((FAILED_TESTS + 1))
-        RESULTS+=("FAIL | ${py_name} | exit=${py_rc}")
-    else
-        echo "[PASS] ${py_name} (exit code 0)"
+for test_file in "${C_TESTS[@]}"; do
+    test_name="$(basename "${test_file}" .c)"
+    ORDERED_NAMES+=("${test_name}")
+    wait_for_slot
+    run_c_test "${test_file}" &
+    JOB_PIDS+=($!)
+done
+
+for pid in "${JOB_PIDS[@]}"; do
+    wait "${pid}" 2>/dev/null || true
+done
+
+for name in "${ORDERED_NAMES[@]}"; do
+    echo ""
+    cat "${LOG_DIR}/${name}.log"
+    TOTAL_TESTS=$((TOTAL_TESTS + 1))
+    IFS='|' read -r st nm detail < "${LOG_DIR}/${name}.status"
+    if [[ "${st}" == "PASS" ]]; then
         PASSED_TESTS=$((PASSED_TESTS + 1))
-        RESULTS+=("PASS | ${py_name} | exit=0")
+        RESULTS+=("PASS | ${nm} | ${detail}")
+    else
+        FAILED_TESTS=$((FAILED_TESTS + 1))
+        RESULTS+=("FAIL | ${nm} | ${detail}")
     fi
 done
 

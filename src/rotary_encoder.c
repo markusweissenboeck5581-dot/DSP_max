@@ -76,11 +76,19 @@ void rotary_encoder_init(rotary_encoder_t *enc, uint pin_a, uint pin_b, uint pin
     enc->ab_state        = read_ab(enc);
     enc->btn_raw_last    = !gpio_get(pin_btn);
     enc->btn_stable      = enc->btn_raw_last;
+    enc->long_press_us   = ENC_BTN_LONG_US;
     enc->btn_change_time = get_absolute_time();
     enc->btn_press_time  = enc->btn_change_time;
 
     /* 1-kHz-Timer-IRQ im RAM -> keine verpassten Schritte waehrend I2C-OLED-Flush */
     (void)add_repeating_timer_us(-1000, enc_timer_cb, enc, &enc->timer);
+}
+
+void rotary_encoder_set_long_press_ms(rotary_encoder_t *enc, uint32_t ms) {
+    if (!enc) return;
+    if (ms < 200u)  ms = 200u;
+    if (ms > 5000u) ms = 5000u;
+    enc->long_press_us = (int64_t)ms * 1000LL;
 }
 
 rotary_event_t rotary_encoder_poll(rotary_encoder_t *enc) {
@@ -125,7 +133,7 @@ rotary_event_t rotary_encoder_poll(rotary_encoder_t *enc) {
 
     /* Langdruck sofort melden, sobald Haltedauer >= 700 ms erreicht ist */
     if (enc->btn_stable && !enc->long_fired) {
-        if (absolute_time_diff_us(enc->btn_press_time, now) >= ENC_BTN_LONG_US) {
+        if (absolute_time_diff_us(enc->btn_press_time, now) >= enc->long_press_us) {
             enc->long_fired = true;
             return ENC_EVENT_PRESS_LONG;
         }

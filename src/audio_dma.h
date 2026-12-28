@@ -11,9 +11,9 @@
 
 #include "rx_ring.h"
 
-/* TX-Block: maximal 64 Worte (32 OSR-Samples x 64 Bit / 32 bei 8x TDA1387_BAL).
- * Bei BurrBrown_24: max. 48 Worte; bei 16-Bit-Modi: 32 Worte. */
-#define AUDIO_DMA_TX_MAX_WORDS      ((DSPMAX_MAX_OSR_SAMPLES * 64u) / 32u)
+/* TX-Block: maximal 128 Worte (32 OSR-Samples x 128 Bit / 32 bei 8x I2S_32_BAL).
+ * Bei I2S_16_BAL / I2S_32: max. 64 Worte; BurrBrown_24: 48 Worte; 16-Bit-Modi: 32 Worte. */
+#define AUDIO_DMA_TX_MAX_WORDS      ((DSPMAX_MAX_OSR_SAMPLES * 128u) / 32u)
 
 /* Callback im DMA-Interrupt: fuellt `block_words` Worte im freien TX-Puffer */
 typedef void (*audio_dma_fill_cb_t)(uint32_t *block, uint32_t block_words);

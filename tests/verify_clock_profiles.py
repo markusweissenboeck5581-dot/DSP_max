@@ -31,4 +31,14 @@ _Static_assert(DSPMAX_FB_SYS_CLOCK_HZ == 307200000u && DSPMAX_FB_FLASH_CLKDIV ==
                 assert abs(ideal / actual - 1) < 0.0001
             if (mhz, rate) == (432, 384000):
                 assert ideal == actual
-print("PASS: six PLL/QMI profiles and 48 nominal PIO divider checks")
+# Verify default clock profile (no -DDSPMAX_CLOCK_MHZ) is 512 MHz / 1.50 V / QSPI /7.
+default_check = """
+#include "dspmax_config.h"
+_Static_assert(DSPMAX_CLOCK_MHZ == 512, "default clock");
+_Static_assert(DSPMAX_VREG == VREG_VOLTAGE_1_50, "default voltage");
+_Static_assert(DSPMAX_FLASH_CLKDIV == 7u, "default flash div");
+"""
+subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                "-Itests/stubs", "-Isrc", "-x", "c", "-fsyntax-only", "-"],
+               input=default_check, text=True, check=True)
+print("PASS: default 512 MHz profile, six PLL/QMI profiles and 48 nominal PIO divider checks")

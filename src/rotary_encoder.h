@@ -35,11 +35,13 @@ typedef struct {
     bool            btn_raw_last;
     bool            btn_stable;
     bool            long_fired;
+    int64_t         long_press_us;
     absolute_time_t btn_change_time;
     absolute_time_t btn_press_time;
 } rotary_encoder_t;
 
 void           rotary_encoder_init(rotary_encoder_t *enc, uint pin_a, uint pin_b, uint pin_btn);
+void           rotary_encoder_set_long_press_ms(rotary_encoder_t *enc, uint32_t ms);
 rotary_event_t rotary_encoder_poll(rotary_encoder_t *enc);
 
 #endif /* DSPMAX_ROTARY_ENCODER_H */

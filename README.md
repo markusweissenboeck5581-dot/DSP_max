@@ -2,16 +2,16 @@
 
 **Standalone fixed-point Stereo Digital Audio Filter, Oversampler & Multi-DAC Engine for Raspberry Pi Pico 2 (RP2350)**
 
-DSPMax is a real-time, ultra-low-latency (`< 4 ms`) digital audio processor inspired by classic and modern reference digital filters (**PMD100**, **YSF210B**, **AK4191EQ**, **ES9039PRO**, and **Sony CXD1244S**). Running at **381.0 MHz** (`1.25 V`, `307.2 MHz @ 1.20 V` watchdog-safe fallback) on the RP2350 dual-core Cortex-M33 from its standard **12 MHz XOSC**, all real-time DSP, filter tables, and DMA handlers execute 100% from SRAM (`PICO_DOUBLE_IN_RAM=1`).
+DSPMax is a real-time, ultra-low-latency (`< 4 ms`) digital audio processor inspired by classic and modern reference digital filters (**PMD100**, **YSF210B**, **AK4191EQ**, **ES9039PRO**, and **Sony CXD1244S**). Running at **512.0 MHz** (`1.50 V`, `QSPI /7 = 73.1 MHz`, `307.2 MHz @ 1.20 V` watchdog-safe fallback) on the RP2350 dual-core Cortex-M33 from its standard **12 MHz XOSC**, all real-time DSP, filter tables, and DMA handlers execute 100% from SRAM (`PICO_DOUBLE_IN_RAM=1`).
 
 ---
 
 ## Key Features
 
-- **Fixed-point 3-Stage FIR Engine:** 2 selectable filter profiles (up to 351 taps in Stage 1 + 43-tap Stage 2 + 23-tap Stage 3), dual-core parallel processing (Core 0 = Left, Core 1 = Right).
-- **Configurable De-Jittering RX FIFO (`< 4 ms` to `48 ms`):** 32 KB hardware-aligned SRAM ring buffer (`4096` stereo frames) with live-selectable target depth (`64 / 128 / 256 / 1024 / 2048` frames). Default `64` frames keeps total input-to-DAC latency between **0.71 ms (192 kHz)** and **3.79 ms (44.1 kHz, 351-tap Reference)**.
+- **Fixed-point 3-Stage FIR Engine:** 2 selectable filter profiles (up to 351 taps in Stage 1 + 51-tap Stage 2 + 35-tap Stage 3), dual-core parallel processing (Core 0 = Left, Core 1 = Right).
+- **Configurable De-Jittering RX FIFO (`< 4 ms` to `48 ms`):** 32 KB hardware-aligned SRAM ring buffer (`4096` stereo frames) with live-selectable target depth (`64 / 128 / 256 / 1024 / 2048` frames). Default `64` frames keeps total input-to-DAC latency between **0.73 ms (192 kHz)** and **3.83 ms (44.1 kHz, 351-tap Reference)**.
 - **6 Input Sample Rates & Auto-Detection:** `44.1 / 48 / 88.2 / 96 / 176.4 / 192 kHz` with hardware `LRCLK` period measurement (`PIO2 SM1`) and adaptive oversampling (`8× / 4× / 2× / 1× NOS`) targeting `352.8 / 384 kHz`.
-- **Flexible Clocking (`INT PLL` Default / `AUTO` / `EXT TCXO`):** Defaults to internal **12 MHz XOSC → 381 MHz** PLL + Soft-VCXO (zero external oscillators required). Optional Dual-TCXO (`22.5792 / 24.5760 MHz`, break-before-make OE, hardware `FC0` verification on `GPIN0`, hardware `clk_gpout0 = GPIN0/2` MCLK) remains selectable via menu/CLI, along with VCXO bandwidth (`Slow / Normal / Fast`) and switchable `MCLK` output (`GPIO 13`).
+- **Flexible Clocking (`INT PLL` Default / `AUTO` / `EXT TCXO`):** Defaults to internal **12 MHz XOSC → 512 MHz** PLL + Soft-VCXO (zero external oscillators required). Optional Dual-TCXO (`22.5792 / 24.5760 MHz`, break-before-make OE, hardware `FC0` verification on `GPIN0`, hardware `clk_gpout0 = GPIN0/2` MCLK) remains selectable via menu/CLI, along with VCXO bandwidth (`Slow / Normal / Fast`) and switchable `MCLK` output (`GPIO 13`).
 - **9 Live-Selectable DAC Output Formats:** Burr-Brown 24/20/18/16-bit Right-Justified, Philips TDA1387 Dual-Mono Balanced I²S (`+L/!L` on `GP16`, `+R/!R` on `GP17`, up to 8× OSR), Philips TDA1541 (Simultaneous, Dual-Mono Balanced `DATA` & `!DATA`, Sony CXD1244S Overlap-Staggered 8Fs), and Philips TDA1540 (14-bit Simultaneous) with exact integer PIO dividers and atomic cross-PIO sync (`PIO0–PIO2`).
 - **64-bit Perceptual Volume & Hard-Wired `-4.0 dB` ISO Headroom:** Selectable volume taper curves (**Perceptual $C^\infty$ / Logarithmic dB / Linear**), configurable gain smoother ramp (`12 / 25 / 50 ms`), instant `-20 dB` Studio Dim, and dedicated **Volume** OLED menu (inline rotary encoder level adjustment + **Encoder-only** vs. **Pot+Encoder** source toggle). The **10 kΩ linear potentiometer (`ADC2`)** uses 3-point calibration (`min / max / mid → gamma`) and an **adaptive cascaded 2nd-order low-pass filter** (steep damping below `< 1%` delta to suppress floating/open-wiper display jitter, fast tracking for `≥ 1%` turns), with automatic `-4.0 dB` intersample-over headroom during oversampling (`0.0 dB` headroom attenuation in `1× NOS`).
 - **TPDF Dither & 0/1st/2nd-Order Noise Shaper:** Lee-damped 2nd-order NTF (`c1 = 1.60, c2 = -0.70`) with mandatory pre-quantizer TPDF dither and automatic bypass in `1× NOS`.
@@ -57,7 +57,8 @@ first stage only. Stages 2 and 3 are shared.
 | 1 | `filter reference` | 351 / 255 | 88 / 64 | Default. Symmetric linear phase for constant group delay. |
 | 2 | `filter audiophile` | 224 / 96 | 224 / 96 | Minimum-phase design for an early impulse peak with frequency-dependent delay. |
 
-The first number applies to 8x (normally 44.1/48 kHz), the second to 2x/4x.
+For `Reference`, the first number applies to 4× and 8× (44.1–96 kHz) and the second to 2× (176.4/192 kHz).
+For `Audiophile`, the first number applies to 8× (44.1/48 kHz) and the second to 2×/4×.
 At 44.1 kHz the target passband ends at 20 kHz and the first image starts
 at 24.1 kHz. The longer Reference filter adds 24 input samples of delay.
 Legacy UART names `sharp` and `min_sharp` still select the corresponding profiles.
@@ -66,10 +67,13 @@ Use `osr 1` for NOS. The FIR selection is remembered until oversampling resumes.
 Volume and quantization still apply. Legacy NOS settings select 1x and retain
 Reference for subsequent oversampling. Retired profiles including Slow fall back to Reference.
 The firmware does not rewrite saved settings until you issue `save`.
+The Reference profile uses Kaiser-windowed half-band stages tuned for >150 dB
+Q3.29 image rejection at 4×/8× (Stage 1: 351 taps / β = 17.0, Stage 2: 51 taps / β = 17.5,
+Stage 3: 35 taps / β = 17.0; >162 dB coefficient stopband) and >145 dB at 2× (Stage 1: 255 taps / β = 15.0).
 Retired FIR designs are compiled only by historical host tests using
-`DSPMAX_TEST_LEGACY_FIR`. Firmware builds initialize only the three active
+`DSPMAX_TEST_LEGACY_FIR`. Firmware builds initialize only the two active
 profiles and the two shared half-band stages. The latency display uses
-(N-1)/2 samples at each linear stage's output rate. For Minimum Phase Sharp,
+(N-1)/2 samples at each linear stage's output rate. For Audiophile,
 it estimates stage 1 timing from the impulse peak at 2.5 input frames.
 Actual minimum-phase group delay varies with frequency.
 
@@ -89,7 +93,7 @@ Actual minimum-phase group delay varies with frequency.
 | 8 | `tda1540` | TDA1540 Simultaneous (OB) | 14-bit | 32 (`28+4`) | **33.75** (`1080` clk) | `31.0059` → `31.0078` (`-63.0 ppm`) | 2× Mono chips, 14-bit Offset Binary |
 | 9 | `tda1541_staggered` | Sony CXD1244S Staggered 8Fs | 16-bit | 32 | **33.75** (`1080` clk) | `31.0059` → `31.0078` (`-63.0 ppm`) | 2× TDA1541 Dual-Mono (`BCK = 128× Fs`, `WS = 4× Fs`) |
 
-> **44.1 kHz Coherent Mode:** All DAC formats & `PIO0` MCLK (`div = 16.875` → `11,288,888.89 Hz`) use **exactly 1080 `clk_sys` cycles/sample** at `352.8 kHz` (`352,777.78 Hz` / `44,097.22 Hz` base, **`-62.988 ppm`** coherent offset, tracked cleanly by the Soft-VCXO). At `48 kHz` (`384 kHz`), `PIO0` MCLK uses `15.5039` (`12,287,226.0 Hz`, `-62.99 ppm`).
+> **512 MHz Default Coherent Mode (`-1.953 ppm` @ 44.1 kHz):** At the default **512 MHz** system clock, all `44.1 kHz`-family DAC modes and `PIO0` MCLK share the coherent Q8 period `371520` (`1451.25` `clk_sys` cycles/sample @ `352.8 kHz`, **`-1.953 ppm`** offset). The table above shows the optional `381 MHz` profile dividers (`1080` `clk_sys` cycles/sample, `-62.988 ppm`).
 
 ---
 
@@ -151,15 +155,15 @@ gen    freq <Hz> | gen level <dBFS> | gen ch <both | left | right | invert>
 
 ## Latency & RP2350 Resource Budget
 
-| Input Rate | OSR → Output | Estimated Latency (Reference) | Target Clock / CPU Load (`@ 381 MHz`) |
+| Input Rate | OSR → Output | Estimated Latency (Reference) | Target Clock / CPU Load (`@ 512 MHz`) |
 | :--- | :--- | :---: | :---: |
-| `44.1 / 48 kHz` | `8×` → `352.8 / 384 kHz` | **3.79 / 3.48 ms** | *Pending HW measurement (~24% more headroom vs. 307.2 MHz)* |
-| `88.2 / 96 kHz` | `4×` → `352.8 / 384 kHz` | **1.61 / 1.48 ms** | *Pending HW measurement* |
-| `176.4 / 192 kHz` | `2×` → `352.8 / 384 kHz` | **0.77 / 0.71 ms** | *Pending HW measurement* |
+| `44.1 / 48 kHz` | `8×` → `352.8 / 384 kHz` | **3.83 / 3.52 ms** | *Pending HW measurement (+34.4% headroom vs. 381 MHz)* |
+| `88.2 / 96 kHz` | `4×` → `352.8 / 384 kHz` | **1.90 / 1.75 ms** | *Pending HW measurement (351-tap Stage 1 + 51-tap Stage 2)* |
+| `176.4 / 192 kHz` | `2×` → `352.8 / 384 kHz` | **0.79 / 0.73 ms** | *Pending HW measurement* |
 
 - **Flash:** ~124 KB / 4 MB (~3.0%)
 - **SRAM:** ~66 KB `.bss` (~80 KB total incl. stacks) / 520 KB (~15%, >440 KB free)
-- **DMA:** 5 / 16 channels · **PIO:** 6 / 12 state machines (SSD1322 adds one DMA channel, one state machine and 16 KiB SRAM) · **System Clock:** `381.0 MHz` (`1524 MHz VCO / 4`, `VREG 1.25 V`), **QSPI Flash Clock:** `76.2 MHz` (`PICO_FLASH_SPI_CLKDIV=5`). Automatic watchdog-safe fallback: `307.2 MHz` (`1536 MHz / 5`, `VREG 1.20 V`, `CLKDIV=4`).
+- **DMA:** 5 / 16 channels · **PIO:** 6 / 12 state machines (SSD1322 adds one DMA channel, one state machine and 16 KiB SRAM) · **System Clock:** `512.0 MHz` (`1536 MHz VCO / 3`, `VREG 1.50 V`), **QSPI Flash Clock:** `73.1 MHz` (`PICO_FLASH_SPI_CLKDIV=7`). Automatic watchdog-safe fallback: `307.2 MHz` (`1536 MHz / 5`, `VREG 1.20 V`, `CLKDIV=4`).
 
 ---
 

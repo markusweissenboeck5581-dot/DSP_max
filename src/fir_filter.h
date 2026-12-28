@@ -7,53 +7,73 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "dspmax_config.h"
+#include "hdcd_decoder.h"
 
 /* ============================================================================
  * Three-stage fixed-point FIR with 64-bit accumulators and noise shaping.
  *
  *   Stage 1 (1x -> 2x): Reference or Audiophile.
- *   Stufe 2 (2x -> 4x): 43-Tap Half-Band (YSF210B-Klasse, >120 dB)
- *   Stufe 3 (4x -> 8x): 23-Tap Half-Band (YSF210B-Klasse, >120 dB)
+ *   Stufe 2 (2x -> 4x): 51-Tap Half-Band (>162 dB @ 0..20 kHz)
+ *   Stufe 3 (4x -> 8x): 35-Tap Half-Band (>165 dB @ 0..20 kHz)
  * ============================================================================ */
 #define FIR_S1_SHARP_TAPS      255u /* Half-Band Linear Phase Sharp (128 History, 64 MACs) */
 #define FIR_S1_SLOW_TAPS       63u  /* Half-Band Linear Phase Slow   (32 History, 16 MACs) */
 #define FIR_S1_MIN_SHARP_TAPS  96u  /* Minimum Phase Sharp           (48 History, 96 MACs) */
+#define FIR_LEG_7030_TAPS      75u  /* Legacy SAA7030 (TDA1540): >54 dB SB, +/-0.016 dB PB */
+#define FIR_LEG_7220_TAPS      95u  /* Legacy SAA7220 (TDA1541): >63 dB SB, +/-0.006 dB PB */
+#define FIR_LEG_5847_TAPS      171u /* Legacy SM5847  (BB/I2S): >117 dB SB, +/-0.000011 dB PB */
 
-#define FIR_S2_TAPS            43u  /* 4*10 + 3 (YSF210B: 41-order) */
-#define FIR_S3_TAPS            23u  /* 4*5  + 3 (YSF210B: 21-order) */
+#define FIR_S2_TAPS            51u  /* 4*12 + 3 (Half-Band, 13 MACs) */
+#define FIR_S3_TAPS            35u  /* 4*8  + 3 (Half-Band,  9 MACs) */
+#define FIR_S4_TAPS            15u  /* 4*3  + 3 (Half-Band,  4 MACs, 8x -> 16x) */
 
 #define FIR_HB_HIST(taps)      (((taps) + 1u) / 2u)
-/* Longer first stage at 8x (44.1/48 kHz), shared mirrored delay line. */
+/* Longer first stage at 4x/8x (Reference) and 8x (Audiophile), shared mirrored delay line. */
 #define FIR_REF_8X_TAPS        351u
 #define FIR_AUDIO_8X_TAPS      224u
 #define FIR_S1_HIST            FIR_HB_HIST(FIR_REF_8X_TAPS)
-#define FIR_S2_HIST            FIR_HB_HIST(FIR_S2_TAPS)       /*  22 Samples */
-#define FIR_S3_HIST            FIR_HB_HIST(FIR_S3_TAPS)       /*  12 Samples */
+#define FIR_S2_HIST            FIR_HB_HIST(FIR_S2_TAPS)       /*  26 Samples */
+#define FIR_S3_HIST            FIR_HB_HIST(FIR_S3_TAPS)       /*  18 Samples */
+#define FIR_S4_HIST            FIR_HB_HIST(FIR_S4_TAPS)       /*   8 Samples */
 
 typedef struct {
     /* Q3.29 Delay-Lines (doppelt lang fuer modulo-freies Lesen, +12 dB ISO-Headroom,
      * 32x32->64-Bit SMLAL-Akkumulation = 174 dB interne Dynamik) */
-    int32_t  s1[2u * FIR_S1_HIST];
+    _Alignas(8) int32_t s1[2u * FIR_S1_HIST];
     uint32_t s1_pos;
-    int32_t  s2[2u * FIR_S2_HIST];
+    _Alignas(8) int32_t s2[2u * FIR_S2_HIST];
     uint32_t s2_pos;
-    int32_t  s3[2u * FIR_S3_HIST];
+    _Alignas(8) int32_t s3[2u * FIR_S3_HIST];
     uint32_t s3_pos;
+    _Alignas(8) int32_t s4[2u * FIR_S4_HIST];
+    uint32_t s4_pos;
 
-    /* TPDF-Dither-PRNG, Q32.32 2-Tap-Fehlerzustand & Q0.31 geglaetteter Lautstaerke-Gain */
+    /* TPDF-Dither-PRNG, Q32.32 5-Tap-Fehlerzustand (bis 5. Ordnung Chebyshev),
+     * DC-Blocker, 8x De-Emphasis, HDCD-Decoder & Q0.31 Volume-Gain */
     uint32_t prng_state;
     int64_t  ns_err1_q32;
     int64_t  ns_err2_q32;
+    int64_t  ns_err3_q32;
+    int64_t  ns_err4_q32;
+    int64_t  ns_err5_q32;
+    int32_t  dc_x1_q29;
+    int64_t  dc_y1_q29;
+    int32_t  deemph_x1_q29;
+    int32_t  deemph_y1_q29;
     int32_t  vol_gain_q31;
+    hdcd_channel_state_t hdcd;
 } dspmax_channel_state_t;
 
-/* Design the three profiles and shared stages at boot, then convert to Q2.30. */
+/* Design the two profiles and shared stages at boot, then convert to Q2.30. */
 void    dspmax_filter_design_init(void);
 
 void    dspmax_channel_init(dspmax_channel_state_t *ch, uint32_t prng_seed);
 
 /* Setzt nur den Noise-Shaper-Fehlerzustand zurueck (z. B. beim Profil-/Shaper-Wechsel) */
 void    dspmax_channel_reset_shaper(dspmax_channel_state_t *ch);
+
+/* Aktualisiert Redbook-De-Emphasis-Status (z. B. aus S/PDIF Channel Status) und Rate */
+void    dspmax_filter_set_deemph_state(bool auto_detected, uint32_t out_fs_hz);
 
 /* 1 Eingangssample (32 Bit MSB-buendig) -> cfg->osr_factor Ausgangssamples (1, 2, 4 oder 8)
  * Wendet geglaetteten Q0.31-Lautstaerke-/Mute-Gain NACH den FIR-Stufen und

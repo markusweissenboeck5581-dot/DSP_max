@@ -29,8 +29,10 @@ typedef enum {
     MENU_STATE_DEM,             /* Dual DEM-Oszillator (OFF, 1/8 .. 3x Wordclock) */
     MENU_STATE_SLEW,            /* PIO Slew-Rate / Drive-Strength (OFF / LIM) */
     MENU_STATE_CLOCKING,        /* Clocking (Quelle AUTO/INT/EXT, VCXO, MCLK, Auto-Fs) */
+    MENU_STATE_DISPLAY,         /* Display (Helligkeit, Auto-Dim, Burn-In-Schutz) */
     MENU_STATE_PINOUT,          /* Dynamic GPIO & Pico 2 pinout (5 pages) */
-    MENU_STATE_EVENTS           /* Event-/Error-Log Viewer (OLED) */
+    MENU_STATE_EVENTS,          /* Event-/Error-Log Viewer (OLED) */
+    MENU_STATE_CREDITS          /* Credits / About screen (2 pages) */
 } menu_state_t;
 
 void ui_menu_init(oled_t *oled, rotary_encoder_t *enc,

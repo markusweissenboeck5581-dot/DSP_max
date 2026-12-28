@@ -29,10 +29,16 @@ typedef struct {
     uint8_t     addr;
 #endif
     bool        present; /* SPI reports local readiness only. */
+    int8_t      shift_x; /* Burn-In-Schutz: horizontaler Pixel-Shift (-2..+2) */
+    int8_t      shift_y; /* Burn-In-Schutz: vertikaler Pixel-Shift (-1..+1) */
     uint8_t     fb[OLED_FB_BYTES];
 } oled_t;
 
 bool oled_init(oled_t *disp);
+
+/* Hardware-Helligkeit (5..100 %) und 2D-Pixel-Shift (Burn-In-Schutz) */
+void oled_set_brightness(oled_t *disp, uint8_t pct);
+void oled_set_pixel_shift(oled_t *disp, int8_t dx, int8_t dy);
 
 /* Zeichenoperationen im lokalen Framebuffer */
 void oled_clear(oled_t *disp);

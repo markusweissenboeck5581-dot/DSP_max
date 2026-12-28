@@ -1,0 +1,62 @@
+; SPDX-FileCopyrightText: 2026 Markus Weissenböck
+; SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial
+
+; =============================================================================
+; DSPMax - Dual-Mono Balanced I2S Ausgang (32 BCK/Frame oder 64 BCK/Frame)
+;
+; Pins:
+;   OUT  pin 0 : DATA_L (GPIO 16: +L / -L)   SIDE pin 0 : BCK (GPIO 14)
+;   OUT  pin 1 : DATA_R (GPIO 17: +R / -R)   SIDE pin 1 : WS  (GPIO 15)
+;
+; Format: Standard Philips I2S (Two's Complement, MSB first, 1-BCK-Delay)
+;   - bits_per_ch = 16 -> 32 BCK/Frame (64 PIO-Takte/Sample, 2x 32b Worte)
+;   - bits_per_ch = 32 -> 64 BCK/Frame (128 PIO-Takte/Sample, 4x 32b Worte)
+;   - ISR = bits_per_ch - 2 (14 oder 30)
+; =============================================================================
+
+.program dac_out_i2s_bal
+.side_set 2
+
+.wrap_target
+pos_bits:                               ; +L / +R, MSB..Bit1, WS=0
+    out pins, 2          side 0b00      ; BCK=0, WS=0
+    jmp x-- pos_bits     side 0b01      ; BCK=1, WS=0
+    out pins, 2          side 0b10      ; BCK=0, WS=1 (1 BCK vor !MSB), LSB
+    mov x, isr           side 0b11      ; BCK=1, WS=1, LSB uebernehmen & X laden
+neg_bits:                               ; -L / -R, MSB..Bit1, WS=1
+    out pins, 2          side 0b10      ; BCK=0, WS=1
+    jmp x-- neg_bits     side 0b11      ; BCK=1, WS=1
+    out pins, 2          side 0b00      ; BCK=0, WS=0 (1 BCK vor +MSB), LSB
+    mov x, isr           side 0b01      ; BCK=1, WS=0, LSB uebernehmen & X laden
+.wrap
+
+% c-sdk {
+#include "hardware/pio.h"
+#include "hardware/clocks.h"
+
+static inline void dac_out_i2s_bal_program_init(PIO pio, uint sm, uint offset,
+                                                uint dol_pin, uint bcko_pin,
+                                                uint8_t bits_per_ch, uint32_t osr_fs_hz) {
+    pio_sm_config c = dac_out_i2s_bal_program_get_default_config(offset);
+
+    sm_config_set_out_pins(&c, dol_pin, 2);           /* DATA_L, DATA_R */
+    sm_config_set_sideset_pins(&c, bcko_pin);         /* BCK, WS */
+    sm_config_set_out_shift(&c, false, true, 32);     /* MSB first, Autopull */
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
+
+    pio_gpio_init(pio, dol_pin);
+    pio_gpio_init(pio, dol_pin + 1u);
+    pio_gpio_init(pio, bcko_pin);
+    pio_gpio_init(pio, bcko_pin + 1u);
+    pio_sm_set_consecutive_pindirs(pio, sm, dol_pin, 2, true);
+    pio_sm_set_consecutive_pindirs(pio, sm, bcko_pin, 2, true);
+
+    const uint32_t total_cycles = 4u * (uint32_t)bits_per_ch;
+    float div = (float)clock_get_hz(clk_sys) / ((float)total_cycles * (float)osr_fs_hz);
+    sm_config_set_clkdiv(&c, div);
+
+    pio_sm_init(pio, sm, offset, &c);
+    pio_sm_exec(pio, sm, pio_encode_set(pio_x, (uint)(bits_per_ch - 2u)));
+    pio_sm_exec(pio, sm, pio_encode_mov(pio_isr, pio_x));
+}
+%}

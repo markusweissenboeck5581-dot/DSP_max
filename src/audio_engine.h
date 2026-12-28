@@ -29,6 +29,11 @@ typedef struct {
     bool                relay_on;           /* Hardware-Mute-Relais (GP2) freigegeben */
     uint32_t            measured_tcxo_khz;  /* FC0-Messwert an GPIN0 (0 = kein TCXO) */
     uint8_t             cpu_load_pct;       /* Gemessene DSP-Auslastung (0..100 %, 250 ms Fenster) */
+    bool                hdcd_active;        /* HDCD-Steuerpaket aktiv erkannt (L oder R) */
+    bool                hdcd_pe_active;     /* HDCD Peak Extension (+6 dB) aktiv */
+    uint8_t             hdcd_gain_steps;    /* HDCD Low-Level Gain Steps (0..15 -> 0..-7.5 dB) */
+    bool                spdif_pre_emphasis; /* S/PDIF Channel-Status Bit 3 (50/15 us) */
+    bool                deemph_active;      /* Redbook De-Emphasis aktuell im DSP-Pfad aktiv */
 } audio_engine_status_t;
 
 /* Initialisiert FIR-Koeffizienten, Core 1, PIO0 (I2S-RX, MCLK), PIO1 (DAC-TX),
@@ -44,6 +49,13 @@ bool    audio_engine_set_osr(uint8_t osr_factor);
 bool    audio_engine_set_output_bits(uint8_t bits);
 void    audio_engine_set_dither(bool enabled);
 void    audio_engine_set_shaper_order(uint8_t order);
+void    audio_engine_set_hdcd_mode(dspmax_hdcd_mode_t mode);
+void    audio_engine_set_deemph_mode(dspmax_deemph_mode_t mode);
+void    audio_engine_set_invert_phase(bool invert);
+void    audio_engine_set_balance_half_db(int8_t half_db);
+void    audio_engine_set_dc_blocker(bool enabled);
+void    audio_engine_set_crossfeed(bool enabled);
+void    audio_engine_set_meter_mode(dspmax_meter_mode_t mode);
 void    audio_engine_set_slew_limit(bool limited);
 void    audio_engine_set_dem_mode(dspmax_dem_mode_t mode);
 void    audio_engine_set_dem_spread(dspmax_dem_spread_t spread);
@@ -93,6 +105,18 @@ void    audio_engine_set_siggen_channel(siggen_channel_t ch);
 /* Maximal zulaessiges OSR & maximale Hardware-Wortbreite fuer den DAC-Modus */
 uint8_t audio_engine_max_osr_for(dspmax_dac_mode_t mode, uint32_t fs_hz);
 uint8_t audio_engine_max_bits_for(dspmax_dac_mode_t mode);
+
+/* Liest und setzt die Echtzeit-Spitzenpegel (L/R) in dBFS (-96.0 .. 0.0) zurueck (Input / Output). */
+void    audio_engine_read_peaks_dbfs(float *out_left_db, float *out_right_db);
+void    audio_engine_read_out_peaks_dbfs(float *out_left_db, float *out_right_db);
+
+/* Kopiert die letzten 256 Mono- bzw. Stereo-Samples (16-Bit) fuer Input-/Output-FFT. */
+void    audio_engine_read_fft_samples(int16_t *out_256);
+void    audio_engine_read_fft_stereo(int16_t *out_l_256, int16_t *out_r_256);
+void    audio_engine_read_out_fft_stereo(int16_t *out_l_256, int16_t *out_r_256);
+
+/* Display-Einstellungen (Helligkeit, Auto-Dim-Timeout, Burn-In-Schutz) aktualisieren */
+void    audio_engine_set_display(uint8_t brightness, uint16_t dim_timeout_s, bool burnin_prot);
 
 /* Aktuelle Diagnosewerte fuer Status-Ausgabe / UART-Parser abfragen */
 void    audio_engine_get_status(audio_engine_status_t *out_status);

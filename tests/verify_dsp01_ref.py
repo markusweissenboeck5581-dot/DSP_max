@@ -32,8 +32,8 @@ TAPS = {
     "MIN_SLOW": 48,
     "LOW_DISP": 64,
     "SUPER_SLOW": 8,
-    "S2": 43,
-    "S3": 23,
+    "S2": 51,
+    "S3": 35,
 }
 
 
@@ -162,15 +162,15 @@ def convert_to_q30(src):
 
 
 def synthesize_all():
-    e_s1_sharp, c_sharp = design_halfband(255, 12.0)
+    e_s1_sharp, c_sharp = design_halfband(255, 15.0)
     e_s1_slow, c_slow = design_halfband(63, 8.0)
     e0_apod, e1_apod = split_polyphase2(design_linear_lp(127, 0.2225, 11.5), 127, 64)
     e0_ms, e1_ms = design_cepstrum_phase(96, 0.240, 10.5, 1.0, 0)
     e0_msl, e1_msl = design_cepstrum_phase(48, 0.225, 7.5, 1.0, 0)
     e0_ld, e1_ld = design_cepstrum_phase(64, 0.232, 9.0, 0.55, 6)
     e0_ss, e1_ss = split_polyphase2([0.0, 0.04, 0.21, 0.50, 0.21, 0.04, 0.0, 0.0], 8, 4)
-    e_s2, c_s2 = design_halfband(43, 16.5)
-    e_s3, c_s3 = design_halfband(23, 13.0)
+    e_s2, c_s2 = design_halfband(51, 17.5)
+    e_s3, c_s3 = design_halfband(35, 17.0)
     return {
         "q_s1_sharp": (convert_to_q30(e_s1_sharp), c_sharp),
         "q_s1_slow": (convert_to_q30(e_s1_slow), c_slow),
@@ -212,9 +212,9 @@ class Engine:
         self.c = coeffs
         self.s1 = [0] * (2 * 128)
         self.s1_pos = 0
-        self.s2 = [0] * (2 * 22)
+        self.s2 = [0] * (2 * 26)
         self.s2_pos = 0
-        self.s3 = [0] * (2 * 12)
+        self.s3 = [0] * (2 * 18)
         self.s3_pos = 0
         self.prng = seed
         self.ns1 = 0
@@ -386,13 +386,13 @@ class Engine:
             return [self._quant(self._vol(v, t_q31, a_q31), bits, dither, shaper, osr) for v in s1]
         s2 = []
         for v in s1:
-            self._push(self.s2, "s2_pos", 22, v)
+            self._push(self.s2, "s2_pos", 26, v)
             s2.extend(self._hb_wide(self.s2, self.s2_pos, *self.c["q_s2"]))
         if osr == 4:
             return [self._quant(self._vol(v, t_q31, a_q31), bits, dither, shaper, osr) for v in s2]
         out = []
         for v in s2:
-            self._push(self.s3, "s3_pos", 12, v)
+            self._push(self.s3, "s3_pos", 18, v)
             for q in self._hb_wide(self.s3, self.s3_pos, *self.c["q_s3"]):
                 out.append(self._quant(self._vol(q, t_q31, a_q31), bits, dither, shaper, osr))
         return out
@@ -411,8 +411,8 @@ def main():
         ("S1_MIN_L e0", c["q_min_slow"][0], 1),
         ("S1_LOW_D e0", c["q_low_disp"][0], 1),
         ("S1_SS    e0", c["q_super_slow"][0], 1),
-        ("S2_HB    (43T)", c["q_s2"][0], 1),
-        ("S3_HB    (23T)", c["q_s3"][0], 1),
+        ("S2_HB    (51T)", c["q_s2"][0], 1),
+        ("S3_HB    (35T)", c["q_s3"][0], 1),
     ]
     for name, arr, mult in l1_defs:
         l1_raw = sum(abs(v) for v in arr) * mult

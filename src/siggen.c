@@ -20,7 +20,7 @@
 #define SIGGEN_SWEEP_END    20000.0f
 #define SIGGEN_SWEEP_SEC    5.0
 
-static float g_sin_lut[SIGGEN_LUT_SIZE];
+_Alignas(8) static float g_sin_lut[SIGGEN_LUT_SIZE];
 
 /* Einmalige Berechnung der 512-Punkt-Sinus-LUT (2 KB SRAM) */
 void siggen_lut_init(void) {
@@ -185,8 +185,8 @@ void __not_in_flash_func(siggen_next_frame)(siggen_t *sg, int32_t *out_left, int
         }
 
         case SIGGEN_WAVE_JTEST: {
-            /* J-Test: Fs/4 (-6 dBFS = 0,5) + 16-Bit-LSB-Rechteck bei Fs/192 */
-            static const float k_qsin[4] = { 0.0f, 0.5f, 0.0f, -0.5f };
+            /* J-Test: Fs/4 (-6 dBFS = 0,5) + 16-Bit-LSB-Rechteck bei Fs/192 (SRAM-resident) */
+            __not_in_flash("siggen") static const float k_qsin[4] = { 0.0f, 0.5f, 0.0f, -0.5f };
             const float main_tone = k_qsin[sg->sample_idx & 3u];
             const float lsb_step  = (((sg->sample_idx / 96u) & 1u) == 0u)
                                         ? (1.0f / 32768.0f)

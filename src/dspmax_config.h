@@ -12,9 +12,9 @@
  * DSPMax (PMD100-Edition) Hardware & System Configuration (RP2350 / Pico 2)
  * ============================================================================ */
 
-/* --- Systemtakt & PLL (Zielprofil: 381 MHz @ 1,25 V, Flash /5 = 76,2 MHz) --- */
+/* --- Systemtakt & PLL (Standardprofil: 512 MHz @ 1,50 V, Flash /7 = 73,1 MHz) --- */
 #ifndef DSPMAX_CLOCK_MHZ
-#define DSPMAX_CLOCK_MHZ 381
+#define DSPMAX_CLOCK_MHZ 512
 #endif
 #define DSPMAX_SYS_CLOCK_HZ (DSPMAX_CLOCK_MHZ * 1000000u)
 
@@ -142,9 +142,11 @@ static inline uint32_t dspmax_period_44_q8(uint32_t sys_hz) {
 #define DSPMAX_OSR_2X               2u      /* 2x Oversampling (176,4 -> 352,8 / 192 -> 384 kHz) */
 #define DSPMAX_OSR_4X               4u      /* 4x Oversampling (88,2 -> 352,8 / 96 -> 384 kHz) */
 #define DSPMAX_OSR_8X               8u      /* 8x Oversampling (44,1 -> 352,8 / 48 -> 384 kHz) */
-#define DSPMAX_OSR_MAX              DSPMAX_OSR_8X
+#define DSPMAX_OSR_16X              16u     /* 16x Oversampling (44,1 -> 705,6 / 48 -> 768 kHz, BB/AD1862) */
+#define DSPMAX_OSR_MAX              DSPMAX_OSR_16X
 
 /* Maximalwerte fuer statische Block-Puffer:
+ *  16x OSR: 2 Input-Frames -> 32 OSR-Samples (48/40/36/32 Worte)
  *   8x OSR: 4 Input-Frames -> 32 OSR-Samples (48/40/36/32/28 Worte)
  *   4x OSR: 4 Input-Frames -> 16 OSR-Samples (24/20/18/16/14 Worte)
  *   2x OSR: 4 Input-Frames ->  8 OSR-Samples (12/10/ 9/ 8/ 7 Worte)
@@ -165,21 +167,32 @@ typedef enum {
     DSPMAX_FILTER_MIN_SLOW   = 4, /* [5] Short Delay Slow  (MP)  (48 Taps, AK4191 / ES9039) */
     DSPMAX_FILTER_LOW_DISP   = 5, /* [6] Low Dispersion Short D. (64 Taps, AK4191 / ES9039) */
     DSPMAX_FILTER_SUPER_SLOW = 6, /* [7] Super Slow Roll-off     (8 Taps / 7 aktiv, AK4191 Velvet) */
-    DSPMAX_FILTER_NOS        = 7  /* [8] Non-Oversampling Bypass (0 Taps) */
+    DSPMAX_FILTER_NOS        = 7, /* [8] Non-Oversampling Bypass (0 Taps) */
+    DSPMAX_FILTER_LEGACY     = 8  /* Legacy (SAA7030 / SAA7220 / SM5847 je nach DAC) */
 } dspmax_filter_mode_t;
 
-/* --- Alle 9 DAC-Ausgabeformate --- */
+/* --- Alle 17 DAC-Ausgabeformate --- */
 typedef enum {
-    DSPMAX_DAC_BURRBROWN_24    = 0, /* [1] 24-Bit Right-Justified (PCM1704) */
-    DSPMAX_DAC_BURRBROWN_20    = 1, /* [2] 20-Bit Right-Justified (PCM1702 / PCM63) */
-    DSPMAX_DAC_BURRBROWN_18    = 2, /* [3] 18-Bit Right-Justified (AD1865 / PCM1701) */
-    DSPMAX_DAC_BURRBROWN_16    = 3, /* [4] 16-Bit Right-Justified (PCM56 / PCM58) */
-    DSPMAX_DAC_TDA1387_BAL     = 4, /* [5] TDA1387   16-Bit Dual-Mono Balanced I2S (bis 8x OSR) */
-    DSPMAX_DAC_TDA1541_SIM     = 5, /* [6] TDA1541/A 16-Bit Simultaneous (Offset Binary) */
-    DSPMAX_DAC_TDA1541_SIM_BAL = 6, /* [7] TDA1541/A 16-Bit Dual-Mono Balanced (DATA_x & !DATA_x) */
-    DSPMAX_DAC_TDA1540         = 7, /* [8] TDA1540   14-Bit Simultaneous (Offset Binary) */
-    DSPMAX_DAC_TDA1541_STAG    = 8  /* [9] TDA1541/A 16-Bit Sony Staggered 8Fs I2S (CXD1244S) */
+    DSPMAX_DAC_I2S_16          = 0,  /* [1]  I2S 16-Bit Stereo (32 BCK/Frame) */
+    DSPMAX_DAC_I2S_16_BAL      = 1,  /* [2]  I2S 16-Bit Dual-Mono Balanced (32 BCK/Frame) */
+    DSPMAX_DAC_I2S_32          = 2,  /* [3]  I2S 32-Bit Stereo (64 BCK/Frame, 24b im 32b Slot) */
+    DSPMAX_DAC_I2S_32_BAL      = 3,  /* [4]  I2S 32-Bit Dual-Mono Balanced (64 BCK/Frame) */
+    DSPMAX_DAC_BURRBROWN_24    = 4,  /* [5]  24-Bit Right-Justified (PCM1704) */
+    DSPMAX_DAC_BURRBROWN_24_BAL= 5,  /* [6]  24-Bit Right-Justified Balanced (4x PCM1704) */
+    DSPMAX_DAC_BURRBROWN_20    = 6,  /* [7]  20-Bit Right-Justified (PCM1702 / PCM63) */
+    DSPMAX_DAC_BURRBROWN_20_BAL= 7,  /* [8]  20-Bit Right-Justified Balanced (4x PCM1702/63) */
+    DSPMAX_DAC_BURRBROWN_18    = 8,  /* [9]  18-Bit Right-Justified (AD1865 / PCM1701) */
+    DSPMAX_DAC_BURRBROWN_18_BAL= 9,  /* [10] 18-Bit Right-Justified Balanced (4x AD1865) */
+    DSPMAX_DAC_BURRBROWN_16    = 10, /* [11] 16-Bit Right-Justified (PCM56 / PCM58) */
+    DSPMAX_DAC_BURRBROWN_16_BAL= 11, /* [12] 16-Bit Right-Justified Balanced (4x PCM56/58) */
+    DSPMAX_DAC_TDA1541_SIM     = 12, /* [13] TDA1541/A 16-Bit Simultaneous (Offset Binary) */
+    DSPMAX_DAC_TDA1541_SIM_BAL = 13, /* [14] TDA1541/A 16-Bit Dual-Mono Balanced (DATA & !DATA) */
+    DSPMAX_DAC_TDA1541_STAG    = 14, /* [15] TDA1541/A 16-Bit Sony Staggered 8Fs I2S */
+    DSPMAX_DAC_TDA1540         = 15, /* [16] TDA1540   14-Bit Simultaneous (Offset Binary) */
+    DSPMAX_DAC_TDA1540_BAL     = 16  /* [17] TDA1540   14-Bit Dual-Mono Balanced (4x TDA1540) */
 } dspmax_dac_mode_t;
+
+#define DSPMAX_DAC_MODE_COUNT       17u
 
 /* --- Input Sources --- */
 typedef enum {
@@ -188,10 +201,33 @@ typedef enum {
     DSPMAX_INPUT_SIGGEN    = 2  /* Interner 64-Bit-Signalgenerator (nach Eingangsstufe) */
 } dspmax_input_source_t;
 
+/* --- HDCD-Decoder-Modus (PMD100-Edition) --- */
+typedef enum {
+    DSPMAX_HDCD_OFF    = 0,  /* Bypass (kein LSB-Scanning, 100 % unveraendert) */
+    DSPMAX_HDCD_AUTO   = 1,  /* Pegelangepasst: kein -6-dB-Sprung bei PE=0 / Vol <= -6 dB */
+    DSPMAX_HDCD_PMD100 = 2   /* Klassisches PMD100-Verhalten (feste -6 dB bei HDCD) */
+} dspmax_hdcd_mode_t;
+
+/* --- Redbook De-Emphasis (50 us / 15 us, 64-Bit @ OSR-Rate) --- */
+typedef enum {
+    DSPMAX_DEEMPH_OFF  = 0,  /* Aus */
+    DSPMAX_DEEMPH_ON   = 1,  /* Dauerhaft aktiv (z. B. I2S ohne Pre-Emphasis-Flag) */
+    DSPMAX_DEEMPH_AUTO = 2   /* Automatisch ueber S/PDIF Channel-Status Bit 3 */
+} dspmax_deemph_mode_t;
+
+/* --- SSD1322 Hauptseiten-Anzeige rechts (VU-Meter vs. 256-Punkt-FFT Spektrum) --- */
+typedef enum {
+    DSPMAX_METER_VU       = 0,  /* L/R Echtzeit-Pegelmeter bis 0 dBFS */
+    DSPMAX_METER_SPECTRUM = 1   /* 28-Band Echtzeit-Spektrumanalyzer (256-pt FFT) */
+} dspmax_meter_mode_t;
+
 /* --- Noise-Shaper-Ordnung (bei 1x NOS wird NS automatisch auf 0 umgangen) --- */
 #define DSPMAX_SHAPER_OFF           0u      /* Kein Noise-Shaping (nur TPDF / Rundung) */
 #define DSPMAX_SHAPER_1ST           1u      /* 1. Ordnung (YSF210B-Standard, 1 - z^-1) */
 #define DSPMAX_SHAPER_2ND           2u      /* 2. Ordnung (gedaempft, fuer TDA1540/TDA1541) */
+#define DSPMAX_SHAPER_3RD           3u      /* 3. Ordnung Chebyshev Optimal (14b: ~133 dB SNR @ 8x) */
+#define DSPMAX_SHAPER_4TH           4u      /* 4. Ordnung Chebyshev Optimal (14b: ~148 dB SNR @ 8x) */
+#define DSPMAX_SHAPER_5TH           5u      /* 5. Ordnung Full-In Extreme   (14b: ~163 dB SNR @ 8x) */
 
 /* --- DEM-Oszillator-Teiler / Multiplikator bezogen auf die Sample-Rate (Fs) --- */
 typedef enum {
@@ -254,10 +290,11 @@ typedef struct {
     dspmax_input_source_t input_source;
     dspmax_filter_mode_t  filter_mode;
     dspmax_dac_mode_t     dac_mode;
-    uint8_t               osr_factor;     /* 1, 2, 4, oder 8 */
+    uint8_t               osr_factor;     /* 1, 2, 4, 8 oder 16 */
     uint8_t               output_bits;    /* 24, 20, 18, 16, oder 14 */
     bool                  dither_enabled; /* TPDF Dither ein/aus */
     uint8_t               shaper_order;   /* 0 = OFF, 1 = 1st-Order, 2 = 2nd-Order */
+    dspmax_hdcd_mode_t    hdcd_mode;      /* HDCD-Decoder (OFF / AUTO pegelangepasst / PMD100) */
     bool                  slew_limit;     /* false = OFF (FAST/12mA), true = LIM (SLOW 2/4mA) */
     dspmax_dem_mode_t     dem_mode;       /* Dual-DEM-Takt (OFF, 1/8 .. 3x Fs) */
     dspmax_dem_spread_t   dem_spread;     /* Spread-DEM (OFF / SIN / COS, +/- 10 Hz) */
@@ -273,6 +310,15 @@ typedef struct {
     bool                  vol_pot_enabled;/* True = ADC2 pot + encoder, false = encoder only */
     uint8_t               vol_ramp_ms;    /* Gain smoother time constant (12 / 25 / 50 ms) */
     uint32_t              sample_rate_hz; /* 44100, 48000, 88200, 96000, 176400, oder 192000 */
+    uint8_t               oled_brightness;    /* 10..100 % absolute OLED-Helligkeit */
+    uint16_t              oled_dim_timeout_s; /* 0 = OFF, sonst Sekunden bis Auto-Dim */
+    bool                  oled_burnin_prot;   /* true = 2D Pixel-Shift Orbiting aktiv */
+    dspmax_meter_mode_t   oled_meter_mode;    /* VU-Meter vs. 256-pt FFT Spektrum */
+    dspmax_deemph_mode_t  deemph_mode;        /* Redbook 50/15 us De-Emphasis (OFF/ON/AUTO) */
+    bool                  invert_phase;       /* Absolute Phase 180 deg invertieren */
+    int8_t                balance_half_db;    /* L/R Balance: -6..+6 (-3.0 .. +3.0 dB) */
+    bool                  dc_blocker;         /* Schaltbarer 3 Hz DC-Blocker vor FIR */
+    bool                  crossfeed;          /* Bauer/Meier Kopfhoerer-Crossfeed */
 } dspmax_runtime_config_t;
 
 /* Sicherer Standard-Initializer gegen uninitialisierte / ungueltige Null-Felder */
@@ -284,6 +330,7 @@ typedef struct {
     .output_bits        = 24u,                           \
     .dither_enabled     = true,                          \
     .shaper_order       = DSPMAX_SHAPER_1ST,             \
+    .hdcd_mode          = DSPMAX_HDCD_AUTO,              \
     .slew_limit         = true,                          \
     .dem_mode           = DSPMAX_DEM_OFF,                \
     .dem_spread         = DSPMAX_DEM_SPREAD_OFF,         \
@@ -298,7 +345,16 @@ typedef struct {
     .vol_pot_filter     = DSPMAX_POT_FLT_STEEP,          \
     .vol_pot_enabled    = false,                         \
     .vol_ramp_ms        = DSPMAX_VOL_RAMP_DEFAULT_MS,    \
-    .sample_rate_hz     = DSPMAX_DEFAULT_FS_HZ           \
+    .sample_rate_hz     = DSPMAX_DEFAULT_FS_HZ,          \
+    .oled_brightness    = 80u,                           \
+    .oled_dim_timeout_s = 60u,                           \
+    .oled_burnin_prot   = true,                          \
+    .oled_meter_mode    = DSPMAX_METER_VU,               \
+    .deemph_mode        = DSPMAX_DEEMPH_AUTO,            \
+    .invert_phase       = false,                         \
+    .balance_half_db    = 0,                             \
+    .dc_blocker         = false,                         \
+    .crossfeed          = false                          \
 }
 
 #endif /* DSPMAX_CONFIG_H */

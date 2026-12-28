@@ -1,0 +1,65 @@
+; SPDX-FileCopyrightText: 2026 Markus Weissenböck
+; SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial
+
+; =============================================================================
+; DSPMax - Standard Philips I2S Stereo Ausgang (32 BCK/Frame oder 64 BCK/Frame)
+;
+; Pins:
+;   OUT  pin 0 : DATA (GPIO 16)      SIDE pin 0 : BCK (GPIO 14)
+;                                    SIDE pin 1 : WS  (GPIO 15)
+;
+; Format: Standard Philips I2S (Two's Complement, MSB first, 1-BCK-Delay)
+;   - bits_per_ch = 16 -> 32 BCK/Frame (64 PIO-Takte/Sample, 1x 32b Wort: L|R)
+;   - bits_per_ch = 32 -> 64 BCK/Frame (128 PIO-Takte/Sample, 2x 32b Worte: L, R)
+;   - ISR = bits_per_ch - 2 (14 oder 30)
+; =============================================================================
+
+.program dac_out_i2s_stereo
+.side_set 2
+
+.wrap_target
+left_bits:                              ; L-Kanal, MSB..Bit1, WS=0
+    out pins, 1          side 0b00      ; BCK=0, WS=0
+    jmp x-- left_bits    side 0b01      ; BCK=1, WS=0
+    out pins, 1          side 0b10      ; BCK=0, WS=1 (1 BCK vor R-MSB), L-LSB
+    mov x, isr           side 0b11      ; BCK=1, WS=1, L-LSB uebernehmen & X laden
+right_bits:                             ; R-Kanal, MSB..Bit1, WS=1
+    out pins, 1          side 0b10      ; BCK=0, WS=1
+    jmp x-- right_bits   side 0b11      ; BCK=1, WS=1
+    out pins, 1          side 0b00      ; BCK=0, WS=0 (1 BCK vor L-MSB), R-LSB
+    mov x, isr           side 0b01      ; BCK=1, WS=0, R-LSB uebernehmen & X laden
+.wrap
+
+% c-sdk {
+#include "hardware/pio.h"
+#include "hardware/clocks.h"
+
+static inline uint32_t dac_out_i2s_cycles_per_sample(uint8_t bits_per_ch) {
+    return 4u * (uint32_t)bits_per_ch; /* 64 (16b/32BCK) oder 128 (32b/64BCK) */
+}
+
+static inline void dac_out_i2s_stereo_program_init(PIO pio, uint sm, uint offset,
+                                                   uint data_pin, uint bcko_pin,
+                                                   uint8_t bits_per_ch, uint32_t osr_fs_hz) {
+    pio_sm_config c = dac_out_i2s_stereo_program_get_default_config(offset);
+
+    sm_config_set_out_pins(&c, data_pin, 1);          /* DATA (GPIO 16) */
+    sm_config_set_sideset_pins(&c, bcko_pin);         /* BCK, WS */
+    sm_config_set_out_shift(&c, false, true, 32);     /* MSB first, Autopull */
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
+
+    pio_gpio_init(pio, data_pin);
+    pio_gpio_init(pio, bcko_pin);
+    pio_gpio_init(pio, bcko_pin + 1u);
+    pio_sm_set_consecutive_pindirs(pio, sm, data_pin, 1, true);
+    pio_sm_set_consecutive_pindirs(pio, sm, bcko_pin, 2, true);
+
+    const uint32_t total_cycles = dac_out_i2s_cycles_per_sample(bits_per_ch);
+    float div = (float)clock_get_hz(clk_sys) / ((float)total_cycles * (float)osr_fs_hz);
+    sm_config_set_clkdiv(&c, div);
+
+    pio_sm_init(pio, sm, offset, &c);
+    pio_sm_exec(pio, sm, pio_encode_set(pio_x, (uint)(bits_per_ch - 2u)));
+    pio_sm_exec(pio, sm, pio_encode_mov(pio_isr, pio_x));
+}
+%}

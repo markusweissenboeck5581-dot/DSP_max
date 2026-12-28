@@ -5,8 +5,8 @@
  * DSPMax (PMD100-Edition) - Hauptprogramm (DSP_max.c)
  *
  * Boot-Sequenz (Trouble-Free-Setup):
- *   1. VREG 1,25 V, QMI-Flash-Teiler /5 im RAM (76,2 MHz), System-PLL 381 MHz
- *      (1524 MHz VCO / 4, aus 12-MHz-XOSC), UART0 (GPIO 0/1), I2C0 (400 kHz)
+ *   1. VREG 1,50 V, QMI-Flash-Teiler /7 im RAM (73,1 MHz), System-PLL 512 MHz
+ *      (1536 MHz VCO / 3, aus 12-MHz-XOSC), UART0 (GPIO 0/1), I2C0 (400 kHz)
  *      + automatisches Watchdog-Rueckfallprofil (307,2 MHz @ 1,20 V, QMI /4)
  *   2. Mute-Relais (GPIO 2) sofort LOW, Watchdog-Ursache sichern,
  *      Boot-Watchdog (8 s) aktivieren
@@ -42,7 +42,7 @@
 #define DSPMAX_WDT_BOOT_MS        8000u   /* grosszuegig fuer FIR-Design & TCXO-Probe */
 #define DSPMAX_WDT_RUN_MS         4000u
 #define DSPMAX_FACTORY_HOLD_MS    3000u
-#define DSPMAX_BOOT_MAGIC_381     0x44535038u /* "DSP8" - 381-MHz-Boot laeuft */
+#define DSPMAX_BOOT_MAGIC_PRIMARY 0x44535038u /* "DSP8" - Primaer-Takt-Boot laeuft */
 #define DSPMAX_BOOT_MAGIC_FB      0x44535046u /* "DSPF" - 307,2-MHz-Rueckfall aktiv */
 
 static oled_t        g_oled;
@@ -51,7 +51,7 @@ static volume_pot_t     g_vol_pot;
 static uart_parser_t    g_uart_parser;
 
 /* ============================================================================
- * Sicherer QMI-Flash-Teiler-Wechsel im RAM vor dem Hochtakten auf 381 MHz
+ * Sicherer QMI-Flash-Teiler-Wechsel im RAM vor dem Hochtakten auf 512 MHz
  * ============================================================================ */
 static void __no_inline_not_in_flash_func(set_flash_clkdiv_safe)(uint32_t clkdiv) {
     uint32_t save = save_and_disable_interrupts();
@@ -68,7 +68,7 @@ static void __no_inline_not_in_flash_func(set_flash_clkdiv_safe)(uint32_t clkdiv
 }
 
 /* ============================================================================
- * Basis-Hardware (VREG, QMI-Flash, 381-MHz-PLL bzw. 307,2-MHz-Rueckfall, UART, I2C)
+ * Basis-Hardware (VREG, QMI-Flash, 512-MHz-PLL bzw. 307,2-MHz-Rueckfall, UART, I2C)
  * ============================================================================ */
 static void system_hardware_init(bool use_fallback) {
     if (use_fallback) {
@@ -78,7 +78,7 @@ static void system_hardware_init(bool use_fallback) {
         set_sys_clock_pll(DSPMAX_FB_PLL_VCO_HZ, DSPMAX_FB_PLL_POSTDIV1, DSPMAX_FB_PLL_POSTDIV2);
     } else {
 #if DSPMAX_CLOCK_MHZ == 512
-        /* Explicit lab build only. Never lift the limit on the fallback path. */
+        /* Required for 1.50 V operation; never lift the limit on the fallback path. */
         vreg_disable_voltage_limit();
 #endif
         vreg_set_voltage(DSPMAX_VREG);
@@ -283,14 +283,12 @@ int main(void) {
     /* 1. Watchdog-Ursache VOR watchdog_enable() pruefen -> ggf. 307,2-MHz-Rueckfall */
     const bool wdt_reboot   = watchdog_enable_caused_reboot();
     const bool use_fallback = wdt_reboot &&
-                              (watchdog_hw->scratch[0] == DSPMAX_BOOT_MAGIC_381 ||
+                              (watchdog_hw->scratch[0] == DSPMAX_BOOT_MAGIC_PRIMARY ||
                                watchdog_hw->scratch[0] == DSPMAX_BOOT_MAGIC_FB);
-    watchdog_hw->scratch[0] = use_fallback ? DSPMAX_BOOT_MAGIC_FB : DSPMAX_BOOT_MAGIC_381;
+    watchdog_hw->scratch[0] = use_fallback ? DSPMAX_BOOT_MAGIC_FB : DSPMAX_BOOT_MAGIC_PRIMARY;
 
-#if DSPMAX_CLOCK_MHZ != 381
-    /* Arm before switching PLL. Keep the boot marker during the entire lab run. */
+    /* Arm before switching PLL so a failed clock switch falls back to 307.2 MHz. */
     watchdog_enable(DSPMAX_WDT_BOOT_MS, true);
-#endif
     system_hardware_init(use_fallback);
 
     /* 2. Relais sofort stumm; Boot-Watchdog aktivieren */
@@ -349,7 +347,7 @@ int main(void) {
     printf("sys_clk: %lu Hz (%s) | UART0: GPIO%u/%u | OLED: %s\n",
            (unsigned long)clock_get_hz(clk_sys),
            use_fallback ? "FALLBACK 1.20V Flash/4" :
-               (DSPMAX_CLOCK_MHZ == 512 ? "LAB 1.50V Flash/7" :
+               (DSPMAX_CLOCK_MHZ == 512 ? "512MHz 1.50V Flash/7" :
                 DSPMAX_CLOCK_MHZ == 381 ? "381MHz 1.25V Flash/5" : "LAB 1.25V Flash/6"),
            (unsigned)DSPMAX_UART_TX_PIN,
            (unsigned)DSPMAX_UART_RX_PIN,
@@ -376,7 +374,7 @@ int main(void) {
     printf("Control: Rotary encoder + pushbutton or USART ('menu' / 'help' / 'log')\n");
 
     /* 9. Hauptschleife (Audio laeuft deterministisch im DMA_IRQ_0 + Core 1) */
-    bool boot_confirmed = (DSPMAX_CLOCK_MHZ != 381);
+    bool boot_confirmed = (DSPMAX_CLOCK_MHZ != 512 && DSPMAX_CLOCK_MHZ != 381);
     while (true) {
         watchdog_update();
         if (!boot_confirmed && to_ms_since_boot(get_absolute_time()) >= 5000u) {

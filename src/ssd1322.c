@@ -28,6 +28,31 @@ bool oled_flush(oled_t *disp) {
     return true;
 }
 
+void oled_set_brightness(oled_t *disp, uint8_t pct) {
+    if (!disp || !disp->present) return;
+    if (pct > 100u) pct = 100u;
+    if (pct < 5u)   pct = 5u;
+    dma_channel_wait_for_finish_blocking(channel);
+    uint8_t master   = (uint8_t)((pct * 15u + 50u) / 100u);
+    if (master < 1u) master = 1u;
+    uint8_t contrast = (uint8_t)(24u + (pct * 231u) / 100u);
+    const uint16_t cmds[4] = {
+        SSD1322_CMD(0xc1), SSD1322_DATA(contrast),
+        SSD1322_CMD(0xc7), SSD1322_DATA(master)
+    };
+    send_words(cmds, count_of(cmds));
+}
+
+void oled_set_pixel_shift(oled_t *disp, int8_t dx, int8_t dy) {
+    if (!disp) return;
+    if (dx < -2) dx = -2;
+    if (dx >  2) dx =  2;
+    if (dy < -1) dy = -1;
+    if (dy >  1) dy =  1;
+    disp->shift_x = dx;
+    disp->shift_y = dy;
+}
+
 bool oled_init(oled_t *disp) {
     gpio_init(DSPMAX_OLED_RESET_PIN);
     gpio_put(DSPMAX_OLED_RESET_PIN, false);

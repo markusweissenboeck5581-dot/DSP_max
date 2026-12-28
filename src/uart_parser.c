@@ -278,23 +278,35 @@ static void parse_line(const char *line, uart_cmd_t *cmd) {
         { "1", DSPMAX_OSR_1X }, { "1x", DSPMAX_OSR_1X }, { "nos", DSPMAX_OSR_1X },
         { "2", DSPMAX_OSR_2X }, { "2x", DSPMAX_OSR_2X },
         { "4", DSPMAX_OSR_4X }, { "4x", DSPMAX_OSR_4X },
-        { "8", DSPMAX_OSR_8X }, { "8x", DSPMAX_OSR_8X }
+        { "8", DSPMAX_OSR_8X }, { "8x", DSPMAX_OSR_8X },
+        { "16", DSPMAX_OSR_16X }, { "16x", DSPMAX_OSR_16X }
     };
     static const cmd_map_entry_t k_dac_map[] = {
+        { "i2s_16",            DSPMAX_DAC_I2S_16          }, { "i2s16",          DSPMAX_DAC_I2S_16          },
+        { "i2s_16_bal",        DSPMAX_DAC_I2S_16_BAL      }, { "i2s16_bal",      DSPMAX_DAC_I2S_16_BAL      }, { "i2s_bal",   DSPMAX_DAC_I2S_16_BAL },
+        { "i2s_32",            DSPMAX_DAC_I2S_32          }, { "i2s32",          DSPMAX_DAC_I2S_32          }, { "i2s",       DSPMAX_DAC_I2S_32     },
+        { "i2s_32_bal",        DSPMAX_DAC_I2S_32_BAL      }, { "i2s32_bal",      DSPMAX_DAC_I2S_32_BAL      },
         { "burrbrown_24",      DSPMAX_DAC_BURRBROWN_24    }, { "bb24",           DSPMAX_DAC_BURRBROWN_24    }, { "pcm1704",   DSPMAX_DAC_BURRBROWN_24 },
+        { "burrbrown_24_bal",  DSPMAX_DAC_BURRBROWN_24_BAL}, { "bb24_bal",       DSPMAX_DAC_BURRBROWN_24_BAL},
         { "burrbrown_20",      DSPMAX_DAC_BURRBROWN_20    }, { "bb20",           DSPMAX_DAC_BURRBROWN_20    }, { "pcm1702",   DSPMAX_DAC_BURRBROWN_20 },
+        { "burrbrown_20_bal",  DSPMAX_DAC_BURRBROWN_20_BAL}, { "bb20_bal",       DSPMAX_DAC_BURRBROWN_20_BAL},
         { "burrbrown_18",      DSPMAX_DAC_BURRBROWN_18    }, { "bb18",           DSPMAX_DAC_BURRBROWN_18    }, { "ad1865",    DSPMAX_DAC_BURRBROWN_18 },
+        { "burrbrown_18_bal",  DSPMAX_DAC_BURRBROWN_18_BAL}, { "bb18_bal",       DSPMAX_DAC_BURRBROWN_18_BAL},
         { "burrbrown_16",      DSPMAX_DAC_BURRBROWN_16    }, { "bb16",           DSPMAX_DAC_BURRBROWN_16    }, { "pcm58",     DSPMAX_DAC_BURRBROWN_16 },
-        { "tda1387_bal",       DSPMAX_DAC_TDA1387_BAL     }, { "tda1387",        DSPMAX_DAC_TDA1387_BAL     }, { "i2s_bal",   DSPMAX_DAC_TDA1387_BAL },
+        { "burrbrown_16_bal",  DSPMAX_DAC_BURRBROWN_16_BAL}, { "bb16_bal",       DSPMAX_DAC_BURRBROWN_16_BAL},
         { "tda1541_sim",       DSPMAX_DAC_TDA1541_SIM     },
         { "tda1541_sim_bal",   DSPMAX_DAC_TDA1541_SIM_BAL }, { "tda1541_bal",    DSPMAX_DAC_TDA1541_SIM_BAL }, { "balanced",  DSPMAX_DAC_TDA1541_SIM_BAL },
-        { "tda1540",           DSPMAX_DAC_TDA1540         },
-        { "tda1541_staggered", DSPMAX_DAC_TDA1541_STAG    }, { "sony_staggered", DSPMAX_DAC_TDA1541_STAG    }, { "staggered", DSPMAX_DAC_TDA1541_STAG }
+        { "tda1541_staggered", DSPMAX_DAC_TDA1541_STAG    }, { "sony_staggered", DSPMAX_DAC_TDA1541_STAG    }, { "staggered", DSPMAX_DAC_TDA1541_STAG },
+        { "tda1540",           DSPMAX_DAC_TDA1540         }, { "tda1540_sim",    DSPMAX_DAC_TDA1540         },
+        { "tda1540_bal",       DSPMAX_DAC_TDA1540_BAL     }, { "tda1540_sim_bal",DSPMAX_DAC_TDA1540_BAL     }
     };
     static const cmd_map_entry_t k_shaper_map[] = {
         { "0", DSPMAX_SHAPER_OFF }, { "off", DSPMAX_SHAPER_OFF },
         { "1", DSPMAX_SHAPER_1ST }, { "1st", DSPMAX_SHAPER_1ST },
-        { "2", DSPMAX_SHAPER_2ND }, { "2nd", DSPMAX_SHAPER_2ND }
+        { "2", DSPMAX_SHAPER_2ND }, { "2nd", DSPMAX_SHAPER_2ND },
+        { "3", DSPMAX_SHAPER_3RD }, { "3rd", DSPMAX_SHAPER_3RD },
+        { "4", DSPMAX_SHAPER_4TH }, { "4th", DSPMAX_SHAPER_4TH },
+        { "5", DSPMAX_SHAPER_5TH }, { "5th", DSPMAX_SHAPER_5TH }, { "max", DSPMAX_SHAPER_5TH }
     };
     static const cmd_map_entry_t k_slew_map[] = {
         { "off", 0 }, { "max", 0 }, { "0", 0 },
@@ -376,6 +388,56 @@ static void parse_line(const char *line, uart_cmd_t *cmd) {
         cmd->id           = UART_CMD_SET_DAC;
         cmd->arg.dac_mode = (dspmax_dac_mode_t)val;
         return;
+    }
+    if (strcmp(tok1, "deemph") == 0) {
+        if (strcmp(tok2, "off") == 0 || strcmp(tok2, "0") == 0) {
+            cmd->id = UART_CMD_SET_DEEMPH; cmd->arg.deemph_mode = DSPMAX_DEEMPH_OFF; return;
+        }
+        if (strcmp(tok2, "on") == 0 || strcmp(tok2, "1") == 0) {
+            cmd->id = UART_CMD_SET_DEEMPH; cmd->arg.deemph_mode = DSPMAX_DEEMPH_ON; return;
+        }
+        if (strcmp(tok2, "auto") == 0) {
+            cmd->id = UART_CMD_SET_DEEMPH; cmd->arg.deemph_mode = DSPMAX_DEEMPH_AUTO; return;
+        }
+    }
+    if (strcmp(tok1, "phase") == 0) {
+        if (strcmp(tok2, "0") == 0 || strcmp(tok2, "norm") == 0) {
+            cmd->id = UART_CMD_SET_PHASE; cmd->arg.flag = false; return;
+        }
+        if (strcmp(tok2, "180") == 0 || strcmp(tok2, "inv") == 0) {
+            cmd->id = UART_CMD_SET_PHASE; cmd->arg.flag = true; return;
+        }
+    }
+    if (strcmp(tok1, "dc") == 0 && parse_on_off(tok2, &cmd->arg.flag)) {
+        cmd->id = UART_CMD_SET_DC_BLOCK; return;
+    }
+    if ((strcmp(tok1, "xfeed") == 0 || strcmp(tok1, "crossfeed") == 0) && parse_on_off(tok2, &cmd->arg.flag)) {
+        cmd->id = UART_CMD_SET_CROSSFEED; return;
+    }
+    if (strcmp(tok1, "meter") == 0) {
+        if (strcmp(tok2, "vu") == 0) {
+            cmd->id = UART_CMD_SET_METER; cmd->arg.meter_mode = DSPMAX_METER_VU; return;
+        }
+        if (strcmp(tok2, "fft") == 0 || strcmp(tok2, "spec") == 0 || strcmp(tok2, "spectrum") == 0) {
+            cmd->id = UART_CMD_SET_METER; cmd->arg.meter_mode = DSPMAX_METER_SPECTRUM; return;
+        }
+    }
+    if (strcmp(tok1, "hdcd") == 0) {
+        if (strcmp(tok2, "off") == 0 || strcmp(tok2, "0") == 0) {
+            cmd->id            = UART_CMD_SET_HDCD;
+            cmd->arg.hdcd_mode = DSPMAX_HDCD_OFF;
+            return;
+        }
+        if (strcmp(tok2, "auto") == 0 || strcmp(tok2, "on") == 0 || strcmp(tok2, "lvl") == 0) {
+            cmd->id            = UART_CMD_SET_HDCD;
+            cmd->arg.hdcd_mode = DSPMAX_HDCD_AUTO;
+            return;
+        }
+        if (strcmp(tok2, "pmd100") == 0 || strcmp(tok2, "pmd") == 0 || strcmp(tok2, "-6") == 0) {
+            cmd->id            = UART_CMD_SET_HDCD;
+            cmd->arg.hdcd_mode = DSPMAX_HDCD_PMD100;
+            return;
+        }
     }
     if (strcmp(tok1, "bits") == 0) {
         long b = 0;
