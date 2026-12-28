@@ -41,6 +41,7 @@ typedef enum {
     EVT_FIFO_UNDERRUN,      /* arg = Anzahl seit letzter Pruefung */
     EVT_FIFO_OVERRUN,       /* arg = Anzahl seit letzter Pruefung */
     EVT_OSR_CLAMPED,        /* arg = neuer OSR-Faktor */
+    EVT_PIO_FAILED,         /* arg = PIO index */
     EVT_MUTE_AUTO           /* arg = 1 (ein) / 0 (aus) */
 } event_code_t;
 

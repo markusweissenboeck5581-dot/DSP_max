@@ -8,13 +8,15 @@
 #include "oled_spi.pio.h"
 #include "pico/stdlib.h"
 
-enum { OLED_SM = 2, SCLK_HZ = 5000000 };
+#include "pio_resources.h"
+
+enum { SCLK_HZ = 5000000 };
 static int channel;
 static uint16_t pixels[OLED_FB_BYTES];
 
 static void send_words(const uint16_t *words, size_t count) {
     for (size_t i = 0; i < count; ++i)
-        pio_sm_put_blocking(pio2, OLED_SM, (uint32_t)words[i] << 16);
+        pio_sm_put_blocking(DSPMAX_AUX_PIO, SM_OLED, (uint32_t)words[i] << 16);
 }
 
 bool oled_flush(oled_t *disp) {
@@ -58,26 +60,32 @@ bool oled_init(oled_t *disp) {
     gpio_put(DSPMAX_OLED_RESET_PIN, false);
     gpio_set_dir(DSPMAX_OLED_RESET_PIN, GPIO_OUT);
 
-    pio_sm_claim(pio2, OLED_SM);
-    const uint offset = pio_add_program(pio2, &oled_spi_program);
+    if (pio_sm_is_claimed(DSPMAX_AUX_PIO, SM_OLED)) return false;
+    const int offset = pio_add_program(DSPMAX_AUX_PIO, &oled_spi_program);
+    if (offset < 0) return false;
+    pio_sm_claim(DSPMAX_AUX_PIO, SM_OLED);
     pio_sm_config sm = oled_spi_program_get_default_config(offset);
     sm_config_set_out_pins(&sm, DSPMAX_OLED_DATA_PIN, 1);
     sm_config_set_sideset_pins(&sm, DSPMAX_OLED_CLK_PIN);
     sm_config_set_out_shift(&sm, false, true, 9);
     sm_config_set_fifo_join(&sm, PIO_FIFO_JOIN_TX);
     sm_config_set_clkdiv(&sm, (float)clock_get_hz(clk_sys) / (2 * SCLK_HZ));
-    pio_gpio_init(pio2, DSPMAX_OLED_DATA_PIN);
-    pio_gpio_init(pio2, DSPMAX_OLED_CLK_PIN);
-    pio_sm_set_consecutive_pindirs(pio2, OLED_SM, DSPMAX_OLED_DATA_PIN, 1, true);
-    pio_sm_set_consecutive_pindirs(pio2, OLED_SM, DSPMAX_OLED_CLK_PIN, 1, true);
-    pio_sm_init(pio2, OLED_SM, offset, &sm);
-    pio_sm_set_enabled(pio2, OLED_SM, true);
+    pio_gpio_init(DSPMAX_AUX_PIO, DSPMAX_OLED_DATA_PIN);
+    pio_gpio_init(DSPMAX_AUX_PIO, DSPMAX_OLED_CLK_PIN);
+    pio_sm_set_consecutive_pindirs(DSPMAX_AUX_PIO, SM_OLED, DSPMAX_OLED_DATA_PIN, 1, true);
+    pio_sm_set_consecutive_pindirs(DSPMAX_AUX_PIO, SM_OLED, DSPMAX_OLED_CLK_PIN, 1, true);
+    if (pio_sm_init(DSPMAX_AUX_PIO, SM_OLED, offset, &sm) != PICO_OK) {
+        pio_sm_unclaim(DSPMAX_AUX_PIO, SM_OLED);
+        pio_remove_program(DSPMAX_AUX_PIO, &oled_spi_program, offset);
+        return false;
+    }
+    pio_sm_set_enabled(DSPMAX_AUX_PIO, SM_OLED, true);
 
     channel = dma_claim_unused_channel(true);
     dma_channel_config cfg = dma_channel_get_default_config(channel);
     channel_config_set_transfer_data_size(&cfg, DMA_SIZE_16);
-    channel_config_set_dreq(&cfg, pio_get_dreq(pio2, OLED_SM, true));
-    dma_channel_configure(channel, &cfg, &pio2->txf[OLED_SM], pixels, 0, false);
+    channel_config_set_dreq(&cfg, pio_get_dreq(DSPMAX_AUX_PIO, SM_OLED, true));
+    dma_channel_configure(channel, &cfg, &DSPMAX_AUX_PIO->txf[SM_OLED], pixels, 0, false);
 
     sleep_ms(10);
     gpio_put(DSPMAX_OLED_RESET_PIN, true);
@@ -107,6 +115,6 @@ bool oled_init(oled_t *disp) {
     oled_clear(disp);
     oled_flush(disp);
     dma_channel_wait_for_finish_blocking(channel);
-    pio_sm_put_blocking(pio2, OLED_SM, (uint32_t)SSD1322_CMD(0xaf) << 16);
+    pio_sm_put_blocking(DSPMAX_AUX_PIO, SM_OLED, (uint32_t)SSD1322_CMD(0xaf) << 16);
     return true;
 }

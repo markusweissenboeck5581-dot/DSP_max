@@ -10,13 +10,15 @@ DSPMax is a real-time, ultra-low-latency (`< 4 ms`) digital audio processor insp
 
 - **Fixed-point 3-Stage FIR Engine:** 2 selectable filter profiles (up to 351 taps in Stage 1 + 51-tap Stage 2 + 35-tap Stage 3), dual-core parallel processing (Core 0 = Left, Core 1 = Right).
 - **Configurable De-Jittering RX FIFO (`< 4 ms` to `48 ms`):** 32 KB hardware-aligned SRAM ring buffer (`4096` stereo frames) with live-selectable target depth (`64 / 128 / 256 / 1024 / 2048` frames). Default `64` frames keeps total input-to-DAC latency between **0.73 ms (192 kHz)** and **3.83 ms (44.1 kHz, 351-tap Reference)**.
-- **6 Input Sample Rates & Auto-Detection:** `44.1 / 48 / 88.2 / 96 / 176.4 / 192 kHz` with hardware `LRCLK` period measurement (`PIO2 SM1`) and adaptive oversampling (`8× / 4× / 2× / 1× NOS`) targeting `352.8 / 384 kHz`.
+- **S/PDIF RX** on GP7 (PIO2 SM3) accepts stereo linear PCM at 44.1 or 48 kHz only, up to 24 bits. Use `input spdif` and enable Auto-Fs or match the output rate manually. Other rates, non-audio and invalid frames stay muted. The display reports WAIT (acquisition/prefill), RATE (timing or rate mismatch), DATA (non-PCM), INVL, PAR, SYNC, OVER or FAIL. UART status includes receive errors. Hardware qualification is pending.
+- **6 I²S Input Sample Rates & Auto-Detection:** `44.1 / 48 / 88.2 / 96 / 176.4 / 192 kHz` with hardware `LRCLK` period measurement (`PIO2 SM1`) and adaptive oversampling (`8× / 4× / 2× / 1× NOS`) targeting `352.8 / 384 kHz`.
 - **Flexible Clocking (`INT PLL` Default / `AUTO` / `EXT TCXO`):** Defaults to internal **12 MHz XOSC → 512 MHz** PLL + Soft-VCXO (zero external oscillators required). Optional Dual-TCXO (`22.5792 / 24.5760 MHz`, break-before-make OE, hardware `FC0` verification on `GPIN0`, hardware `clk_gpout0 = GPIN0/2` MCLK) remains selectable via menu/CLI, along with VCXO bandwidth (`Slow / Normal / Fast`) and switchable `MCLK` output (`GPIO 13`).
 - **9 Live-Selectable DAC Output Formats:** Burr-Brown 24/20/18/16-bit Right-Justified, Philips TDA1387 Dual-Mono Balanced I²S (`+L/!L` on `GP16`, `+R/!R` on `GP17`, up to 8× OSR), Philips TDA1541 (Simultaneous, Dual-Mono Balanced `DATA` & `!DATA`, Sony CXD1244S Overlap-Staggered 8Fs), and Philips TDA1540 (14-bit Simultaneous) with exact integer PIO dividers and atomic cross-PIO sync (`PIO0–PIO2`).
 - **64-bit Perceptual Volume & Hard-Wired `-4.0 dB` ISO Headroom:** Selectable volume taper curves (**Perceptual $C^\infty$ / Logarithmic dB / Linear**), configurable gain smoother ramp (`12 / 25 / 50 ms`), instant `-20 dB` Studio Dim, and dedicated **Volume** OLED menu (inline rotary encoder level adjustment + **Encoder-only** vs. **Pot+Encoder** source toggle). The **10 kΩ linear potentiometer (`ADC2`)** uses 3-point calibration (`min / max / mid → gamma`) and an **adaptive cascaded 2nd-order low-pass filter** (steep damping below `< 1%` delta to suppress floating/open-wiper display jitter, fast tracking for `≥ 1%` turns), with automatic `-4.0 dB` intersample-over headroom during oversampling (`0.0 dB` headroom attenuation in `1× NOS`).
 - **TPDF Dither & 0/1st/2nd-Order Noise Shaper:** Lee-damped 2nd-order NTF (`c1 = 1.60, c2 = -0.70`) with mandatory pre-quantizer TPDF dither and automatic bypass in `1× NOS`.
 - **Dual DEM Clock Oscillator:** Synchronized outputs (`GPIO 8/9`, permanently locked to `SLOW` slew / `2 mA` drive) at `1/8, 1/4, 1/2, 1×, 2×, 3× Fs` plus optional **Spread-DEM** (`±10 Hz` `SIN` / `COS` modulation).
-- **Integrated 64-bit Signal Generator:** `sine`, `sweep`, `white`, `impulse`, `square`, `imd` (CCIF 19+20 kHz), and `jtest` injected directly after the input stage.
+- **SSD1322 spectrum:** 56 logarithmic stereo bars from 20 Hz to half the input rate on INPUT and half the oversampled DAC rate on OUTPUT. A 512-point Hann FFT combines multiple filtered rates. Allow 0.34–0.37 seconds for the lowest frequencies after a page, source or rate change. The display is a level indicator, not a calibrated measurement instrument.
+- **Integrated Signal Generator:** `sine`, `sweep`, `white`, `impulse`, `square`, `imd` (CCIF 19+20 kHz), and `jtest` injected directly after the input stage. Generated at the current input sample rate before oversampling, using floating-point phase and 32-bit PCM. Initial settings are off, 1 kHz, -3 dBFS and both channels.
 - **Trouble-Free Setup & Diagnostics:** Persistent CRC32 Flash config store (`save` / `factory` + 3 s boot-button reset), 32-entry SRAM Event/Error Log (OLED viewer + `!` alert indicator + `log` CLI), Power-On Self-Test (TCXO, OLED, Pot), Hardware Mute Relay supervisor (`GPIO 2`, 300 ms lock delay + instant drop on signal loss), RP2350 Hardware Watchdog, on-board LED CPU-load heartbeat (`GPIO 25`: `0–10%` every 2 s, `<50%` every 1 s, `≥50%` 3×/s), and a dynamic **5-page Pico 2 Pinout menu (`P01–P40` + `GP0–GP28`)**.
 - **Standalone English UI + USART CLI:** **SSD1309** (128×64 I²C) or **SSD1322** (256×64 3-wire SPI, native 5×7 glyphs and grayscale status panels) with always-visible top-right volume readout, rotary encoder with pushbutton (including inline **Volume** level editing), and synchronized `115200 8N1` USART command-line interface.
 
@@ -26,7 +28,7 @@ DSPMax is a real-time, ultra-low-latency (`< 4 ms`) digital audio processor insp
 
 ```text
 I2S Slave RX (PIO0 SM0, 44.1–192 kHz)  ──┐
-Internal 64-bit Signal Generator        ─┼─► 32 KB SRAM De-Jitter Ring (64..2048-Frame Target)
+Internal Signal Generator               ─┼─► 32 KB SRAM De-Jitter Ring (64..2048-Frame Target)
                                          │        │
                                          │        ▼
                                          │   Dual-Core Q3.29 / Q2.30 3-Stage FIR
@@ -104,7 +106,7 @@ All signals are **3.3 V logic only**. See [`GPIO_PINOUT.md`](GPIO_PINOUT.md) for
 | Function | GPIOs | Details |
 | :--- | :--- | :--- |
 | **I²S Slave Input** | `GPIO 10, 11, 12` | `DATA`, `BCK`, `LRCLK` (`PIO0 SM0` + `PIO2 SM1` Auto-Fs) |
-| **S/PDIF Input** | `GPIO 7` | Reserved for 3.3 V optical receiver |
+| **S/PDIF Input** | `GPIO 7` | 3.3 V optical receiver, PCM 44.1/48 kHz (PIO2 SM3) |
 | **DAC Output (`PIO1`)** | `GPIO 16, 17, 14, 15` | `DOL/DATA_L+`, `DOR/DATA_R+`, `BCKO/CL`, `WCKO/WS/LE` |
 | **DAC Balanced `!DATA`** | `GPIO 18, 19` | `!DATA_L`, `!DATA_R` (`PIO1 SM1` for `tda1541_bal`; `LOW` otherwise) |
 | **Dual-TCXO & MCLK** | `GPIO 21, 22, 20, 13` | `OE_44K` (`21`), `OE_48K` (`22`), `GPIN0` (`20`, 3.3 V TTL), `MCLK_OUT` (`13`) |
@@ -214,7 +216,7 @@ DSP_max/
     ├── fir_filter.{h,c}       # Fixed-point 3-stage FIR, volume smoother & noise shaper
     ├── tcxo_ctrl.{h,c}        # Dual-TCXO break-before-make OE, FC0 probe & HW GPOUT0 MCLK
     ├── soft_vcxo.{h,c}        # PI FIFO controller (Slow/Normal/Fast BW) + sync lock
-    ├── siggen.{h,c}           # 64-bit RAM-resident test signal generator
+    ├── siggen.{h,c}           # RAM-resident test signal generator
     ├── oled.{h,c}             # Shared monochrome canvas
     ├── ssd1309.c              # I2C display
     ├── ssd1322.c              # 3-wire SPI display

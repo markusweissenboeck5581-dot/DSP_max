@@ -45,6 +45,6 @@ static inline void lrclk_measure_program_init(PIO pio, uint sm, uint offset, uin
     sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
     sm_config_set_clkdiv(&c, 1.0f);
 
-    pio_sm_init(pio, sm, offset, &c);
+    if (pio_sm_init(pio, sm, offset, &c) != PICO_OK) panic("PIO init failed: lrclk_measure");
 }
 %}

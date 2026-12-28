@@ -1,26 +1,15 @@
 /* SPDX-FileCopyrightText: 2026 Markus Weissenböck */
 /* SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial */
 
-#ifndef DSPMAX_SPDIF_RX_H
-#define DSPMAX_SPDIF_RX_H
-
-#include <stdint.h>
-#include <stdbool.h>
+#pragma once
 #include "hardware/pio.h"
+#include "spdif_stream.h"
 
-/* Initialisiert PIO0 SM2 + zyklischen 1024-Byte DMA-Ring auf GPIO 7 */
-void     spdif_rx_init(PIO pio, uint sm, uint gpio_pin);
-
-/* Aktiviert/deaktiviert den S/PDIF-Capture-Betrieb */
-void     spdif_rx_set_enabled(bool enabled);
-
-/* Verarbeitet aufgelaufene DMA-Pulsbreiten und liest `frames` Stereo-Samples (32b MSB) */
-bool     spdif_rx_read_block(int32_t *left, int32_t *right, uint32_t frames);
-
-/* Status-Abfragen fuer Auto-Fs, Auto-De-Emphasis & UI */
-bool     spdif_rx_is_locked(void);
-bool     spdif_rx_has_pre_emphasis(void);
+bool spdif_rx_init(PIO pio, uint sm, uint pin);
+void spdif_rx_set_enabled(bool enabled);
+void spdif_rx_flush(void);
+bool spdif_rx_read_block(int32_t *l, int32_t *r, uint32_t frames, uint32_t fs, uint32_t target);
+bool spdif_rx_has_pre_emphasis(void);
 uint32_t spdif_rx_get_detected_fs_hz(void);
 uint32_t spdif_rx_get_level_frames(void);
-
-#endif /* DSPMAX_SPDIF_RX_H */
+const spdif_stream_t *spdif_rx_state(void);

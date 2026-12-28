@@ -64,6 +64,6 @@ static inline void dac_out_tda1387_bal_program_init(PIO pio, uint sm, uint offse
                 ((float)DAC_OUT_TDA1387_BAL_CYCLES_PER_SAMPLE * (float)osr_fs_hz);
     sm_config_set_clkdiv(&c, div);
 
-    pio_sm_init(pio, sm, offset + dac_out_tda1387_bal_offset_entry_point, &c);
+    if (pio_sm_init(pio, sm, offset + dac_out_tda1387_bal_offset_entry_point, &c) != PICO_OK) panic("PIO init failed: dac_out_tda1387_bal");
 }
 %}

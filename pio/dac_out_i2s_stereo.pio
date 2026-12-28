@@ -58,7 +58,7 @@ static inline void dac_out_i2s_stereo_program_init(PIO pio, uint sm, uint offset
     float div = (float)clock_get_hz(clk_sys) / ((float)total_cycles * (float)osr_fs_hz);
     sm_config_set_clkdiv(&c, div);
 
-    pio_sm_init(pio, sm, offset, &c);
+    if (pio_sm_init(pio, sm, offset, &c) != PICO_OK) panic("PIO init failed: dac_out_i2s_stereo");
     pio_sm_exec(pio, sm, pio_encode_set(pio_x, (uint)(bits_per_ch - 2u)));
     pio_sm_exec(pio, sm, pio_encode_mov(pio_isr, pio_x));
 }

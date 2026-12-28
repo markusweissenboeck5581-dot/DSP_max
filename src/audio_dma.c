@@ -163,6 +163,7 @@ static void configure_tx_channels(audio_dma_t *dma, PIO tx_pio,
         channel_config_set_transfer_data_size(&ct, DMA_SIZE_32);
         channel_config_set_read_increment(&ct, true);
         channel_config_set_write_increment(&ct, false);
+        channel_config_set_high_priority(&ct, true);
         channel_config_set_dreq(&ct, pio_get_dreq(tx_pio, sm_dac_out, true));
         channel_config_set_chain_to(&ct, dma->tx_chan[i]);
         dma_channel_configure(dma->tx_chan[i], &ct,
@@ -182,6 +183,7 @@ static void configure_tx_channels(audio_dma_t *dma, PIO tx_pio,
             channel_config_set_transfer_data_size(&ci, DMA_SIZE_32);
             channel_config_set_read_increment(&ci, true);
             channel_config_set_write_increment(&ci, false);
+            channel_config_set_high_priority(&ci, true);
             channel_config_set_dreq(&ci, pio_get_dreq(tx_pio, sm_dac_inv, true));
             channel_config_set_chain_to(&ci, dma->tx_inv_chan[i]);
             dma_channel_configure(dma->tx_inv_chan[i], &ci,
@@ -209,6 +211,7 @@ void audio_dma_init(audio_dma_t *dma,
     channel_config_set_read_increment(&cr, false);
     channel_config_set_write_increment(&cr, true);
     channel_config_set_ring(&cr, true, AUDIO_DMA_RX_RING_BITS);
+    channel_config_set_high_priority(&cr, true);
     channel_config_set_dreq(&cr, pio_get_dreq(rx_pio, sm_i2s_in, false));
     channel_config_set_irq_quiet(&cr, true);
     dma_channel_configure(dma->rx_chan, &cr,

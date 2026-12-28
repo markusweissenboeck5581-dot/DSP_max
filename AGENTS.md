@@ -110,10 +110,10 @@ Jeder abgeschlossene Programmierauftrag muss folgende Angaben enthalten:
 
 Folgende Architektur- und Taktparameter dürfen **ohne ausdrückliche Freigabe** nicht verändert werden:
 
-- **Systemtakt (`clk_sys`):** `381 MHz` (`1524 MHz VCO / 4`)
-- **CPU-Kernspannung (`VREG`):** `1,25 V`
-- **QSPI-Flash-Teiler:** `5`
-- **QSPI-Flash-Takt:** `76,2 MHz`
+- **Systemtakt (`clk_sys`):** `512 MHz` (`1536 MHz VCO / 3`)
+- **CPU-Kernspannung (`VREG`):** `1,50 V`
+- **QSPI-Flash-Teiler:** `7`
+- **QSPI-Flash-Takt:** `73,14 MHz`
 - **Standard-Taktquelle:** Interner `12-MHz`-Quarz (`INTERNAL`)
 - **Externe TCXOs:** Ausschließlich optional (`22,5792 MHz` / `24,5760 MHz`)
 - **DSP-Architektur:** Bestehende Dual-Core-DSP-Architektur (Core 0 = Links, Core 1 = Rechts, RAM-resident)

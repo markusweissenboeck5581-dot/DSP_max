@@ -31,6 +31,6 @@ static inline void mclk_out_program_init(PIO pio, uint sm, uint offset,
     float div = clk_sys_hz / (2.0f * (float)mclk_hz);
     sm_config_set_clkdiv(&c, div);
 
-    pio_sm_init(pio, sm, offset, &c);
+    if (pio_sm_init(pio, sm, offset, &c) != PICO_OK) panic("PIO init failed: mclk_out");
 }
 %}

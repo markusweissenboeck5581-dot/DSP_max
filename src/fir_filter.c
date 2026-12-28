@@ -490,7 +490,7 @@ static inline uint32_t prng_next_u32(uint32_t *state) {
     return x;
 }
 
-void dspmax_channel_init(dspmax_channel_state_t *ch, uint32_t prng_seed) {
+void __not_in_flash_func(dspmax_channel_init)(dspmax_channel_state_t *ch, uint32_t prng_seed) {
     memset(ch, 0, sizeof(*ch));
     ch->prng_state   = (prng_seed != 0u) ? prng_seed : 0xA5A55A5Au;
     ch->vol_gain_q31 = 0; /* Sanftes Hochfahren ab 0 beim Systemstart */

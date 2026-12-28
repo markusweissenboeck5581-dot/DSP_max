@@ -8,6 +8,7 @@
 #include <stdbool.h>
 #include "dspmax_config.h"
 #include "siggen.h"
+#include "spdif_decode.h"
 #include "tcxo_ctrl.h"
 
 /* Laufzeit-Diagnosedaten der Audio-Engine */
@@ -32,6 +33,8 @@ typedef struct {
     bool                hdcd_active;        /* HDCD-Steuerpaket aktiv erkannt (L oder R) */
     bool                hdcd_pe_active;     /* HDCD Peak Extension (+6 dB) aktiv */
     uint8_t             hdcd_gain_steps;    /* HDCD Low-Level Gain Steps (0..15 -> 0..-7.5 dB) */
+    spdif_status_t      spdif_status;
+    uint32_t            spdif_errors;
     bool                spdif_pre_emphasis; /* S/PDIF Channel-Status Bit 3 (50/15 us) */
     bool                deemph_active;      /* Redbook De-Emphasis aktuell im DSP-Pfad aktiv */
 } audio_engine_status_t;

@@ -135,6 +135,20 @@ static void ui_display_poll_power_and_burnin(void) {
 /* ============================================================================
  * Klartext-Namen (Kurz fuer 128px OLED, Lang fuer USART)
  * ============================================================================ */
+static const char *spdif_label(spdif_status_t status) {
+    switch (status) {
+        case SPDIF_RATE: return "RATE";
+        case SPDIF_NON_PCM: return "DATA";
+        case SPDIF_INVALID: return "INVL";
+        case SPDIF_PARITY: return "PAR";
+        case SPDIF_SYNC: return "SYNC";
+        case SPDIF_OVERFLOW: return "OVER";
+        case SPDIF_UNAVAILABLE: return "FAIL";
+        case SPDIF_READY: return "LOCK";
+        default: return "WAIT";
+    }
+}
+
 static const char *input_name(dspmax_input_source_t s) {
     if (s == DSPMAX_INPUT_SPDIF)  return "S/PDIF";
     if (s == DSPMAX_INPUT_SIGGEN) return "Signal Gen (int)";
@@ -609,6 +623,10 @@ static void print_uart_status(void) {
            input_name(cfg.input_source),
            (cfg.input_source == DSPMAX_INPUT_SIGGEN) ? "INTERNAL (0 ppm)" :
            (st.rx_locked ? "LOCKED" : "WAIT (Pre-Fill)"));
+    if (cfg.input_source == DSPMAX_INPUT_SPDIF) {
+        printf("  S/PDIF    : %s | PCM 44.1/48 kHz | errors %lu\n",
+               spdif_label(st.spdif_status), (unsigned long)st.spdif_errors);
+    }
     if (cfg.input_source == DSPMAX_INPUT_SIGGEN) {
         printf("  SigGen    : %s | %.1f Hz | %.1f dBFS | Ch: %s\n",
                siggen_wave_short(sg.wave),
@@ -740,7 +758,91 @@ static void format_vol_header(char *buf, size_t len) {
     }
 }
 
+static float read_cpu_temp_c(void) {
+    static bool     s_temp_sensor_enabled = false;
+    static bool     s_ema_initialized     = false;
+    static float    s_temp_ema_c          = 0.0f;
+    static uint32_t s_last_ms             = 0u;
+    const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
+    if (s_ema_initialized && now_ms - s_last_ms < 500u) return s_temp_ema_c;
+
+    const uint previous = adc_get_selected_input();
+    if (!s_temp_sensor_enabled) {
+        adc_set_temp_sensor_enabled(true);
+        s_temp_sensor_enabled = true;
+    }
+    adc_select_input(ADC_TEMPERATURE_CHANNEL_NUM);
+    (void)adc_read(); /* Einschwingen nach Kanalwechsel */
+    uint32_t sum = 0u;
+    for (unsigned i = 0u; i < 16u; ++i) {
+        sum += adc_read();
+    }
+    adc_select_input(previous);
+    (void)adc_read(); /* Settle the shared ADC before the next pot reading. */
+    const float volts = (float)sum * (3.3f / (4096.0f * 16.0f));
+    const float raw_c = 27.0f - (volts - 0.706f) / 0.001721f;
+
+    /* 5-Sekunden-Glaettung (zeitadaptiver EMA mit tau = 5000 ms) */
+    if (!s_ema_initialized) {
+        s_temp_ema_c      = raw_c;
+        s_ema_initialized = true;
+    } else {
+        const uint32_t dt_ms = now_ms - s_last_ms;
+        float alpha = (float)dt_ms / 5000.0f;
+        if (alpha < 0.005f) alpha = 0.005f;
+        if (alpha > 1.0f)   alpha = 1.0f;
+        s_temp_ema_c += alpha * (raw_c - s_temp_ema_c);
+    }
+    s_last_ms = now_ms;
+    return s_temp_ema_c;
+}
+
+// Four display cells (the degree sign takes two UTF-8 bytes).
+static void draw_header_temp(unsigned x, unsigned y, bool inverted) {
+    const int c = (int)lroundf(read_cpu_temp_c());
+    char text[6] = "00°C";
+    if (c < 0) {
+        text[0] = 'L'; text[1] = 'O';
+    } else if (c > 99) {
+        text[0] = 'H'; text[1] = 'I';
+    } else {
+        text[0] += c / 10;
+        text[1] += c % 10;
+    }
+    oled_draw_str(g_oled, x, y, text, inverted);
+}
+
+#ifndef DSPMAX_SSD1322
+static void compact_header(const char *title, bool show_volume) {
+    char clipped[17];
+    snprintf(clipped, sizeof(clipped), "%.*s", show_volume ? 9 : 16, title);
+    oled_fill_rect(g_oled, 0u, 0u, OLED_WIDTH, 10u, true);
+    oled_draw_str(g_oled, 2u, 1u, clipped, true);
+    draw_header_temp(show_volume ? 58u : 102u, 1u, true);
+    if (show_volume) {
+        char volume[16];
+        format_vol_header(volume, sizeof(volume));
+        oled_draw_str(g_oled, 84u, 1u, volume, true);
+    }
+}
+
+static const char *compact_menu_title(menu_state_t state) {
+    switch (state) {
+        case MENU_STATE_FILTER:        return "Filter";
+        case MENU_STATE_DAC:           return "DAC Out";
+        case MENU_STATE_AUDIO_OPTS:    return "Audio";
+        case MENU_STATE_SAMPLERATE:    return "Rate";
+        case MENU_STATE_OSR:           return "OSR";
+        case MENU_STATE_SIGGEN:        return "Generator";
+        case MENU_STATE_SIGGEN_PARAMS: return "Presets";
+        case MENU_STATE_SLEW:          return "PIO Slew";
+        default:                       return menu_title(state);
+    }
+}
+#endif
+
 #ifdef DSPMAX_SSD1322
+#include "spectrum.h"
 /* Helligkeits-skalierte Graustufen fuer hohen Kontrast zwischen abgedunkelten
  * Sekundaerelementen und aktiven Werten (15):
  *   - Bei hoher absoluter Helligkeit (80..100 %) tiefer abgedunkelt (4 vs. 15)
@@ -772,8 +874,9 @@ static void wide_header(const char *title, const char *badge) {
     format_vol_header(volume, sizeof(volume));
     const uint8_t sub = wide_gray_subtle();
     oled_text(g_oled, 3, 2, title, 15, 0);
-    oled_text(g_oled, 135, 2, badge, wide_gray_mid(), 0);
-    if (event_log_has_alert()) oled_text(g_oled, 124, 2, "!", 15, 0);
+    oled_text(g_oled, 100, 2, badge, wide_gray_mid(), 0);
+    draw_header_temp(140, 2, false);
+    if (event_log_has_alert()) oled_text(g_oled, 131, 2, "!", 15, 0);
     wide_meter(169, 3, 13, strstr(volume, "MUTE") ? 0 : audio_engine_get_volume_step());
     oled_text(g_oled, 212, 2, volume, 15, 0);
     for (unsigned x = 2; x < 254; ++x)
@@ -942,12 +1045,21 @@ static void wide_micro_char(unsigned x, unsigned y, char c, uint8_t fg) {
         { 7, 5, 7, 5, 7 }, /* 8 */
         { 7, 5, 7, 1, 7 }  /* 9 */
     };
+    static const uint8_t k_dot[5] = { 0, 0, 0, 0, 2 };
+    static const uint8_t k_h[5] = { 5, 5, 7, 5, 5 };
+    static const uint8_t k_z[5] = { 0, 7, 1, 2, 7 };
     static const uint8_t k_k[5] = { 4, 5, 6, 5, 5 };
     static const uint8_t k_L[5] = { 4, 4, 4, 4, 7 };
     static const uint8_t k_R[5] = { 6, 5, 6, 5, 5 };
     const uint8_t *rows = NULL;
     if (c >= '0' && c <= '9') {
         rows = k_digits[c - '0'];
+    } else if (c == '.') {
+        rows = k_dot;
+    } else if (c == 'H') {
+        rows = k_h;
+    } else if (c == 'z') {
+        rows = k_z;
     } else if (c == 'k' || c == 'K') {
         rows = k_k;
     } else if (c == 'L') {
@@ -973,58 +1085,19 @@ static void wide_micro_text(unsigned x, unsigned y, const char *s, uint8_t fg) {
     }
 }
 
-/* 256-Punkt-Stereo-FFT Spektrumanalyzer (Dual-Real Single-Pass FFT, 0 % IRQ-Last) */
-#define UI_FFT_N        256u
-#define UI_SPEC_BARS    28u
+/* Stereo, 112 pixels: one column per logarithmic band plus a gap. */
 
 typedef struct {
-    float    val_l[UI_SPEC_BARS];
-    float    pk_l[UI_SPEC_BARS];
-    uint32_t hold_l_ms[UI_SPEC_BARS];
-    float    val_r[UI_SPEC_BARS];
-    float    pk_r[UI_SPEC_BARS];
-    uint32_t hold_r_ms[UI_SPEC_BARS];
+    float    val_l[SPEC_BARS];
+    float    pk_l[SPEC_BARS];
+    uint32_t hold_l_ms[SPEC_BARS];
+    float    val_r[SPEC_BARS];
+    float    pk_r[SPEC_BARS];
+    uint32_t hold_r_ms[SPEC_BARS];
     uint32_t last_ms;
 } spec_state_t;
 
-static spec_state_t g_spec_in;
-static spec_state_t g_spec_out;
-static float        g_fft_hann[UI_FFT_N];
-static bool         g_fft_init_done = false;
-
-static void ui_fft_radix2(float *re, float *im) {
-    for (unsigned i = 1u, j = 0u; i < UI_FFT_N; ++i) {
-        unsigned bit = UI_FFT_N >> 1;
-        for (; j & bit; bit >>= 1) j ^= bit;
-        j ^= bit;
-        if (i < j) {
-            float tr = re[i]; re[i] = re[j]; re[j] = tr;
-            float ti = im[i]; im[i] = im[j]; im[j] = ti;
-        }
-    }
-    for (unsigned len = 2u; len <= UI_FFT_N; len <<= 1) {
-        const float ang    = -6.2831853f / (float)len;
-        const float wlen_r = cosf(ang);
-        const float wlen_i = sinf(ang);
-        const unsigned half = len >> 1;
-        for (unsigned i = 0u; i < UI_FFT_N; i += len) {
-            float wr = 1.0f, wi = 0.0f;
-            for (unsigned j = 0u; j < half; ++j) {
-                const unsigned u = i + j;
-                const unsigned v = u + half;
-                const float vr = re[v] * wr - im[v] * wi;
-                const float vi = re[v] * wi + im[v] * wr;
-                re[v] = re[u] - vr;
-                im[v] = im[u] - vi;
-                re[u] += vr;
-                im[u] += vi;
-                const float nwr = wr * wlen_r - wi * wlen_i;
-                wi = wr * wlen_i + wi * wlen_r;
-                wr = nwr;
-            }
-        }
-    }
-}
+static spec_state_t g_spec;
 
 static void wide_spectrum_draw_ch(unsigned base_y, unsigned max_h,
                                   float *val, float *pk, uint32_t *hold_ms,
@@ -1032,7 +1105,7 @@ static void wide_spectrum_draw_ch(unsigned base_y, unsigned max_h,
                                   uint32_t now_ms, float decay, float pk_decay) {
     const uint8_t sub = wide_gray_subtle();
     const uint8_t mid = wide_gray_mid();
-    for (unsigned b = 0u; b < UI_SPEC_BARS; ++b) {
+    for (unsigned b = 0u; b < SPEC_BARS; ++b) {
         const float norm = band_norm[b];
         if (norm >= val[b]) {
             val[b] = norm;
@@ -1051,7 +1124,7 @@ static void wide_spectrum_draw_ch(unsigned base_y, unsigned max_h,
         const unsigned h  = (unsigned)(val[b] * (float)max_h + 0.5f);
         unsigned       ph = (unsigned)(pk[b]  * (float)max_h + 0.5f);
         if (ph >= max_h) ph = max_h - 1u;
-        const unsigned bx = 137u + b * 4u;
+        const unsigned bx = 137u + b * 2u;
         for (unsigned dy = 0u; dy < max_h; ++dy) {
             const uint8_t py = (uint8_t)(base_y - dy);
             uint8_t sh = (dy == 0u) ? sub : 0u;
@@ -1062,83 +1135,16 @@ static void wide_spectrum_draw_ch(unsigned base_y, unsigned max_h,
                 sh = 15u;
             }
             if (sh > 0u) {
-                oled_gray_pixel(g_oled, (uint16_t)bx,        py, sh);
-                oled_gray_pixel(g_oled, (uint16_t)(bx + 1u), py, sh);
-                oled_gray_pixel(g_oled, (uint16_t)(bx + 2u), py, sh);
+                oled_gray_pixel(g_oled, (uint16_t)bx, py, sh);
             }
         }
     }
 }
 
-static void format_freq_micro(uint32_t hz, char *buf, size_t len) {
-    if (hz < 1000u) {
-        uint32_t r = ((hz + 50u) / 100u) * 100u;
-        if (r < 100u) r = 100u;
-        snprintf(buf, len, "%lu", (unsigned long)r);
-    } else {
-        uint32_t k = (hz + 500u) / 1000u;
-        snprintf(buf, len, "%luk", (unsigned long)k);
-    }
-}
-
-static void wide_spectrum_panel(bool is_output, uint32_t fs_hz) {
-    if (!g_fft_init_done) {
-        for (unsigned i = 0u; i < UI_FFT_N; ++i) {
-            g_fft_hann[i] = 0.5f * (1.0f - cosf(6.2831853f * (float)i / (float)(UI_FFT_N - 1u)));
-        }
-        g_fft_init_done = true;
-    }
-
-    /* Static (.bss): Core-0-Stack ist nur 2 KiB gross (MSPLIM-Hardware-Guard)! */
-    static int16_t raw_l[UI_FFT_N];
-    static int16_t raw_r[UI_FFT_N];
-    static float   re[UI_FFT_N];
-    static float   im[UI_FFT_N];
-    if (is_output) {
-        audio_engine_read_out_fft_stereo(raw_l, raw_r);
-    } else {
-        audio_engine_read_fft_stereo(raw_l, raw_r);
-    }
-    /* Dual-Real-FFT: L im Realteil, R im Imaginaerteil -> beide Kanaele in 1 FFT! */
-    for (unsigned i = 0u; i < UI_FFT_N; ++i) {
-        re[i] = ((float)raw_l[i] / 32768.0f) * g_fft_hann[i];
-        im[i] = ((float)raw_r[i] / 32768.0f) * g_fft_hann[i];
-    }
-    ui_fft_radix2(re, im);
-
-    static const uint8_t k_bin_edges[UI_SPEC_BARS + 1u] = {
-        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 19, 22, 26,
-        30, 35, 41, 48, 56, 65, 75, 85, 95, 105, 116, 122, 128
-    };
-    float norm_l[UI_SPEC_BARS];
-    float norm_r[UI_SPEC_BARS];
-    for (unsigned b = 0u; b < UI_SPEC_BARS; ++b) {
-        float pmax_l = 0.0f;
-        float pmax_r = 0.0f;
-        for (unsigned k = k_bin_edges[b]; k < k_bin_edges[b + 1u]; ++k) {
-            const unsigned nk = UI_FFT_N - k; /* 129..255 fuer k = 1..127 */
-            const float xl_r  = 0.5f * (re[k] + re[nk]);
-            const float xl_i  = 0.5f * (im[k] - im[nk]);
-            const float xr_r  = 0.5f * (im[k] + im[nk]);
-            const float xr_i  = 0.5f * (re[nk] - re[k]);
-            const float ml2   = xl_r * xl_r + xl_i * xl_i;
-            const float mr2   = xr_r * xr_r + xr_i * xr_i;
-            if (ml2 > pmax_l) pmax_l = ml2;
-            if (mr2 > pmax_r) pmax_r = mr2;
-        }
-        float dbl = (pmax_l > 1e-10f) ? (10.0f * log10f(pmax_l / 4096.0f)) : -66.0f;
-        float dbr = (pmax_r > 1e-10f) ? (10.0f * log10f(pmax_r / 4096.0f)) : -66.0f;
-        float nl  = (dbl + 60.0f) / 60.0f;
-        float nr  = (dbr + 60.0f) / 60.0f;
-        if (nl < 0.0f) nl = 0.0f;
-        if (nl > 1.0f) nl = 1.0f;
-        if (nr < 0.0f) nr = 0.0f;
-        if (nr > 1.0f) nr = 1.0f;
-        norm_l[b] = nl;
-        norm_r[b] = nr;
-    }
-
-    spec_state_t  *sp     = is_output ? &g_spec_out : &g_spec_in;
+static void wide_spectrum_panel(uint32_t fs_hz) {
+    static float norm_l[SPEC_BARS], norm_r[SPEC_BARS];
+    spectrum_read(norm_l, norm_r);
+    spec_state_t *sp = &g_spec;
     const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
     uint32_t       dt_ms  = (sp->last_ms != 0u && now_ms >= sp->last_ms)
                                 ? (now_ms - sp->last_ms) : 33u;
@@ -1159,51 +1165,30 @@ static void wide_spectrum_panel(bool is_output, uint32_t fs_hz) {
     wide_spectrum_draw_ch(56u, 20u, sp->val_r, sp->pk_r, sp->hold_r_ms,
                           norm_r, now_ms, decay, pk_decay);
 
-    /* Dynamische 3x5-Frequenzskala (y=58..62), exakt passend zu Fs (Input) bzw. Fs*OSR (Output) */
-    char f0[12], f1[12], f2[12], f3[12];
-    format_freq_micro(fs_hz / UI_FFT_N,             f0, sizeof(f0)); /* b=0  (k=1)   */
-    format_freq_micro((fs_hz * 11u) / UI_FFT_N,     f1, sizeof(f1)); /* b=10 (k=11)  */
-    format_freq_micro((fs_hz * 44u) / UI_FFT_N,     f2, sizeof(f2)); /* b=19 (k=44)  */
-    format_freq_micro(fs_hz / 2u,                   f3, sizeof(f3)); /* b=27 (Nyq)   */
-    wide_micro_text(137u, 58u, f0, lbl);
-    wide_micro_text(177u, 58u, f1, lbl);
-    wide_micro_text(211u, 58u, f2, lbl);
-    const unsigned x3 = 250u - (unsigned)strlen(f3) * 4u;
-    wide_micro_text(x3,   58u, f3, mid);
-}
-
-static float read_cpu_temp_c(void) {
-    static bool     s_temp_sensor_enabled = false;
-    static bool     s_ema_initialized     = false;
-    static float    s_temp_ema_c          = 0.0f;
-    static uint32_t s_last_ms             = 0u;
-    if (!s_temp_sensor_enabled) {
-        adc_set_temp_sensor_enabled(true);
-        s_temp_sensor_enabled = true;
+    // Anchor the endpoints and omit intermediate labels that would overlap.
+    char top[12];
+    unsigned nyq = fs_hz / 2u;
+    if (nyq % 100u)
+        snprintf(top, sizeof(top), "%u.%02uk", nyq/1000u, (nyq%1000u)/10u);
+    else if (nyq % 1000u)
+        snprintf(top, sizeof(top), "%u.%uk", nyq/1000u, (nyq%1000u)/100u);
+    else
+        snprintf(top, sizeof(top), "%uk", nyq/1000u);
+    unsigned end = 250u - 4u*(unsigned)strlen(top);
+    wide_micro_text(137u, 58u, "20Hz", lbl);
+    wide_micro_text(end, 58u, top, mid);
+    static const struct { unsigned hz; const char *text; } ticks[] = {
+        {200, "200"}, {1000, "1k"}, {10000, "10k"}, {100000, "100k"}
+    };
+    unsigned next = 155;
+    for (unsigned i = 0; i < sizeof(ticks)/sizeof(ticks[0]); ++i) {
+        unsigned w = 4u*(unsigned)strlen(ticks[i].text);
+        unsigned x = 137u + 2u*spectrum_bar(fs_hz, ticks[i].hz) - w/2;
+        if (x >= next && x+w+2 <= end) {
+            wide_micro_text(x, 58u, ticks[i].text, lbl);
+            next = x+w+2;
+        }
     }
-    adc_select_input(ADC_TEMPERATURE_CHANNEL_NUM);
-    (void)adc_read(); /* Einschwingen nach Kanalwechsel */
-    uint32_t sum = 0u;
-    for (unsigned i = 0u; i < 16u; ++i) {
-        sum += adc_read();
-    }
-    const float volts = (float)sum * (3.3f / (4096.0f * 16.0f));
-    const float raw_c = 27.0f - (volts - 0.706f) / 0.001721f;
-
-    /* 5-Sekunden-Glaettung (zeitadaptiver EMA mit tau = 5000 ms) */
-    const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
-    if (!s_ema_initialized) {
-        s_temp_ema_c      = raw_c;
-        s_ema_initialized = true;
-    } else {
-        const uint32_t dt_ms = now_ms - s_last_ms;
-        float alpha = (float)dt_ms / 5000.0f;
-        if (alpha < 0.005f) alpha = 0.005f;
-        if (alpha > 1.0f)   alpha = 1.0f;
-        s_temp_ema_c += alpha * (raw_c - s_temp_ema_c);
-    }
-    s_last_ms = now_ms;
-    return s_temp_ema_c;
 }
 
 static void wide_status(const dspmax_runtime_config_t *cfg, const audio_engine_status_t *st,
@@ -1214,21 +1199,28 @@ static void wide_status(const dspmax_runtime_config_t *cfg, const audio_engine_s
     const uint8_t pg = (g_home_page < 5u) ? g_home_page : 0u;
     snprintf(title, sizeof(title), "%s  %u/5", names[pg], (unsigned)(pg + 1u));
     wide_header(title,
-                gen ? "GEN"
-                    : (st->hdcd_active ? (st->hdcd_pe_active ? "HDCD+" : "HDCD")
+                gen ? "GEN" : cfg->input_source == DSPMAX_INPUT_SPDIF && !st->rx_locked
+                    ? spdif_label(st->spdif_status) : (st->hdcd_active ? (st->hdcd_pe_active ? "HDCD+" : "HDCD")
                                        : (st->rx_locked ? "LOCK" : "WAIT")));
     const unsigned rate = cfg->sample_rate_hz;
     const unsigned out  = rate * cfg->osr_factor;
+    spectrum_tap_t tap = SPEC_OFF;
+    if (gen || st->rx_locked) {
+        if (pg == 0) tap = SPEC_INPUT;
+        if (pg == 1) tap = SPEC_OUTPUT;
+    }
+    if (spectrum_select(tap, pg == 1 ? out : rate, (rate << 2) | cfg->input_source))
+        memset(&g_spec, 0, sizeof(g_spec));
     if (pg == 0u) {
-        /* Seite 1/5: Input -> links L/R Input-VU, rechts Input Stereo-Spektrum (0..Fs/2) */
+        /* Seite 1/5: Input -> links L/R Input-VU, rechts Input Stereo-Spektrum (20 Hz..Fs/2) */
         wide_divider(127);
         wide_vu_panel(false);
-        wide_spectrum_panel(false, rate);
+        wide_spectrum_panel(rate);
     } else if (pg == 1u) {
-        /* Seite 2/5: Output -> links L/R DAC-Output-VU, rechts DAC-Output Stereo-Spektrum (0..OSR*Fs/2) */
+        /* Seite 2/5: Output -> links L/R DAC-Output-VU, rechts DAC-Output Stereo-Spektrum (20 Hz..OSR*Fs/2) */
         wide_divider(127);
         wide_vu_panel(true);
-        wide_spectrum_panel(true, out);
+        wide_spectrum_panel(out);
     } else if (pg == 2u) {
         /* Seite 3/5: Wiedergabe-, Filter-, DAC- & HiFi-Optionen */
         wide_divider(127);
@@ -1363,17 +1355,13 @@ static void oled_render_home(void) {
     wide_status(&cfg, &st, &sg);
 #else
     char line[36];
-    char vol_str[16];
-    format_vol_header(vol_str, sizeof(vol_str));
     oled_clear(g_oled);
 
-    /* Invertierte Titelzeile: Seite + Status links, Lautstaerke immer rechts oben */
-    oled_fill_rect(g_oled, 0u, 0u, OLED_WIDTH, 10u, true);
     const char *badge = (cfg.input_source == DSPMAX_INPUT_SIGGEN) ? "GEN " :
+                        cfg.input_source == DSPMAX_INPUT_SPDIF && !st.rx_locked ? spdif_label(st.spdif_status) :
                         (st.hdcd_active ? "HDCD" : (st.rx_locked ? "LOCK" : "WAIT"));
-    snprintf(line, sizeof(line), "DSP %u/3 %s %7s",
-             (unsigned)(g_home_page + 1u), badge, vol_str);
-    oled_draw_str(g_oled, 1u, 1u, line, true);
+    snprintf(line, sizeof(line), "%u/3 %s", (unsigned)(g_home_page + 1u), badge);
+    compact_header(line, true);
 
     if (g_home_page == 0u) {
         if (cfg.input_source == DSPMAX_INPUT_SIGGEN) {
@@ -1493,12 +1481,7 @@ static void oled_render_menu(void) {
     wide_header(menu_title(g_state), badge);
     wide_sidebar();
 #else
-    char line[36], vol_str[16];
-    format_vol_header(vol_str, sizeof(vol_str));
-    oled_fill_rect(g_oled, 0u, 0u, OLED_WIDTH, 10u, true);
-    snprintf(line, sizeof(line), "%-13.13s %7s", menu_title(g_state), vol_str);
-    oled_draw_str(g_oled, 1u, 1u, line, true);
-
+    compact_header(compact_menu_title(g_state), true);
 #endif
     /* Bis zu 5 sichtbare Menuezeilen rendern */
     for (uint8_t row = 0u; row < OLED_VISIBLE_ROWS; ++row) {
@@ -1583,7 +1566,7 @@ static void print_uart_pinout(void) {
     printf("  P14 | GP10 : I2S DATA IN (Slave)\n");
     printf("  P15 | GP11 : I2S BCK IN\n");
     printf("  P16 | GP12 : I2S LRCLK IN (+Auto-Fs)\n");
-    printf("  P10 | GP7  : S/PDIF RX (reserved)\n");
+    printf("  P10 | GP7  : S/PDIF RX (PCM 44.1/48 kHz)\n");
     if (cfg.clk_source == DSPMAX_CLK_SRC_INTERNAL) {
         printf("  P27 | GP21 : TCXO 44.1k OE [OFF (INT PLL)]\n");
         printf("  P29 | GP22 : TCXO 48.0k OE [OFF (INT PLL)]\n");
@@ -1684,7 +1667,7 @@ static void oled_render_pinout(void) {
         snprintf(hdr, sizeof(hdr), "PIN 2/5: IN & CLK");
         snprintf(dyn[0], sizeof(dyn[0]), "P14/15  :%cI2S D/BCK", is_i2s ? '*' : ' ');
         snprintf(dyn[1], sizeof(dyn[1]), "P16 GP12:%cI2S LRCLK", is_i2s ? '*' : ' ');
-        snprintf(dyn[2], sizeof(dyn[2]), "P10 GP7 :%cSPDIF res",
+        snprintf(dyn[2], sizeof(dyn[2]), "P10 GP7 :%cSPDIF RX",
                  (cfg.input_source == DSPMAX_INPUT_SPDIF) ? '*' : ' ');
         if (cfg.clk_source == DSPMAX_CLK_SRC_INTERNAL) {
             snprintf(dyn[3], sizeof(dyn[3]), "P27/29  :TCXO OFF");
@@ -1737,8 +1720,7 @@ static void oled_render_pinout(void) {
     wide_header(hdr, "");
     wide_sidebar();
 #else
-    oled_fill_rect(g_oled, 0u, 0u, OLED_WIDTH, 10u, true);
-    oled_draw_str(g_oled, 1u, 1u, hdr, true);
+    compact_header(hdr + 4, false); /* omit the common "PIN " prefix */
 #endif
     for (uint8_t row = 0u; row < OLED_VISIBLE_ROWS; ++row) {
         const uint8_t y = (uint8_t)(OLED_ROW_START_Y + (row * OLED_ROW_PITCH_Y));
@@ -1811,8 +1793,7 @@ static void oled_render_events(void) {
     wide_header(hdr, "");
     wide_sidebar();
 #else
-    oled_fill_rect(g_oled, 0u, 0u, OLED_WIDTH, 10u, true);
-    oled_draw_str(g_oled, 1u, 1u, hdr, true);
+    compact_header(hdr, false);
 #endif
 
     if (total == 0u) {
@@ -1882,8 +1863,7 @@ static void oled_render_credits(void) {
 #else
     char hdr[24];
     snprintf(hdr, sizeof(hdr), "CREDITS (%u/2)", (unsigned)(pg + 1u));
-    oled_fill_rect(g_oled, 0u, 0u, OLED_WIDTH, 10u, true);
-    oled_draw_str(g_oled, 1u, 1u, hdr, true);
+    compact_header(hdr, false);
     if (pg == 0u) {
         oled_draw_str(g_oled, 2u, 13u, "DSPMax (PMD100-Ed.)", false);
         oled_draw_str(g_oled, 2u, 23u, "Markus Weissenboeck", false);
@@ -1902,6 +1882,10 @@ static void oled_render_credits(void) {
 }
 
 static void oled_render_now(void) {
+#ifdef DSPMAX_SSD1322
+    if (g_state != MENU_STATE_IDLE || !g_oled || !g_oled->present)
+        spectrum_select(SPEC_OFF, 0, 0);
+#endif
     if (!g_oled || !g_oled->present) {
         return;
     }
@@ -2916,11 +2900,11 @@ void ui_menu_poll(void) {
     /* 2b. Display Auto-Dim & 2D-Pixel-Shift Burn-In-Schutz */
     ui_display_poll_power_and_burnin();
 
-    /* 3. OLED bei Aenderung sofort, auf SSD1322 Seite 1/5 & 2/5 mit ~30 Hz (VU+FFT), sonst 250 ms */
+    /* 3. OLED bei Aenderung sofort, auf SSD1322 Seite 1/5 & 2/5 mit ~30 Hz (VU+FFT), sonst 250 ms (SSD1309-Menues 500 ms) */
     if (g_oled && g_oled->present) {
-        if (g_oled_dirty || ((OLED_WIDTH == 256 || g_state == MENU_STATE_IDLE) && time_reached(g_next_oled_refresh))) {
+        if (g_oled_dirty || time_reached(g_next_oled_refresh)) {
             const uint32_t period_ms = (OLED_WIDTH == 256u && g_state == MENU_STATE_IDLE && g_home_page <= 1u)
-                                           ? 33u : 250u;
+                                           ? 33u : (OLED_WIDTH == 128u && g_state != MENU_STATE_IDLE ? 500u : 250u);
             g_next_oled_refresh = make_timeout_time_ms(period_ms);
             oled_render_now();
         }

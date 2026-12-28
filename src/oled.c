@@ -150,8 +150,15 @@ void oled_draw_str(oled_t *disp, uint16_t x, uint8_t y, const char *str, bool in
 void oled_text(oled_t *disp, uint16_t x, uint8_t y, const char *str, uint8_t fg, uint8_t bg) {
     while (*str && x < OLED_WIDTH) {
         unsigned char c = (unsigned char)*str++;
-        if (c < 32u || c > 126u) c = '?';
-        const uint8_t *glyph = k_font5x7[c - 32u];
+        static const uint8_t degree[5] = {0x06, 0x09, 0x09, 0x06, 0x00};
+        const uint8_t *glyph;
+        if (c == 0xc2u && (unsigned char)*str == 0xb0u) {
+            ++str;
+            glyph = degree;
+        } else {
+            if (c < 32u || c > 126u) c = '?';
+            glyph = k_font5x7[c - 32u];
+        }
         for (unsigned col = 0; col < 6 && x < OLED_WIDTH; ++col, ++x) {
             uint8_t bits = col < 5 ? glyph[col] : 0;
             for (unsigned row = 0; row < 8 && y + row < OLED_HEIGHT; ++row)

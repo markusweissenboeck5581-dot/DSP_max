@@ -16,7 +16,7 @@ Alle Signale arbeiten ausschließlich mit **3,3 V TTL/CMOS-Logikpegeln** (RP2350
 | **4** | 6 | `DSPMAX_I2C_SDA_PIN` / `DSPMAX_OLED_DATA_PIN` | SSD1322 SDIN oder I²C0 `SDA` → SSD1309 128×64 OLED (`0x3C`, 400 kHz) | I/O | `PIO2 SM2` / `i2c0` | Nur I²C: interner Pull-Up, **fest `FAST` / 12 mA** |
 | **5** | 7 | `DSPMAX_I2C_SCL_PIN` / `DSPMAX_OLED_CLK_PIN` | SSD1322 SCLK oder I²C0 `SCL` → SSD1309 128×64 OLED (`0x3C`, 400 kHz) | I/O | `PIO2 SM2` / `i2c0` | Nur I²C: interner Pull-Up, **fest `FAST` / 12 mA** |
 | **6** | 9 | `DSPMAX_OLED_RESET_PIN` | SSD1322 RESET# (SSD1309 frei) | OUT | GPIO (SIO) | Aktiv LOW |
-| **7** | 10 | `DSPMAX_SPDIF_IN_PIN` | S/PDIF Toslink Eingang (3,3 V Empfänger, z. B. TORX141 / PLR135) | IN | Reserviert | Standard-Input |
+| **7** | 10 | `DSPMAX_SPDIF_IN_PIN` | S/PDIF Toslink Eingang (3,3 V Empfänger, z. B. TORX141 / PLR135), PCM 44,1/48 kHz | IN | `PIO2 SM3` | Pull-Down |
 | **8** | 11 | `DSPMAX_DEM_OUT1_PIN` | Dual DEM-Oszillator Ausgang 1 (`DEM1`, z. B. TDA1541 #1) | OUT | `PIO2 SM0` | **Fest `SLOW` / 2 mA** |
 | **9** | 12 | `DSPMAX_DEM_OUT2_PIN` | Dual DEM-Oszillator Ausgang 2 (`DEM2`, `DEM1 + 1`, TDA1541 #2) | OUT | `PIO2 SM0` | **Fest `SLOW` / 2 mA** |
 | **10** | 14 | `DSPMAX_I2S_IN_DATA_PIN` | I²S-Slave Eingang `DATA` (64 BCK/Frame, MSB first) | IN | `PIO0 SM0` | Standard-Input |
@@ -66,6 +66,7 @@ Alle Signale arbeiten ausschließlich mit **3,3 V TTL/CMOS-Logikpegeln** (RP2350
 | **`PIO2`** | `SM0` | `dem_clk_out.pio` | GPIO 8, 9 | Dual-DEM-Takt (`1/8..3× Fs`) + Spread-DEM (`±10 Hz` SIN/COS) |
 | **`PIO2`** | `SM1` | `lrclk_measure.pio` | GPIO 12 *(nur lesend)* | Auto-Fs |
 | **`PIO2`** | `SM2` | `oled_spi.pio` | GPIO 4, 5 | Nur SSD1322, 9 Bit pro Wort |
+| **`PIO2`** | `SM3` | `spdif_rx.pio` | GPIO 7 | S/PDIF PCM 44,1/48 kHz |
 
 > **Cross-PIO-Synchronisation:** `PIO0 SM1` (MCLK), `PIO1 SM0/SM1` (DAC) und `PIO2 SM0` (DEM) werden über `pio_enable_sm_multi_mask_in_sync(pio1, ...)` im exakt selben `clk_sys`-Takt gestartet und zurückgesetzt.
 

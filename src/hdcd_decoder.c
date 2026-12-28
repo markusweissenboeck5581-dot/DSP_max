@@ -54,7 +54,7 @@ void hdcd_tables_init(void) {
     g_hdcd_tables_ready = true;
 }
 
-void hdcd_channel_init(hdcd_channel_state_t *st) {
+void __not_in_flash_func(hdcd_channel_init)(hdcd_channel_state_t *st) {
     if (!st) {
         return;
     }

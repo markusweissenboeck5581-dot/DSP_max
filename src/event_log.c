@@ -40,6 +40,7 @@ static const char *code_str(uint8_t code) {
         case EVT_FIFO_UNDERRUN:      return "FIFO_UNDER";
         case EVT_FIFO_OVERRUN:       return "FIFO_OVER";
         case EVT_OSR_CLAMPED:        return "OSR_CLAMP";
+        case EVT_PIO_FAILED:         return "PIO_FAILED";
         case EVT_MUTE_AUTO:          return "AUTO_MUTE";
         default:                     return "UNKNOWN";
     }

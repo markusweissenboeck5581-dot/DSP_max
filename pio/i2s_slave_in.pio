@@ -76,6 +76,6 @@ static inline void i2s_slave_in_program_init(PIO pio, uint sm, uint offset,
     pio_gpio_init(pio, data_pin + 2u);
     pio_sm_set_consecutive_pindirs(pio, sm, data_pin, 3, false);
 
-    pio_sm_init(pio, sm, offset, &c);
+    if (pio_sm_init(pio, sm, offset, &c) != PICO_OK) panic("PIO init failed: i2s_slave_in");
 }
 %}

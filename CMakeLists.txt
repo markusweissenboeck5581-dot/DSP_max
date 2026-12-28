@@ -78,7 +78,7 @@ function(dspmax_firmware display)
     )
 
     if(display STREQUAL "SSD1322")
-        target_sources(${target} PRIVATE src/ssd1322.c)
+        target_sources(${target} PRIVATE src/ssd1322.c src/spectrum.c)
         target_compile_definitions(${target} PRIVATE DSPMAX_SSD1322=1)
         pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/oled_spi.pio OUTPUT_DIR ${pio_dir})
     else()

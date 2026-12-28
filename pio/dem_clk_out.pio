@@ -49,6 +49,6 @@ static inline void dem_clk_out_program_init(PIO pio, uint sm, uint offset,
     if (div > 65535.0f) div = 65535.0f;
     sm_config_set_clkdiv(&c, div);
 
-    pio_sm_init(pio, sm, offset, &c);
+    if (pio_sm_init(pio, sm, offset, &c) != PICO_OK) panic("PIO init failed: dem_clk_out");
 }
 %}
