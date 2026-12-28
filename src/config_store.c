@@ -12,6 +12,7 @@
  * ============================================================================ */
 
 #include "config_store.h"
+#include <stddef.h>
 #include <string.h>
 #include <math.h>
 #include "pico/stdlib.h"
@@ -19,7 +20,12 @@
 #include "hardware/sync.h"
 
 #define CONFIG_STORE_MAGIC    0x44535031u /* "DSP1" */
-#define CONFIG_STORE_VERSION  1u
+#define CONFIG_STORE_VERSION  2u
+
+/* V2 nutzt das bisherige Fuellbyte vor dem 16-Bit-Dim-Timeout. */
+_Static_assert(offsetof(dspmax_runtime_config_t, oled_dim_timeout_s) ==
+               offsetof(dspmax_runtime_config_t, oled_brightness) + 2u, "V1 display layout");
+
 #define CONFIG_FLASH_OFFSET   (PICO_FLASH_SIZE_BYTES - FLASH_SECTOR_SIZE)
 
 typedef struct {
@@ -55,34 +61,38 @@ static void flash_write_sector(const uint8_t *page_or_null) {
     restore_interrupts(irq);
 }
 
-bool config_store_load(dspmax_runtime_config_t *cfg, volume_pot_cal_t *pot_cal) {
+uint32_t config_store_load(dspmax_runtime_config_t *cfg, volume_pot_cal_t *pot_cal) {
     if (!cfg || !pot_cal) {
-        return false;
+        return 0u;
     }
     const config_blob_t *stored = (const config_blob_t *)(XIP_BASE + CONFIG_FLASH_OFFSET);
     if (stored->magic != CONFIG_STORE_MAGIC ||
-        stored->version != CONFIG_STORE_VERSION ||
+        (stored->version != 1u && stored->version != CONFIG_STORE_VERSION) ||
         stored->blob_size != (uint32_t)sizeof(config_blob_t)) {
-        return false;
+        return 0u;
     }
     const uint32_t expected = calc_crc32(stored, sizeof(config_blob_t) - sizeof(uint32_t));
     if (stored->crc32 != expected) {
-        return false;
+        return 0u;
     }
 
     /* Grundplausibilitaet gegen korrupte Werte (Feinvalidierung in audio_engine_init) */
     if (stored->cfg.sample_rate_hz < 44100u || stored->cfg.sample_rate_hz > 192000u) {
-        return false;
+        return 0u;
     }
     if (!isfinite(stored->pot_cal.min_raw) || !isfinite(stored->pot_cal.max_raw) ||
         !isfinite(stored->pot_cal.gamma) ||
         (stored->pot_cal.max_raw - stored->pot_cal.min_raw) < 256.0f) {
-        return false;
+        return 0u;
     }
 
     *cfg     = stored->cfg;
     *pot_cal = stored->pot_cal;
-    return true;
+    if (stored->version == 1u || cfg->menu_hold_100ms < DSPMAX_MENU_HOLD_MIN_100MS ||
+        cfg->menu_hold_100ms > DSPMAX_MENU_HOLD_MAX_100MS) {
+        cfg->menu_hold_100ms = DSPMAX_MENU_HOLD_DEFAULT_100MS;
+    }
+    return stored->version;
 }
 
 bool config_store_save(const dspmax_runtime_config_t *cfg, const volume_pot_cal_t *pot_cal) {

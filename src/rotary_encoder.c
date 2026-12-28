@@ -6,7 +6,7 @@
  *
  * Nutzt eine 16-Eintraege-Gray-Code-Uebergangstabelle (immun gegen Prellen):
  * 4 gueltige Viertelschritte ergeben exakt 1 Rastung (ENC_EVENT_CW / CCW).
- * Pushbutton: 25 ms Entprellzeit, >= 700 ms = Langdruck (sofort), < 700 ms = Kurzdruck.
+ * Pushbutton: 25 ms Entprellzeit, einstellbare Langdruckschwelle.
  * ============================================================================ */
 
 #include "rotary_encoder.h"
@@ -131,7 +131,7 @@ rotary_event_t rotary_encoder_poll(rotary_encoder_t *enc) {
         }
     }
 
-    /* Langdruck sofort melden, sobald Haltedauer >= 700 ms erreicht ist */
+    /* Langdruck sofort melden, sobald die konfigurierte Haltedauer erreicht ist */
     if (enc->btn_stable && !enc->long_fired) {
         if (absolute_time_diff_us(enc->btn_press_time, now) >= enc->long_press_us) {
             enc->long_fired = true;

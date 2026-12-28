@@ -35,7 +35,7 @@
 #endif
 
 #define PERF_DIAG_MAGIC         0x50455246u /* "PERF" */
-#define PERF_DIAG_VERSION       1u
+#define PERF_DIAG_VERSION       2u
 #define PERF_HIST_BUCKETS       8u
 #define PERF_MAX_CFG_SLOTS      8u
 
@@ -52,7 +52,7 @@ typedef enum {
     PERF_M_CORE0_DSP  = 2,  /* Core 0 Linkskanal FIR + Volume + Quantizer */
     PERF_M_CORE1_WAIT = 3,  /* Core 0 Wartezeit auf Core 1 FIFO-Abschluss */
     PERF_M_DAC_PACK   = 4,  /* pack_osr_block_for_dac() */
-    PERF_M_BAL_MIRROR = 5,  /* mirror_inv_buffer() + inv set_read_addr() */
+    PERF_M_BAL_ARM    = 5,  /* inverse DMA read address */
     PERF_M_SOFT_VCXO  = 6,  /* soft_vcxo_update() */
     PERF_M_DEM_SPREAD = 7,  /* Spread-DEM-Modulation */
     PERF_M_COUNT      = 8
@@ -138,6 +138,10 @@ typedef struct {
     perf_deadline_t  deadline;
     perf_hw_errors_t hw_err;
     perf_cfg_slot_t  slots[PERF_MAX_CFG_SLOTS];
+    uint64_t stage_cycles[6];
+    uint32_t stage_samples;
+    uint32_t stalls_ui;
+    volatile bool in_ui;
 } perf_diag_state_t;
 
 extern perf_diag_state_t g_perf_diag;
@@ -326,6 +330,7 @@ static inline void __not_in_flash_func(perf_diag_record_pio_txstall)(void) {
         g_perf_diag.hw_err.pio_txstall_reconfig++;
     } else {
         g_perf_diag.hw_err.pio_txstall_run++;
+        if (g_perf_diag.in_ui) g_perf_diag.stalls_ui++;
         if (g_perf_diag.active_slot < PERF_MAX_CFG_SLOTS) {
             g_perf_diag.slots[g_perf_diag.active_slot].hw_err_cnt++;
         }

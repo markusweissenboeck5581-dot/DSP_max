@@ -15,7 +15,8 @@
  * verifiziert). Zur Laufzeit immer mit audio_engine_flash_guard(true/false) klammern.
  * ============================================================================ */
 
-bool config_store_load(dspmax_runtime_config_t *cfg, volume_pot_cal_t *pot_cal);
+/* Gespeicherte Formatversion oder 0 bei ungueltiger Konfiguration. */
+uint32_t config_store_load(dspmax_runtime_config_t *cfg, volume_pot_cal_t *pot_cal);
 bool config_store_save(const dspmax_runtime_config_t *cfg, const volume_pot_cal_t *pot_cal);
 bool config_store_factory_reset(void);
 

@@ -16,8 +16,8 @@ typedef enum {
     ENC_EVENT_NONE = 0,
     ENC_EVENT_CW,           /* 1 Rastung im Uhrzeigersinn (+1) */
     ENC_EVENT_CCW,          /* 1 Rastung gegen den Uhrzeigersinn (-1) */
-    ENC_EVENT_PRESS_SHORT,  /* Kurzer Tastendruck (< 700 ms, beim Loslassen) */
-    ENC_EVENT_PRESS_LONG    /* Langer Tastendruck (>= 700 ms, sofort ausgeloest) */
+    ENC_EVENT_PRESS_SHORT,  /* Kurzer Tastendruck (beim Loslassen) */
+    ENC_EVENT_PRESS_LONG    /* Langer Tastendruck (sofort bei Erreichen der Schwelle) */
 } rotary_event_t;
 
 typedef struct {

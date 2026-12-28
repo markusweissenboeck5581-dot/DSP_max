@@ -42,7 +42,9 @@ typedef enum {
     EVT_FIFO_OVERRUN,       /* arg = Anzahl seit letzter Pruefung */
     EVT_OSR_CLAMPED,        /* arg = neuer OSR-Faktor */
     EVT_PIO_FAILED,         /* arg = PIO index */
-    EVT_MUTE_AUTO           /* arg = 1 (ein) / 0 (aus) */
+    EVT_MUTE_AUTO,          /* arg = 1 (ein) / 0 (aus) */
+    EVT_TX_RESTART,         /* arg = tx_fault_t */
+    EVT_TX_LOCKED           /* arg = tx_fault_t */
 } event_code_t;
 
 typedef struct {

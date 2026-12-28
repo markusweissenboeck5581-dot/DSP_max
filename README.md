@@ -14,13 +14,13 @@ DSPMax is a real-time, ultra-low-latency (`< 4 ms`) digital audio processor insp
 - **6 I²S Input Sample Rates & Auto-Detection:** `44.1 / 48 / 88.2 / 96 / 176.4 / 192 kHz` with hardware `LRCLK` period measurement (`PIO2 SM1`) and adaptive oversampling (`8× / 4× / 2× / 1× NOS`) targeting `352.8 / 384 kHz`.
 - **Flexible Clocking (`INT PLL` Default / `AUTO` / `EXT TCXO`):** Defaults to internal **12 MHz XOSC → 512 MHz** PLL + Soft-VCXO (zero external oscillators required). Optional Dual-TCXO (`22.5792 / 24.5760 MHz`, break-before-make OE, hardware `FC0` verification on `GPIN0`, hardware `clk_gpout0 = GPIN0/2` MCLK) remains selectable via menu/CLI, along with VCXO bandwidth (`Slow / Normal / Fast`) and switchable `MCLK` output (`GPIO 13`).
 - **9 Live-Selectable DAC Output Formats:** Burr-Brown 24/20/18/16-bit Right-Justified, Philips TDA1387 Dual-Mono Balanced I²S (`+L/!L` on `GP16`, `+R/!R` on `GP17`, up to 8× OSR), Philips TDA1541 (Simultaneous, Dual-Mono Balanced `DATA` & `!DATA`, Sony CXD1244S Overlap-Staggered 8Fs), and Philips TDA1540 (14-bit Simultaneous) with exact integer PIO dividers and atomic cross-PIO sync (`PIO0–PIO2`).
-- **64-bit Perceptual Volume & Hard-Wired `-4.0 dB` ISO Headroom:** Selectable volume taper curves (**Perceptual $C^\infty$ / Logarithmic dB / Linear**), configurable gain smoother ramp (`12 / 25 / 50 ms`), instant `-20 dB` Studio Dim, and dedicated **Volume** OLED menu (inline rotary encoder level adjustment + **Encoder-only** vs. **Pot+Encoder** source toggle). The **10 kΩ linear potentiometer (`ADC2`)** uses 3-point calibration (`min / max / mid → gamma`) and an **adaptive cascaded 2nd-order low-pass filter** (steep damping below `< 1%` delta to suppress floating/open-wiper display jitter, fast tracking for `≥ 1%` turns), with automatic `-4.0 dB` intersample-over headroom during oversampling (`0.0 dB` headroom attenuation in `1× NOS`).
+- **64-bit Perceptual Volume & Hard-Wired `-4.0 dB` ISO Headroom:** Selectable volume taper curves (**Perceptual $C^\infty$ / Logarithmic dB / Linear**), configurable gain smoother ramp (`12 / 25 / 50 ms`), instant `-20 dB` Studio Dim, and dedicated **Volume** OLED menu (confirmed rotary encoder level adjustment + **Encoder-only** vs. **Pot+Encoder** source toggle). The **10 kΩ linear potentiometer (`ADC2`)** uses 3-point calibration (`min / max / mid → gamma`) and an **adaptive cascaded 2nd-order low-pass filter** (steep damping below `< 1%` delta to suppress floating/open-wiper display jitter, fast tracking for `≥ 1%` turns), with automatic `-4.0 dB` intersample-over headroom during oversampling (`0.0 dB` headroom attenuation in `1× NOS`).
 - **TPDF Dither & 0/1st/2nd-Order Noise Shaper:** Lee-damped 2nd-order NTF (`c1 = 1.60, c2 = -0.70`) with mandatory pre-quantizer TPDF dither and automatic bypass in `1× NOS`.
 - **Dual DEM Clock Oscillator:** Synchronized outputs (`GPIO 8/9`, permanently locked to `SLOW` slew / `2 mA` drive) at `1/8, 1/4, 1/2, 1×, 2×, 3× Fs` plus optional **Spread-DEM** (`±10 Hz` `SIN` / `COS` modulation).
 - **SSD1322 spectrum:** 56 logarithmic stereo bars from 20 Hz to half the input rate on INPUT and half the oversampled DAC rate on OUTPUT. A 512-point Hann FFT combines multiple filtered rates. Allow 0.34–0.37 seconds for the lowest frequencies after a page, source or rate change. The display is a level indicator, not a calibrated measurement instrument.
 - **Integrated Signal Generator:** `sine`, `sweep`, `white`, `impulse`, `square`, `imd` (CCIF 19+20 kHz), and `jtest` injected directly after the input stage. Generated at the current input sample rate before oversampling, using floating-point phase and 32-bit PCM. Initial settings are off, 1 kHz, -3 dBFS and both channels.
 - **Trouble-Free Setup & Diagnostics:** Persistent CRC32 Flash config store (`save` / `factory` + 3 s boot-button reset), 32-entry SRAM Event/Error Log (OLED viewer + `!` alert indicator + `log` CLI), Power-On Self-Test (TCXO, OLED, Pot), Hardware Mute Relay supervisor (`GPIO 2`, 300 ms lock delay + instant drop on signal loss), RP2350 Hardware Watchdog, on-board LED CPU-load heartbeat (`GPIO 25`: `0–10%` every 2 s, `<50%` every 1 s, `≥50%` 3×/s), and a dynamic **5-page Pico 2 Pinout menu (`P01–P40` + `GP0–GP28`)**.
-- **Standalone English UI + USART CLI:** **SSD1309** (128×64 I²C) or **SSD1322** (256×64 3-wire SPI, native 5×7 glyphs and grayscale status panels) with always-visible top-right volume readout, rotary encoder with pushbutton (including inline **Volume** level editing), and synchronized `115200 8N1` USART command-line interface.
+- **Standalone English UI + USART CLI:** **SSD1309** (128×64 I²C) or **SSD1322** (256×64 3-wire SPI, native 5×7 glyphs and grayscale status panels) with always-visible top-right volume readout, rotary encoder with pushbutton (including **Volume** level editing), and synchronized `115200 8N1` USART command-line interface.
 
 ---
 
@@ -108,7 +108,7 @@ All signals are **3.3 V logic only**. See [`GPIO_PINOUT.md`](GPIO_PINOUT.md) for
 | **I²S Slave Input** | `GPIO 10, 11, 12` | `DATA`, `BCK`, `LRCLK` (`PIO0 SM0` + `PIO2 SM1` Auto-Fs) |
 | **S/PDIF Input** | `GPIO 7` | 3.3 V optical receiver, PCM 44.1/48 kHz (PIO2 SM3) |
 | **DAC Output (`PIO1`)** | `GPIO 16, 17, 14, 15` | `DOL/DATA_L+`, `DOR/DATA_R+`, `BCKO/CL`, `WCKO/WS/LE` |
-| **DAC Balanced `!DATA`** | `GPIO 18, 19` | `!DATA_L`, `!DATA_R` (`PIO1 SM1` for `tda1541_bal`; `LOW` otherwise) |
+| **DAC Balanced `!DATA`** | `GPIO 18, 19` | `!DATA_L`, `!DATA_R` (PIO1 SM1 with GPIO inversion for four-wire Balanced modes, `LOW` otherwise) |
 | **Dual-TCXO & MCLK** | `GPIO 21, 22, 20, 13` | `OE_44K` (`21`), `OE_48K` (`22`), `GPIN0` (`20`, 3.3 V TTL), `MCLK_OUT` (`13`) |
 | **Dual DEM Clock** | `GPIO 8, 9` | `DEM1`, `DEM2` (`PIO2 SM0`, permanently `SLOW` slew / `2 mA`) |
 | **SSD1309 128×64 OLED** | `GPIO 4, 5` | `I2C0 SDA / SCL` (`400 kHz`, address `0x3C`) |
@@ -125,8 +125,13 @@ All signals are **3.3 V logic only**. See [`GPIO_PINOUT.md`](GPIO_PINOUT.md) for
 
 ### Hardware Controls
 - **Menu Encoder (`GPIO 26/27/3`):**
-  - On Home Screen: Rotate cycles Status Pages `1/3` → `2/3` → `3/3` (RP2350 System Info: `clk_sys`, `VREG`, QSPI Flash clock, SRAM usage, `CPU%`, Relay & Uptime) in both directions · Short press opens Main Menu · Long press (`≥ 700 ms`) toggles Soft-Mute.
-  - Inside Menus: Rotate scrolls · Short press selects · Long press goes back one level.
+  - Home screen: turn for immediate volume, press to change pages, hold to open the menu (default 2 seconds).
+  - **Display → Menu hold** sets the home-screen hold time from 0.3 to 5.0 seconds in 0.1-second steps. Press to edit, turn to choose, then press to confirm. Use **Save Config** to keep it after restart. Inside the menu, holding for 0.7 seconds still cancels or goes back.
+  - Menus scroll vertically. Press a parameter to browse horizontally in its own row. Turn to preview a value and press again to apply. The highlighted value stays centered in the row, with adjacent options shown when space permits. Input, filter, oversampling, slew rate and generator presets use the same inline selection and wrap without a Back row. Hold for 700 ms to cancel or go back. The current value stays active until confirmation, including for ON/OFF options and menu volume.
+  - **DAC Mode** groups the 17 output modes by DAC type. Select I2S, BurrBrown, TDA1541 SIM, TDA1541 STAG or TDA1540. **I2S slot** (16/32 bits) or **DAC word** (16/18/20/24 bits for BurrBrown) controls the hardware format. **DSP bits** sets the actual audio resolution up to the format limit (24 bits in a 32-bit I2S slot). Changing type or hardware width resets resolution to the new maximum. TDA1540 is fixed at 14 bits.
+  - **Balanced** switches output wiring and preserves DSP resolution. It is unavailable for TDA1541 STAG. **Audio Opts → L/R Trim** adjusts relative channel levels. Numbered UART DAC and bit selections remain unchanged.
+  - Input, filter, oversampling and slew lists open at the active setting. Sample rate and DEM mode each occupy one row in their parent menu. The encoder only offers supported DAC widths and oversampling factors and limits S/PDIF to 44.1/48 kHz.
+  - Save Config, TCXO rescan and information pages remain direct actions. UART commands and the optional potentiometer remain independent of menu previews.
 - **Volume Potentiometer (`GPIO 28 / ADC2`):** Disabled by default (encoder only). Active in `Pot+Enc` mode independently of the current menu, or disabled via the **Volume** menu / CLI (`vol pot off`) for pure encoder control; current dB / `MUTE` level is continuously displayed in the top-right corner of the OLED.
 
 ### USART Commands (`115200 8N1`)
@@ -154,6 +159,31 @@ gen    freq <Hz> | gen level <dBFS> | gen ch <both | left | right | invert>
 ```
 
 ---
+
+## DAC output protection
+
+Each active TX lane chains to one prepared buffer. The return link stays disabled until Core 0 finishes refilling the previous buffer and publishes its read addresses. A completion during refill trips fault 4. On four-wire Balanced outputs, both DMA lanes read the same data and GPIO 18/19 invert the second pair. Two-wire Balanced I²S keeps its in-frame polarity encoding.
+
+Performance diagnostics v2 report `BAL_ARM` for the inverse DMA address update. With 16× FIR active, Core 0 samples one input frame every 256 processed blocks. The six intervals cover FIR stages 1–4, output gain/phase/de-emphasis and noise shaping with dither and quantization. They include timestamp overhead. A UI stall count indicates where a stall was observed and cannot establish causation.
+
+On 512 MHz diagnostic builds the foreground accepts a one-shot SWD write of `0x44535036` to `lab_request` during an active 44.1 kHz 16× FIR generator session. This holds the relay output low, switches to 48 kHz and NS5, waits one second, resets performance counters and captures 60 seconds in `lab_perf`. Controls pause while the display refreshes. The original rate and shaper are restored before normal relay supervision resumes. Read `lab_result[0]` after the run (3 complete, 4 rejected). A separate `0x44535037` request starts an audible sweep from idle with the configured volume and generator level. Use only after checking output levels and wiring.
+
+Both DAC state machines start together after the active TX FIFOs have filled (up to eight words per path). A missing FIFO fill times out after 1 ms. The foreground supervisor checks for a gap of at least 2 ms between completed blocks. Detection of a stopped stream depends on the foreground polling interval.
+
+The driver opens the mute relay and stops only the DAC state machines on a TX fault. The supervisor reconfigures the output while muted and waits for the existing 300 ms stable-signal delay before relay release. Two automatic retries are available. One second of healthy operation restores the retry budget. A further fault before recovery leaves the output muted until a successful explicit TX reconfiguration, for example a DAC mode change.
+
+The event log reports `TX_RESTART` or `TX_LOCKED` with a numeric reason.
+
+| Code | Reason |
+| --- | --- |
+| 1 | TX FIFO prefill timeout |
+| 2 | No completed block |
+| 3 | TX DMA read or write error |
+| 4 | Completion for a busy or unexpected DMA slot, or late refill |
+| 5 | One-sided Balanced stall or more than two words of DMA skew |
+| 6 | Three TX stall observations within 100 ms |
+
+An isolated common stall increments diagnostics without forcing a relay cycle. These counters do not measure analog output quality.
 
 ## Latency & RP2350 Resource Budget
 
@@ -212,7 +242,7 @@ DSP_max/
 └── src/
     ├── dspmax_config.h        # Central hardware pinout, enums & default config macro
     ├── audio_engine.{h,c}     # Dual-core streaming, PIO0-PIO2 sync, Auto-Fs, volume & ISO
-    ├── audio_dma.{h,c}        # 32 KB (4096-frame) RX ring & ping-pong TX (+ inverted mirror) DMA
+    ├── audio_dma.{h,c}        # 32 KB (4096-frame) RX ring & guarded ping-pong TX DMA with shared Balanced data
     ├── fir_filter.{h,c}       # Fixed-point 3-stage FIR, volume smoother & noise shaper
     ├── tcxo_ctrl.{h,c}        # Dual-TCXO break-before-make OE, FC0 probe & HW GPOUT0 MCLK
     ├── soft_vcxo.{h,c}        # PI FIFO controller (Slow/Normal/Fast BW) + sync lock

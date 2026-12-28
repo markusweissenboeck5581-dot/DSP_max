@@ -85,6 +85,12 @@ void    dspmax_process_sample(dspmax_channel_state_t *ch,
                               int32_t gain_alpha_q31,
                               int32_t *out_samples);
 
+/* Six intervals for 16x FIR. Other modes return zero timestamps. */
+void dspmax_process_sample_profiled(dspmax_channel_state_t *ch, int32_t in_sample_32,
+                                    const dspmax_runtime_config_t *cfg,
+                                    int32_t target_gain_q31, int32_t gain_alpha_q31,
+                                    int32_t *out_samples, uint32_t marks[7], uint32_t (*stamp)(void));
+
 /* Delay in input frames. Minimum phase uses an impulse-peak estimate. */
 float   dspmax_filter_group_delay_samples(dspmax_filter_mode_t mode, uint8_t osr_factor);
 

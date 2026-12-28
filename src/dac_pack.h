@@ -45,6 +45,14 @@ static inline uint32_t __not_in_flash_func(spread16)(uint32_t x) {
     return g_spread8[x & 255u] | ((uint32_t)g_spread8[(x >> 8) & 255u] << 16);
 }
 
+static inline uint32_t __not_in_flash_func(bb20_high)(uint32_t l, uint32_t r) {
+    return spread16(l >> 8) | (spread16(r >> 8) << 1);
+}
+
+static inline uint32_t __not_in_flash_func(bb20_low)(uint32_t l, uint32_t r) {
+    return g_spread8[(l >> 4) & 15u] | ((uint32_t)g_spread8[(r >> 4) & 15u] << 1);
+}
+
 typedef struct {
     uint32_t *out;
     uint32_t  idx;
@@ -142,14 +150,19 @@ static void __not_in_flash_func(pack_osr_block_for_dac)(
 
         case DSPMAX_DAC_BURRBROWN_20:
         case DSPMAX_DAC_BURRBROWN_20_BAL: {
-            bitwriter_t bw = { .out = block, .idx = 0u, .acc = 0ULL, .bits = 0u };
-            for (uint32_t s = 0; s < osr_samples; ++s) {
-                const uint32_t ul  = (uint32_t)l_samples[s] & 0x00FFFFFFu;
-                const uint32_t ur  = (uint32_t)r_samples[s] & 0x00FFFFFFu;
-                const uint32_t hi  = spread16(ul >> 8) | (spread16(ur >> 8) << 1);
-                const uint32_t lo8 = (uint32_t)g_spread8[(ul >> 4) & 0xFu] | ((uint32_t)g_spread8[(ur >> 4) & 0xFu] << 1);
-                bw_push(&bw, hi,  32u);
-                bw_push(&bw, lo8, 8u);
+            // Four 40-bit frames form exactly five DMA words. Every
+            // supported block contains a multiple of eight frames.
+            for (uint32_t s = 0; s < osr_samples; s += 4u) {
+                const int32_t *l = l_samples + s, *r = r_samples + s;
+                const uint32_t a = bb20_high(l[0], r[0]);
+                const uint32_t b = bb20_high(l[1], r[1]);
+                const uint32_t c = bb20_high(l[2], r[2]);
+                const uint32_t d = bb20_high(l[3], r[3]);
+                *block++ = a;
+                *block++ = (bb20_low(l[0], r[0]) << 24) | (b >> 8);
+                *block++ = (b << 24) | (bb20_low(l[1], r[1]) << 16) | (c >> 16);
+                *block++ = (c << 16) | (bb20_low(l[2], r[2]) << 8) | (d >> 24);
+                *block++ = (d << 8) | bb20_low(l[3], r[3]);
             }
             break;
         }
@@ -182,7 +195,7 @@ static void __not_in_flash_func(pack_osr_block_for_dac)(
         case DSPMAX_DAC_TDA1541_SIM:
         case DSPMAX_DAC_TDA1541_SIM_BAL: {
             /* TDA1541 Simultaneous / Balanced: 16-Bit OFFSET BINARY (MSB invertiert!).
-             * Im BAL-Modus spiegelt audio_dma automatisch ~block in den !DATA-Kanal. */
+             * GP18/19 invertieren die identische zweite DMA-Spur im BAL-Modus. */
             for (uint32_t s = 0; s < osr_samples; ++s) {
                 const uint32_t ul = (((uint32_t)l_samples[s] >> 8) & 0xFFFFu) ^ 0x8000u;
                 const uint32_t ur = (((uint32_t)r_samples[s] >> 8) & 0xFFFFu) ^ 0x8000u;

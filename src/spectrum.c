@@ -25,7 +25,10 @@ static level_t levels[LEVELS];
 static volatile uint32_t history[LEVELS][RING];
 static unsigned depth, last_source;
 static uint32_t sample_rate;
-static float log_scale, hann[N], re[N], im[N];
+static float log_scale;
+static int16_t hann_q15[N], tw_cos[N/2], tw_sin[N/2];
+static int32_t re[N], im[N];
+static bool lut_ready;
 static uint8_t band[LEVELS][N/2+1];
 
 // Three cascaded integrators with modulo arithmetic. Differencing at the
@@ -54,6 +57,7 @@ void __not_in_flash_func(spectrum_feed)(const int32_t *l, const int32_t *r,
             level_t *s = &levels[j];
             uint32_t w = s->written;
             history[j][w & (RING-1)] = (uint16_t)a | ((uint32_t)b << 16);
+            atomic_signal_fence(memory_order_release);
             s->written = w + 1;
             if (w == N-1) s->filled = true;
             if (!s->shift) break;
@@ -93,8 +97,16 @@ bool spectrum_select(spectrum_tap_t tap, uint32_t rate, unsigned source) {
     last_source = source;
     memset(levels, 0, sizeof(levels));
     log_scale = (SPEC_BARS-1) / logf((float)rate / (2 * SPEC_MIN_HZ));
-    for (unsigned i = 0; i < N; ++i)
-        hann[i] = 0.5f - 0.5f*cosf(6.283185307f*i/N);
+    if (!lut_ready) {
+        for (unsigned i = 0; i < N; ++i)
+            hann_q15[i] = (int16_t)lroundf((0.5f - 0.5f*cosf(6.283185307f*i/N)) * 32767.0f);
+        for (unsigned k = 0; k < N/2; ++k) {
+            float ang = -6.283185307f * (float)k / (float)N;
+            tw_cos[k] = (int16_t)lroundf(cosf(ang) * 32767.0f);
+            tw_sin[k] = (int16_t)lroundf(sinf(ang) * 32767.0f);
+        }
+        lut_ready = true;
+    }
 
     // Divide by 8 first, then by 4 or 2 until the bass tier is reached.
     unsigned div = 1;
@@ -117,62 +129,74 @@ bool spectrum_select(spectrum_tap_t tap, uint32_t rate, unsigned source) {
     return true;
 }
 
-static void fft_radix2(float *re, float *im) {
+static void fft_radix2_int(int32_t *r, int32_t *im_arr) {
     for (unsigned i = 1u, j = 0u; i < N; ++i) {
         unsigned bit = N >> 1;
         for (; j & bit; bit >>= 1) j ^= bit;
         j ^= bit;
         if (i < j) {
-            float tr = re[i]; re[i] = re[j]; re[j] = tr;
-            float ti = im[i]; im[i] = im[j]; im[j] = ti;
+            int32_t tr = r[i]; r[i] = r[j]; r[j] = tr;
+            int32_t ti = im_arr[i]; im_arr[i] = im_arr[j]; im_arr[j] = ti;
         }
     }
     for (unsigned len = 2u; len <= N; len <<= 1) {
-        const float ang    = -6.2831853f / (float)len;
-        const float wlen_r = cosf(ang);
-        const float wlen_i = sinf(ang);
         const unsigned half = len >> 1;
+        const unsigned step = N / len;
         for (unsigned i = 0u; i < N; i += len) {
-            float wr = 1.0f, wi = 0.0f;
             for (unsigned j = 0u; j < half; ++j) {
                 const unsigned u = i + j;
                 const unsigned v = u + half;
-                const float vr = re[v] * wr - im[v] * wi;
-                const float vi = re[v] * wi + im[v] * wr;
-                re[v] = re[u] - vr;
-                im[v] = im[u] - vi;
-                re[u] += vr;
-                im[u] += vi;
-                const float nwr = wr * wlen_r - wi * wlen_i;
-                wi = wr * wlen_i + wi * wlen_r;
-                wr = nwr;
+                const int64_t wr = tw_cos[j * step];
+                const int64_t wi = tw_sin[j * step];
+                const int32_t vr = (int32_t)(((int64_t)r[v] * wr - (int64_t)im_arr[v] * wi) >> 15);
+                const int32_t vi = (int32_t)(((int64_t)r[v] * wi + (int64_t)im_arr[v] * wr) >> 15);
+                const int32_t ur = r[u];
+                const int32_t ui = im_arr[u];
+                r[v]      = (ur - vr) >> 1;
+                im_arr[v] = (ui - vi) >> 1;
+                r[u]      = (ur + vr) >> 1;
+                im_arr[u] = (ui + vi) >> 1;
             }
         }
     }
 }
 
 static float normalized(float p) {
-    // Periodic Hann, full-scale real sinusoid = N/4 at a bin centre.
-    float power = p / ((N/4)*(N/4));
+    // Periodic Hann, full-scale real sinusoid in Q20 (>>10 input, /512 FFT) = 262144 at a bin centre.
+    const float ref = 262144.0f * 262144.0f;
+    float power = p / ref;
     if (power <= 1e-6f) return 0;
     if (power >= 1) return 1;
     return 1 + log10f(power)/6;
 }
 
 void spectrum_read(float *left, float *right) {
+    static uint32_t snap[N];
     memset(left, 0, SPEC_BARS*sizeof(float));
     memset(right, 0, SPEC_BARS*sizeof(float));
     for (unsigned j = 0; j < depth; ++j) {
         if (!levels[j].filled) continue;
-        uint32_t end = levels[j].written;
-        for (unsigned i = 0; i < N; ++i) {
-            uint32_t pair = history[j][(end - N + i) & (RING-1)];
-            re[i] = (int16_t)pair * (hann[i]/32768.0f);
-            im[i] = (int16_t)(pair >> 16) * (hann[i]/32768.0f);
+        bool ok = false;
+        for (unsigned attempt = 0; attempt < 3u; ++attempt) {
+            uint32_t end = levels[j].written;
+            atomic_signal_fence(memory_order_acquire);
+            for (unsigned i = 0; i < N; ++i) {
+                snap[i] = history[j][(end - N + i) & (RING-1)];
+            }
+            atomic_signal_fence(memory_order_acquire);
+            /* Never mix two laps if preempted while copying. */
+            if ((uint32_t)(levels[j].written - end) <= (RING - N)) {
+                ok = true;
+                break;
+            }
         }
-        // Never mix two laps if preempted while copying.
-        if (levels[j].written - end > RING-N) continue;
-        fft_radix2(re, im);
+        if (!ok) continue;
+        for (unsigned i = 0; i < N; ++i) {
+            uint32_t pair = snap[i];
+            re[i] = ((int32_t)(int16_t)pair * (int32_t)hann_q15[i]) >> 10;
+            im[i] = ((int32_t)(int16_t)(pair >> 16) * (int32_t)hann_q15[i]) >> 10;
+        }
+        fft_radix2_int(re, im);
         // Only use the low eighth of each filtered rate. Higher bands
         // come from the next faster tier, away from CIC alias regions.
         unsigned first = levels[j].first;
@@ -181,8 +205,8 @@ void spectrum_read(float *left, float *right) {
             unsigned b = band[j][k];
             unsigned nk = N-k;
             float scale = k == N/2 ? 0.25f : 0.5f;
-            float lr = scale*(re[k]+re[nk]), li = scale*(im[k]-im[nk]);
-            float rr = scale*(im[k]+im[nk]), ri = scale*(re[nk]-re[k]);
+            float lr = scale*(float)(re[k]+re[nk]), li = scale*(float)(im[k]-im[nk]);
+            float rr = scale*(float)(im[k]+im[nk]), ri = scale*(float)(re[nk]-re[k]);
             float pl = lr*lr + li*li, pr = rr*rr + ri*ri;
             if (pl > left[b]) left[b] = pl;
             if (pr > right[b]) right[b] = pr;

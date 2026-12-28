@@ -311,6 +311,7 @@ typedef struct {
     uint8_t               vol_ramp_ms;    /* Gain smoother time constant (12 / 25 / 50 ms) */
     uint32_t              sample_rate_hz; /* 44100, 48000, 88200, 96000, 176400, oder 192000 */
     uint8_t               oled_brightness;    /* 10..100 % absolute OLED-Helligkeit */
+    uint8_t               menu_hold_100ms;    /* Home -> Menue, in Zehntelsekunden */
     uint16_t              oled_dim_timeout_s; /* 0 = OFF, sonst Sekunden bis Auto-Dim */
     bool                  oled_burnin_prot;   /* true = 2D Pixel-Shift Orbiting aktiv */
     dspmax_meter_mode_t   oled_meter_mode;    /* VU-Meter vs. 256-pt FFT Spektrum */
@@ -320,6 +321,10 @@ typedef struct {
     bool                  dc_blocker;         /* Schaltbarer 3 Hz DC-Blocker vor FIR */
     bool                  crossfeed;          /* Bauer/Meier Kopfhoerer-Crossfeed */
 } dspmax_runtime_config_t;
+
+#define DSPMAX_MENU_HOLD_MIN_100MS      3u
+#define DSPMAX_MENU_HOLD_DEFAULT_100MS 20u
+#define DSPMAX_MENU_HOLD_MAX_100MS     50u
 
 /* Sicherer Standard-Initializer gegen uninitialisierte / ungueltige Null-Felder */
 #define DSPMAX_RUNTIME_CONFIG_DEFAULT {                  \
@@ -347,6 +352,7 @@ typedef struct {
     .vol_ramp_ms        = DSPMAX_VOL_RAMP_DEFAULT_MS,    \
     .sample_rate_hz     = DSPMAX_DEFAULT_FS_HZ,          \
     .oled_brightness    = 80u,                           \
+    .menu_hold_100ms    = DSPMAX_MENU_HOLD_DEFAULT_100MS, \
     .oled_dim_timeout_s = 60u,                           \
     .oled_burnin_prot   = true,                          \
     .oled_meter_mode    = DSPMAX_METER_VU,               \

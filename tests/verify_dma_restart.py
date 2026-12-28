@@ -17,6 +17,10 @@ stub = r"""
 #include <assert.h>
 #include "rt02.h"
 typedef struct { int tx_chan[2], tx_inv_chan[2]; } audio_dma_t;
+static struct { struct { unsigned al1_ctrl; } ch[16]; } regs;
+#define dma_hw (&regs)
+#define DMA_CH0_CTRL_TRIG_EN_BITS 1u
+#define hw_clear_bits(p,m) (*(p)&=~(m))
 enum { DMA_IRQ_0 = 0 };
 static rt02_tx_t g_tx;
 static bool enabled = true, reconfig, cleared, barrier;
@@ -29,6 +33,8 @@ static void irq_set_enabled(unsigned irq, bool b) {
 }
 static void dma_channel_cleanup(unsigned ch) {
     assert(!enabled && !cleared && ch < 16 && !(cleaned & (1u << ch)));
+    for (unsigned i=0;i<16;i++)
+        assert(regs.ch[i].al1_ctrl == (i==3 || i==5 || i==8 || i==12 ? 2u : 3u));
     cleaned |= 1u << ch;
 }
 static void irq_clear(unsigned irq) {
@@ -48,10 +54,12 @@ int main(void) {
     for (unsigned n = 0; n < 1000; ++n) {
         cleaned = 0;
         reconfig = cleared = barrier = false;
+        for (unsigned i=0;i<16;i++) regs.ch[i].al1_ctrl=3;
         audio_dma_stop_tx(&dma);
         assert(cleared && !enabled);
         g_tx.mask[0] = (1u << 3) | ((n & 1) ? 1u << 8 : 0);
         g_tx.mask[1] = (1u << 5) | ((n & 1) ? 1u << 12 : 0);
+        barrier=false;
         start_tx_channels();
         assert(enabled && g_tx.pending == g_tx.mask[0]);
         assert(!rt02_complete(&g_tx, 0, 0));
@@ -65,7 +73,7 @@ with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / "restart"
     code = "\n".join((stub, function("void audio_dma_stop_tx("),
                       function("static void start_tx_channels("), exercise))
-    subprocess.run(["gcc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+    subprocess.run(["gcc", "-std=c11", "-O2", "-g", "-Wall", "-Wextra", "-Werror",
                     "-fsanitize=undefined", "-fno-sanitize-recover=all",
                     "-I", str(root / "src"), "-x", "c", "-", "-o", str(exe)],
                    input=code, text=True, check=True)

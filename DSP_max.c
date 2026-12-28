@@ -211,20 +211,51 @@ static void run_post(bool oled_ok, const dspmax_runtime_config_t *cfg, const aud
 /* Arm once via SWD after boot. The bench never stores settings or drives
  * the mute relay high. Only the foreground takes snapshots. */
 volatile uint32_t lab_request;
-volatile uint32_t lab_result[16];
+volatile uint32_t lab_result[20];
 perf_diag_state_t lab_perf;
 
 static void lab_poll(void) {
     static uint32_t start;
     static unsigned phase;
+    static bool stress;
+    static siggen_config_t gen;
     static dspmax_runtime_config_t saved;
     static audio_engine_status_t before;
     uint32_t now = time_us_32();
     if (!phase) {
-        if (lab_request != 0x44535035u) return;
+        const uint32_t request = lab_request;
+        if (request != 0x44535035u && request != 0x44535036u && request != 0x44535037u) return;
+        stress = request == 0x44535036u;
         lab_request = 0;
         audio_engine_get_config(&saved);
         audio_engine_get_status(&before);
+        audio_engine_get_siggen_config(&gen);
+        // Separate explicit SWD request to resume a sweep after a firmware restart.
+        if (request == 0x44535037u) {
+            if (!before.muted && !before.rx_locked && !before.relay_on &&
+                gen.wave == SIGGEN_WAVE_OFF && gen.level_dbfs <= -3.0f &&
+                (saved.input_source == DSPMAX_INPUT_SIGGEN || saved.input_source == DSPMAX_INPUT_I2S_SLAVE))
+                audio_engine_set_siggen_wave(SIGGEN_WAVE_SWEEP);
+            return;
+        }
+        if (stress) {
+            if (clock_get_hz(clk_sys) != 512000000u || saved.sample_rate_hz != 44100u ||
+                saved.osr_factor != DSPMAX_OSR_16X || saved.filter_mode == DSPMAX_FILTER_NOS ||
+                audio_engine_max_osr_for(saved.dac_mode, 48000u) != DSPMAX_OSR_16X ||
+                saved.input_source != DSPMAX_INPUT_SIGGEN || gen.wave == SIGGEN_WAVE_OFF ||
+                before.muted || !before.relay_on) {
+                lab_result[0] = 4;
+                return;
+            }
+            gpio_set_outover(DSPMAX_MUTE_RELAY_PIN, GPIO_OVERRIDE_LOW);
+            audio_engine_set_mute(true);
+            audio_engine_set_sample_rate(48000u);
+            audio_engine_set_shaper_order(DSPMAX_SHAPER_5TH);
+            audio_engine_set_mute(false);
+            start = time_us_32();
+            lab_result[0] = phase = 1;
+            return;
+        }
         if (clock_get_hz(clk_sys) != 512000000u || saved.sample_rate_hz != 44100u ||
             saved.osr_factor != 8 || saved.input_source != DSPMAX_INPUT_I2S_SLAVE ||
             before.relay_on || before.rx_locked || before.muted) {
@@ -249,7 +280,7 @@ static void lab_poll(void) {
         perf_diag_reset();
         start = time_us_32();
         lab_result[0] = phase = 2;
-    } else if (phase == 2 && now - start >= 10000000u) {
+    } else if (phase == 2 && now - start >= (stress ? 60000000u : 10000000u)) {
         audio_engine_status_t after;
         dspmax_runtime_config_t cfg;
         perf_diag_get_snapshot(&lab_perf);
@@ -267,6 +298,20 @@ static void lab_poll(void) {
         lab_result[13] = cfg.dither_enabled;
         lab_result[14] = cfg.shaper_order;
         lab_result[15] = cfg.clk_mode;
+        lab_result[16] = cfg.sample_rate_hz;
+        lab_result[17] = cfg.osr_factor;
+        lab_result[18] = cfg.dac_mode;
+        lab_result[19] = cfg.output_bits;
+        if (stress) {
+            audio_engine_set_mute(true);
+            audio_engine_set_sample_rate(saved.sample_rate_hz);
+            audio_engine_set_shaper_order(saved.shaper_order);
+            gpio_set_outover(DSPMAX_MUTE_RELAY_PIN, GPIO_OVERRIDE_NORMAL);
+            audio_engine_set_mute(false);
+            phase = 0;
+            lab_result[0] = 3;
+            return;
+        }
         audio_engine_set_siggen_wave(SIGGEN_WAVE_OFF);
         audio_engine_set_volume_step(saved.volume_step);
         audio_engine_set_vol_pot_enabled(saved.vol_pot_enabled);
@@ -313,12 +358,13 @@ int main(void) {
     volume_pot_cal_t        pot_cal;
     volume_pot_get_cal(&g_vol_pot, &pot_cal);
 
+    uint32_t loaded_version;
     if (factory_reset_requested(oled_ok)) {
         (void)config_store_factory_reset();
         event_log_push(EVT_WARN, EVT_CFG_RESET, 1u);
-    } else if (config_store_load(&start_cfg, &pot_cal)) {
+    } else if ((loaded_version = config_store_load(&start_cfg, &pot_cal)) != 0u) {
         volume_pot_set_cal(&g_vol_pot, &pot_cal);
-        event_log_push(EVT_INFO, EVT_CFG_LOADED, 1u);
+        event_log_push(EVT_INFO, EVT_CFG_LOADED, loaded_version);
     } else {
         event_log_push(EVT_INFO, EVT_CFG_DEFAULT, 0u);
     }

@@ -41,7 +41,7 @@ static inline bool rt02_wait(const rt02_job_t *job, uint32_t start,
     return true;
 }
 
-/* Exactly one slot is armed. Balanced outputs can finish in either order. */
+/* Track the next expected completions. Balanced lanes may finish in either order. */
 typedef struct {
     uint32_t mask[2];
     uint32_t pending;

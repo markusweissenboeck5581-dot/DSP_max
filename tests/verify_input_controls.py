@@ -29,6 +29,8 @@ stub = r"""
 typedef int siggen_wave_t;
 static struct { struct { int wave; } cfg; } g_siggen;
 static dspmax_runtime_config_t g_cfg = DSPMAX_RUNTIME_CONFIG_DEFAULT;
+#include "tx_guard.h"
+static struct { tx_guard_t guard; } g_audio_dma;
 static bool g_relay_on, g_sig_ok_prev, g_reset_input, g_reset_right, g_rx_locked;
 static bool g_flash_busy, g_muted, g_auto_muted, enabled, pin;
 static unsigned g_detected_fs_hz, g_pending_fs_hz, g_pending_fs_streak;
@@ -70,6 +72,10 @@ int main(void) {
         supervise();
         assert(!pin);
         ++now;
+        g_audio_dma.guard.fault = TX_NO_PROGRESS;
+        supervise();
+        assert(!pin);
+        g_audio_dma.guard.fault = TX_OK;
         supervise();
         assert(pin);
         g_rx_locked = false;

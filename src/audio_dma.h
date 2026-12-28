@@ -10,6 +10,7 @@
 #include "dspmax_config.h"
 
 #include "rx_ring.h"
+#include "tx_guard.h"
 
 /* TX-Block: maximal 128 Worte (32 OSR-Samples x 128 Bit / 32 bei 8x I2S_32_BAL).
  * Bei I2S_16_BAL / I2S_32: max. 64 Worte; BurrBrown_24: 48 Worte; 16-Bit-Modi: 32 Worte. */
@@ -29,9 +30,9 @@ typedef struct {
     uint     sm_dac_inv;
     bool     tx_inv_enabled;
     uint32_t tx_block_words;    /* Aktive Blockgroesse (7..48 Worte je nach DAC & OSR) */
-    volatile uint32_t late_refills; /* Peer completed during refill (RT-01 enabled) */
+    volatile uint32_t late_refills; /* Peer completed before return link was safely armed */
+    tx_guard_t guard;
     uint32_t tx_buf[2][AUDIO_DMA_TX_MAX_WORDS];
-    uint32_t tx_inv_buf[2][AUDIO_DMA_TX_MAX_WORDS];
 } audio_dma_t;
 
 void     audio_dma_init(audio_dma_t *dma,
@@ -39,7 +40,9 @@ void     audio_dma_init(audio_dma_t *dma,
                         PIO tx_pio, uint sm_dac_out, uint sm_dac_inv,
                         uint32_t initial_tx_words, bool enable_inv);
 
-void     audio_dma_start_tx(audio_dma_t *dma, audio_dma_fill_cb_t fill_cb);
+void     audio_dma_start_tx(audio_dma_t *dma, audio_dma_fill_cb_t fill_cb, void (*mute)(void));
+bool     audio_dma_wait_tx_ready(audio_dma_t *dma);
+tx_fault_t audio_dma_poll_tx(audio_dma_t *dma);
 void     audio_dma_stop_tx(audio_dma_t *dma);
 void     audio_dma_reconfigure_tx(audio_dma_t *dma, PIO tx_pio,
                                   uint sm_dac_out, uint sm_dac_inv,

@@ -41,6 +41,8 @@ static const char *code_str(uint8_t code) {
         case EVT_FIFO_OVERRUN:       return "FIFO_OVER";
         case EVT_OSR_CLAMPED:        return "OSR_CLAMP";
         case EVT_PIO_FAILED:         return "PIO_FAILED";
+        case EVT_TX_RESTART:         return "TX_RESTART";
+        case EVT_TX_LOCKED:          return "TX_LOCKED";
         case EVT_MUTE_AUTO:          return "AUTO_MUTE";
         default:                     return "UNKNOWN";
     }

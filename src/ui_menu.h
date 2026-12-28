@@ -20,8 +20,8 @@ typedef enum {
     MENU_STATE_INPUT,           /* Input source (I2S / S/PDIF / SigGen) */
     MENU_STATE_VOLUME,          /* Volume control, taper curve, adaptive pot filter */
     MENU_STATE_FILTER,          /* Selectable FIR profiles */
-    MENU_STATE_DAC,             /* DAC-Modus (alle 9 Formate) */
-    MENU_STATE_AUDIO_OPTS,      /* Wortbreite / Dither / Shaper / Soft-Mute */
+    MENU_STATE_DAC,             /* DAC-Typ, Hardwarebreite, Balanced, DSP-Bittiefe */
+    MENU_STATE_AUDIO_OPTS,      /* Dither / Shaper / Soft-Mute */
     MENU_STATE_SAMPLERATE,      /* Abtastrate (44.1 / 48 / 96 kHz) */
     MENU_STATE_OSR,             /* Oversampling (8x / 4x / 1x NOS) */
     MENU_STATE_SIGGEN,          /* Signalgenerator Wellenformen */

@@ -690,6 +690,23 @@ int32_t __not_in_flash_func(dspmax_quantize_dither)(dspmax_channel_state_t *ch,
     return quantize_dither_core(ch, sample_q29, q_bits, q_dither, q_shaper, tier, q_fs_i, q_scale);
 }
 
+static inline int32_t __not_in_flash_func(prepare_output)(dspmax_channel_state_t *ch,
+                                                               int32_t s_q29,
+                                                               bool deemph_on,
+                                                               int32_t de_b0, int32_t de_b1, int32_t de_a1,
+                                                               bool invert_phase,
+                                                               int32_t target_gain_q31,
+                                                               int32_t gain_alpha_q31) {
+    if (deemph_on) {
+        s_q29 = apply_deemph_q29(ch, s_q29, de_b0, de_b1, de_a1);
+    }
+    int32_t v = apply_smooth_volume_q29(ch, s_q29, target_gain_q31, gain_alpha_q31);
+    if (invert_phase) {
+        v = (v <= -2147483647) ? 2147483647 : -v;
+    }
+    return v;
+}
+
 static inline int32_t __not_in_flash_func(finalize_osr_sample)(dspmax_channel_state_t *ch,
                                                                int32_t s_q29,
                                                                bool deemph_on,
@@ -700,13 +717,8 @@ static inline int32_t __not_in_flash_func(finalize_osr_sample)(dspmax_channel_st
                                                                uint8_t q_bits, bool q_dither,
                                                                uint8_t q_shaper, uint8_t q_tier,
                                                                int32_t q_fs_i, int32_t q_scale) {
-    if (deemph_on) {
-        s_q29 = apply_deemph_q29(ch, s_q29, de_b0, de_b1, de_a1);
-    }
-    int32_t v = apply_smooth_volume_q29(ch, s_q29, target_gain_q31, gain_alpha_q31);
-    if (invert_phase) {
-        v = (v <= -2147483647) ? 2147483647 : -v;
-    }
+    const int32_t v = prepare_output(ch, s_q29, deemph_on, de_b0, de_b1, de_a1,
+                                     invert_phase, target_gain_q31, gain_alpha_q31);
     return quantize_dither_core(ch, v, q_bits, q_dither, q_shaper, q_tier, q_fs_i, q_scale);
 }
 
@@ -715,12 +727,11 @@ static inline int32_t __not_in_flash_func(finalize_osr_sample)(dspmax_channel_st
 #define BRANCH_LEN(a) (sizeof(a) / sizeof((a)[0]))
 #define HB_PARAMS(a) (a), BRANCH_LEN(a), (BRANCH_LEN(a) / 2u - 1u)
 
-void __not_in_flash_func(dspmax_process_sample)(dspmax_channel_state_t *ch,
-                                                int32_t in_sample_32,
-                                                const dspmax_runtime_config_t *cfg,
-                                                int32_t target_gain_q31,
-                                                int32_t gain_alpha_q31,
-                                                int32_t *out_samples) {
+static void __attribute__((noinline, noclone)) __not_in_flash_func(process_sample_impl)(
+                                    dspmax_channel_state_t *ch, int32_t in_sample_32,
+                                    const dspmax_runtime_config_t *cfg,
+                                    int32_t target_gain_q31, int32_t gain_alpha_q31,
+                                    int32_t *out_samples, uint32_t marks[7], uint32_t (*stamp)(void)) {
     const uint8_t bits   = cfg->output_bits;
     const bool    dither = cfg->dither_enabled;
     const uint8_t shaper = cfg->shaper_order;
@@ -756,6 +767,7 @@ void __not_in_flash_func(dspmax_process_sample)(dspmax_channel_state_t *ch,
         return;
     }
 
+    if (marks) marks[0] = stamp();
     /* Stufe 1: 1x -> 2x in Q3.29 x Q2.30 -> 64-Bit Akkumulator */
     int32_t s1[2];
     hb_push(ch->s1, &ch->s1_pos, FIR_S1_HIST, x_q29);
@@ -805,6 +817,7 @@ void __not_in_flash_func(dspmax_process_sample)(dspmax_channel_state_t *ch,
             break;
     }
 
+    if (marks) marks[1] = stamp();
     if (osr == DSPMAX_OSR_2X) {
         for (uint32_t i = 0u; i < 2u; ++i) {
             out_samples[i] = finalize_osr_sample(ch, s1[i], deemph_on, de_b0, de_b1, de_a1,
@@ -822,6 +835,7 @@ void __not_in_flash_func(dspmax_process_sample)(dspmax_channel_state_t *ch,
                         &s2[2u * i], &s2[2u * i + 1u]);
     }
 
+    if (marks) marks[2] = stamp();
     if (osr == DSPMAX_OSR_4X) {
         for (uint32_t i = 0u; i < 4u; ++i) {
             out_samples[i] = finalize_osr_sample(ch, s2[i], deemph_on, de_b0, de_b1, de_a1,
@@ -847,24 +861,49 @@ void __not_in_flash_func(dspmax_process_sample)(dspmax_channel_state_t *ch,
         return;
     }
 
-    /* Stufe 4: 8x -> 16x (15-Tap Half-Band, 4 MACs -> 705,6 / 768 kHz fuer PCM58/1702/1704/AD1862) */
-    for (uint32_t i = 0u; i < 4u; ++i) {
-        int32_t s3[2];
+    /* At 16x each stage processes the whole frame in chronological order.
+     * The caller's output array doubles as scratch space after stage 3. */
+    int32_t s3[8];
+    for (uint32_t i = 0; i < 4; ++i) {
         hb_push(ch->s3, &ch->s3_pos, FIR_S3_HIST, s2[i]);
-        hb_interp2_wide(ch->s3, ch->s3_pos, HB_PARAMS(g_q_s3), &s3[0], &s3[1]);
-        for (uint32_t j = 0u; j < 2u; ++j) {
-            int32_t q0, q1;
-            hb_push(ch->s4, &ch->s4_pos, FIR_S4_HIST, s3[j]);
-            hb_interp2_wide(ch->s4, ch->s4_pos, HB_PARAMS(g_q_s4), &q0, &q1);
-            const uint32_t idx = (i * 4u) + (j * 2u);
-            out_samples[idx]      = finalize_osr_sample(ch, q0, deemph_on, de_b0, de_b1, de_a1,
-                                                        inv_phase, target_gain_q31, gain_alpha_q31,
-                                                        q_bits, q_dither, q_shaper, q_tier, q_fs_i, q_scale);
-            out_samples[idx + 1u] = finalize_osr_sample(ch, q1, deemph_on, de_b0, de_b1, de_a1,
-                                                        inv_phase, target_gain_q31, gain_alpha_q31,
-                                                        q_bits, q_dither, q_shaper, q_tier, q_fs_i, q_scale);
-        }
+        hb_interp2_wide(ch->s3, ch->s3_pos, HB_PARAMS(g_q_s3), &s3[2*i], &s3[2*i+1]);
     }
+    if (marks) marks[3] = stamp();
+    for (uint32_t i = 0; i < 8; ++i) {
+        hb_push(ch->s4, &ch->s4_pos, FIR_S4_HIST, s3[i]);
+        hb_interp2_wide(ch->s4, ch->s4_pos, HB_PARAMS(g_q_s4), &out_samples[2*i], &out_samples[2*i+1]);
+    }
+    if (marks) marks[4] = stamp();
+    for (uint32_t i = 0; i < 16; ++i)
+        out_samples[i] = prepare_output(ch, out_samples[i], deemph_on, de_b0, de_b1, de_a1,
+                                        inv_phase, target_gain_q31, gain_alpha_q31);
+    if (marks) marks[5] = stamp();
+    for (uint32_t i = 0; i < 16; ++i)
+        out_samples[i] = quantize_dither_core(ch, out_samples[i], q_bits, q_dither, q_shaper,
+                                               q_tier, q_fs_i, q_scale);
+    if (marks) marks[6] = stamp();
+}
+
+void __not_in_flash_func(dspmax_process_sample)(dspmax_channel_state_t *ch,
+                                                int32_t in_sample_32,
+                                                const dspmax_runtime_config_t *cfg,
+                                                int32_t target_gain_q31,
+                                                int32_t gain_alpha_q31,
+                                                int32_t *out_samples) {
+    process_sample_impl(ch, in_sample_32, cfg, target_gain_q31, gain_alpha_q31, out_samples, NULL, NULL);
+}
+
+void __not_in_flash_func(dspmax_process_sample_profiled)(
+                                    dspmax_channel_state_t *ch, int32_t in_sample_32,
+                                    const dspmax_runtime_config_t *cfg,
+                                    int32_t target_gain_q31, int32_t gain_alpha_q31,
+                                    int32_t *out_samples, uint32_t marks[7], uint32_t (*stamp)(void)) {
+    if (cfg->osr_factor != DSPMAX_OSR_16X || cfg->filter_mode == DSPMAX_FILTER_NOS) {
+        memset(marks, 0, 7 * sizeof(*marks));
+        process_sample_impl(ch, in_sample_32, cfg, target_gain_q31, gain_alpha_q31, out_samples, NULL, NULL);
+        return;
+    }
+    process_sample_impl(ch, in_sample_32, cfg, target_gain_q31, gain_alpha_q31, out_samples, marks, stamp);
 }
 
 /* Linear phase delay (N-1)/2 expressed in input frames.

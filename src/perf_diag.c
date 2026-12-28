@@ -21,6 +21,8 @@ static void clear_stats_only(perf_diag_state_t *st) {
     memset(&st->c1_dsp, 0, sizeof(st->c1_dsp));
     memset(&st->deadline, 0, sizeof(st->deadline));
     memset(&st->hw_err, 0, sizeof(st->hw_err));
+    memset(st->stage_cycles, 0, sizeof(st->stage_cycles));
+    st->stage_samples = st->stalls_ui = 0;
     memset(st->slots, 0, sizeof(st->slots));
     st->active_slot = 0u;
 }
@@ -244,6 +246,14 @@ void perf_diag_print_uart(void) {
     static perf_diag_state_t snap;
     perf_diag_get_snapshot(&snap);
 
+    printf("  TX stalls during UI dispatch/render = %lu\n", (unsigned long)snap.stalls_ui);
+    if (snap.stage_samples) {
+        printf("  16x Core0 cycles/input incl. sampling overhead (n=%lu) FIR1..4, gain/phase/deemph, NS+dither+quant",
+               (unsigned long)snap.stage_samples);
+        for (unsigned i=0; i<6; ++i)
+            printf(" %llu", (unsigned long long)(snap.stage_cycles[i] / snap.stage_samples));
+        printf("\n");
+    }
     const double mhz       = (snap.sys_clk_hz > 0u) ? ((double)snap.sys_clk_hz / 1e6) : 1.0;
     const double budget_us = (double)snap.budget_cycles / mhz;
 
@@ -268,7 +278,7 @@ void perf_diag_print_uart(void) {
 
     static const char *const k_names[PERF_M_COUNT] = {
         "IRQ_TOTAL", "BLOCK_FILL", "CORE0_DSP", "CORE1_WAIT",
-        "DAC_PACK",  "BAL_MIRROR", "SOFT_VCXO", "DEM_SPREAD"
+        "DAC_PACK",  "BAL_ARM", "SOFT_VCXO", "DEM_SPREAD"
     };
     printf("  -- Cycle Statistics (parallel Core 0 & Core 1 NOT summed) --\n");
     for (uint32_t i = 0u; i < PERF_M_COUNT; ++i) {

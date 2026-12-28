@@ -190,7 +190,35 @@ static void test_spdif_bmc(void) {
     puts("PASS: S/PDIF BMC decoder (44.1 kHz & 192 kHz, 24-bit L/R, parity, Pre-Emphasis CS bit 3)");
 }
 
+static uint32_t fake_stamp(void) {
+    static uint32_t ticks = UINT32_MAX-3;
+    return ticks++;
+}
+
+static void check_profile(void) {
+    dspmax_runtime_config_t cfg = DSPMAX_RUNTIME_CONFIG_DEFAULT;
+    cfg.osr_factor = 16;
+    cfg.sample_rate_hz = 48000;
+    cfg.output_bits = 20;
+    cfg.dither_enabled = cfg.invert_phase = true;
+    cfg.filter_mode = DSPMAX_FILTER_SHARP;
+    dspmax_channel_state_t a, b;
+    dspmax_channel_init(&a, 123u);
+    b = a;
+    for (unsigned n=0; n<48000; ++n) {
+        int32_t x[16], y[16];
+        uint32_t t[7];
+        cfg.shaper_order = n < 128 ? 4 : 5;
+        int32_t input = (int32_t)(n*2654435761u);
+        dspmax_process_sample(&a, input, &cfg, INT32_MAX, 123456, x);
+        dspmax_process_sample_profiled(&b, input, &cfg, INT32_MAX, 123456, y, t, fake_stamp);
+        for (int i=0; i<16; ++i) assert(x[i]==y[i]);
+        for (int i=1; i<7; ++i) assert(t[i]-t[i-1]==1u);
+    }
+}
+
 int main(void) {
+    check_profile();
     dspmax_filter_design_init();
 
     /* 1. Noise-Shaping Full-In Extreme (14-Bit TDA1540 @ 8x OSR) */

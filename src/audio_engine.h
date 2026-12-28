@@ -118,6 +118,9 @@ void    audio_engine_read_fft_samples(int16_t *out_256);
 void    audio_engine_read_fft_stereo(int16_t *out_l_256, int16_t *out_r_256);
 void    audio_engine_read_out_fft_stereo(int16_t *out_l_256, int16_t *out_r_256);
 
+uint32_t audio_engine_get_menu_hold_ms(void);
+void     audio_engine_set_menu_hold_100ms(uint8_t ticks);
+
 /* Display-Einstellungen (Helligkeit, Auto-Dim-Timeout, Burn-In-Schutz) aktualisieren */
 void    audio_engine_set_display(uint8_t brightness, uint16_t dim_timeout_s, bool burnin_prot);
 

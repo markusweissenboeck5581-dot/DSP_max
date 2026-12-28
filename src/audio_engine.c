@@ -15,6 +15,7 @@
  * ============================================================================ */
 
 #include "audio_engine.h"
+#include "dac_format.h"
 #include "filter_profiles.h"
 #include <string.h>
 #include <math.h>
@@ -401,6 +402,12 @@ static inline uint32_t __not_in_flash_func(block_now_us)(void) {
     return timer_hw->timerawl;
 }
 
+#if DSPMAX_ENABLE_PERF_DIAG
+static uint32_t __not_in_flash_func(stage_stamp)(void) {
+    return perf_diag_now_c0();
+}
+#endif
+
 static void __not_in_flash_func(audio_tx_block_fill_inner)(uint32_t *block, uint32_t block_words, uint32_t start_us) {
     const dspmax_runtime_config_t block_cfg = g_cfg;
     const uint32_t osr    = (uint32_t)block_cfg.osr_factor;
@@ -553,6 +560,18 @@ static void __not_in_flash_func(audio_tx_block_fill_inner)(uint32_t *block, uint
         const uint32_t t_c0_0 = perf_diag_now_c0();
 #endif
         for (uint32_t f = 0; f < frames; ++f) {
+#if DSPMAX_ENABLE_PERF_DIAG
+            if (f == 0 && osr == DSPMAX_OSR_16X && block_cfg.filter_mode != DSPMAX_FILTER_NOS &&
+                (g_perf_diag.c0_metrics[PERF_M_CORE0_DSP].count & 255u) == 0) {
+                uint32_t t[7];
+                dspmax_process_sample_profiled(&g_ch_left, in_left_blk[f], &block_cfg,
+                                               tgain_l_q31, galpha_q31, g_out_left_blk, t, stage_stamp);
+                for (unsigned j = 0; j < 6; ++j)
+                    g_perf_diag.stage_cycles[j] += perf_diag_delta_cycles(g_perf_diag.timer_src[0], t[j], t[j+1]);
+                ++g_perf_diag.stage_samples;
+                continue;
+            }
+#endif
             dspmax_process_sample(&g_ch_left,
                                   in_left_blk[f],
                                   &block_cfg,
@@ -822,6 +841,12 @@ static uint load_required_program(PIO pio, const pio_program_t *program) {
     return (uint)offset;
 }
 
+static void configure_dac_polarity(bool use_inv) {
+    const uint override = use_inv ? GPIO_OVERRIDE_INVERT : GPIO_OVERRIDE_NORMAL;
+    gpio_set_outover(DSPMAX_DAC_OUT_DOL_N_PIN, override);
+    gpio_set_outover(DSPMAX_DAC_OUT_DOR_N_PIN, override);
+}
+
 static void load_and_init_dac_pio(dspmax_dac_mode_t mode, uint32_t fs_hz, uint8_t osr_factor) {
     pio_sm_set_enabled(g_rx_pio,  g_sm_mclk,    false);
     pio_sm_set_enabled(g_dac_pio, g_sm_dac,     false);
@@ -940,6 +965,10 @@ static void load_and_init_dac_pio(dspmax_dac_mode_t mode, uint32_t fs_hz, uint8_
         gpio_put(DSPMAX_DAC_OUT_DOR_N_PIN, false);
     }
 
+    // gpio_init/pio_gpio_init reset overrides. Apply after pin setup on
+    // every restart, and explicitly restore LOW on unused inverse outputs.
+    configure_dac_polarity(use_inv);
+
     const uint32_t sys_hz     = clock_get_hz(clk_sys);
     const float    clk_sys_hz = (float)sys_hz;
     const uint32_t mclk_hz    = tcxo_nominal_hz_for_family(tcxo_family_for_fs(fs_hz)) / 2u;
@@ -976,22 +1005,17 @@ static void load_and_init_dac_pio(dspmax_dac_mode_t mode, uint32_t fs_hz, uint8_
  * Ein einzelner atomarer Schreibzugriff auf pio1->ctrl startet alle Clock-Divider
  * (Phase 0) und aktiviert MCLK (PIO0), DAC (+!DATA, PIO1) & DEM (PIO2) im selben Takt! */
 static void enable_all_pios_in_sync(dspmax_dac_mode_t mode) {
-    while (pio_sm_is_tx_fifo_empty(g_dac_pio, g_sm_dac)) {
-        tight_loop_contents();
-    }
+    if (!audio_dma_wait_tx_ready(&g_audio_dma)) return;
     const bool use_inv = dac_mode_uses_inv_sm(mode);
-    if (use_inv) {
-        while (pio_sm_is_tx_fifo_empty(g_dac_pio, g_sm_dac_inv)) {
-            tight_loop_contents();
-        }
-    }
-
     const uint32_t mask_pio0 = (g_cfg.mclk_out_enabled && !g_hw_mclk_active) ? (1u << g_sm_mclk) : 0u;
     const uint32_t mask_pio1 = (1u << g_sm_dac) |
                                (use_inv ? (1u << g_sm_dac_inv) : 0u);
     const uint32_t mask_pio2 = (g_cfg.dem_mode != DSPMAX_DEM_OFF) ? (1u << g_sm_dem) : 0u;
 
-    pio_enable_sm_multi_mask_in_sync(g_dac_pio, mask_pio0, mask_pio1, mask_pio2);
+    const uint32_t irq = save_and_disable_interrupts();
+    if (g_audio_dma.guard.fault == TX_OK)
+        pio_enable_sm_multi_mask_in_sync(g_dac_pio, mask_pio0, mask_pio1, mask_pio2);
+    restore_interrupts(irq);
 }
 
 static void apply_dac_and_dma_reconfig_stopped(bool switch_tcxo) {
@@ -1061,11 +1085,12 @@ void audio_engine_init(const dspmax_runtime_config_t *initial_cfg) {
         g_cfg.osr_factor != DSPMAX_OSR_16X) {
         g_cfg.osr_factor = DSPMAX_OSR_8X;
     }
+    if ((unsigned)g_cfg.dac_mode >= DSPMAX_DAC_MODE_COUNT) g_cfg.dac_mode = fallback.dac_mode;
     const uint8_t max_bits = dac_mode_default_bits(g_cfg.dac_mode);
     if (g_cfg.output_bits < 14u || g_cfg.output_bits > max_bits) {
         g_cfg.output_bits = max_bits;
     }
-    if (g_cfg.shaper_order > DSPMAX_SHAPER_2ND) {
+    if (g_cfg.shaper_order > DSPMAX_SHAPER_5TH) {
         g_cfg.shaper_order = DSPMAX_SHAPER_1ST;
     }
     g_user_dither_pref = g_cfg.dither_enabled;
@@ -1175,7 +1200,7 @@ void audio_engine_init(const dspmax_runtime_config_t *initial_cfg) {
 
     pio_sm_set_enabled(g_rx_pio, g_sm_i2s_in, true);
 
-    audio_dma_start_tx(&g_audio_dma, audio_tx_block_fill_cb);
+    audio_dma_start_tx(&g_audio_dma, audio_tx_block_fill_cb, relay_drop);
     enable_all_pios_in_sync(g_cfg.dac_mode);
 }
 
@@ -1223,14 +1248,15 @@ void audio_engine_set_filter(dspmax_filter_mode_t mode) {
 }
 
 void audio_engine_set_dac_mode(dspmax_dac_mode_t mode) {
+    if ((unsigned)mode >= DSPMAX_DAC_MODE_COUNT) return;
     relay_drop();
     const bool prev_mute = g_muted;
     g_muted = true;
     sleep_ms(16);
 
     audio_dma_stop_tx(&g_audio_dma);
+    g_cfg.output_bits = dac_bits_after_switch(mode, &g_cfg, dac_mode_default_bits(mode));
     g_cfg.dac_mode    = mode;
-    g_cfg.output_bits = dac_mode_default_bits(mode);
     const uint8_t max_osr = audio_engine_max_osr_for(mode, g_cfg.sample_rate_hz);
     if (g_cfg.osr_factor > max_osr) {
         g_cfg.osr_factor = max_osr;
@@ -1593,6 +1619,34 @@ bool audio_engine_flash_guard(bool begin) {
     }
 }
 
+// All reconfiguration runs on core 0 outside the DMA IRQ. A locked fault
+// keeps the relay open until an explicit TX reconfiguration succeeds.
+static bool supervise_tx(void) {
+    static tx_recovery_t recovery;
+    if (g_flash_busy) return false;
+    const tx_fault_t fault = audio_dma_poll_tx(&g_audio_dma);
+    if (fault == TX_OK) {
+        (void)tx_allow_restart(&recovery, TX_OK, timer_hw->timerawl);
+        return true;
+    }
+    if (recovery.locked || rt02_pending(&g_right_job)) return false;
+
+    relay_drop();
+    audio_dma_stop_tx(&g_audio_dma);
+    if (!tx_allow_restart(&recovery, fault, timer_hw->timerawl)) {
+        event_log_push(EVT_ERR, EVT_TX_LOCKED, fault);
+        return false;
+    }
+
+    event_log_push(EVT_WARN, EVT_TX_RESTART, fault);
+    const bool muted = g_muted;
+    g_muted = true;
+    g_reset_input = true; // Reset both channel histories and ramp up from zero.
+    apply_dac_and_dma_reconfig_stopped(false);
+    g_muted = muted;
+    return false;
+}
+
 /* Supervisor: CPU-Last, Relais-Freigabe + Laufzeit-Events (nicht-zeitkritisch, Core 0 / main) */
 void audio_engine_poll_supervisor(void) {
     /* 0. DSP-CPU-Last alle 250 ms aus IRQ-Busy-Zeit berechnen */
@@ -1612,6 +1666,7 @@ void audio_engine_poll_supervisor(void) {
         perf_diag_roll_window();
     }
 
+    if (!supervise_tx()) return;
     const bool siggen_on = (g_cfg.input_source == DSPMAX_INPUT_SIGGEN) &&
                            (g_siggen.cfg.wave != SIGGEN_WAVE_OFF);
     const bool is_i2s    = (g_cfg.input_source == DSPMAX_INPUT_I2S_SLAVE);
@@ -1665,7 +1720,7 @@ void audio_engine_poll_supervisor(void) {
     }
     if (!g_relay_on && time_reached(g_sig_ok_since)) {
         uint32_t irq = save_and_disable_interrupts();
-        if (!g_sig_ok_prev || (!siggen_on && !g_rx_locked)) {
+        if (g_audio_dma.guard.fault != TX_OK || !g_sig_ok_prev || (!siggen_on && !g_rx_locked)) {
             restore_interrupts(irq);
             return;
         }
@@ -1815,8 +1870,12 @@ void audio_engine_set_siggen_freq(float freq_hz) {
 }
 
 void audio_engine_set_siggen_level_db(float level_dbfs) {
+    // pow() can exceed the remaining FIFO time. Compute outside the IRQ mask.
+    siggen_t pending = {0};
+    siggen_set_level_db(&pending, level_dbfs);
     uint32_t save = save_and_disable_interrupts();
-    siggen_set_level_db(&g_siggen, level_dbfs);
+    g_siggen.cfg.level_dbfs = pending.cfg.level_dbfs;
+    g_siggen.amp_linear = pending.amp_linear;
     restore_interrupts(save);
 }
 
@@ -1925,6 +1984,16 @@ void audio_engine_read_out_peaks_dbfs(float *out_left_db, float *out_right_db) {
     peaks_u31_to_dbfs(pk_l, pk_r, out_left_db, out_right_db);
 }
 
+uint32_t audio_engine_get_menu_hold_ms(void) {
+    return 100u * g_cfg.menu_hold_100ms;
+}
+
+void audio_engine_set_menu_hold_100ms(uint8_t ticks) {
+    if (ticks >= DSPMAX_MENU_HOLD_MIN_100MS && ticks <= DSPMAX_MENU_HOLD_MAX_100MS) {
+        g_cfg.menu_hold_100ms = ticks;
+    }
+}
+
 void audio_engine_set_display(uint8_t brightness, uint16_t dim_timeout_s, bool burnin_prot) {
     if (brightness < 10u)  brightness = 10u;
     if (brightness > 100u) brightness = 100u;
@@ -1997,10 +2066,17 @@ void audio_engine_read_fft_samples(int16_t *out_256) {
     if (!out_256) {
         return;
     }
-    const uint32_t wr = g_fft_wr_idx;
-    for (uint32_t i = 0u; i < 256u; ++i) {
-        const uint32_t idx = (wr + i) & 255u;
-        out_256[i] = (int16_t)(((int32_t)g_fft_ring_l[idx] + (int32_t)g_fft_ring_r[idx]) >> 1);
+    for (uint32_t attempt = 0u; attempt < 4u; ++attempt) {
+        const uint32_t wr = g_fft_wr_idx;
+        __dmb();
+        for (uint32_t i = 0u; i < 256u; ++i) {
+            const uint32_t idx = (wr + i) & 255u;
+            out_256[i] = (int16_t)(((int32_t)g_fft_ring_l[idx] + (int32_t)g_fft_ring_r[idx]) >> 1);
+        }
+        __dmb();
+        if (g_fft_wr_idx == wr) {
+            break;
+        }
     }
 }
 
@@ -2008,11 +2084,18 @@ void audio_engine_read_fft_stereo(int16_t *out_l_256, int16_t *out_r_256) {
     if (!out_l_256 || !out_r_256) {
         return;
     }
-    const uint32_t wr = g_fft_wr_idx;
-    for (uint32_t i = 0u; i < 256u; ++i) {
-        const uint32_t idx = (wr + i) & 255u;
-        out_l_256[i] = g_fft_ring_l[idx];
-        out_r_256[i] = g_fft_ring_r[idx];
+    for (uint32_t attempt = 0u; attempt < 4u; ++attempt) {
+        const uint32_t wr = g_fft_wr_idx;
+        __dmb();
+        for (uint32_t i = 0u; i < 256u; ++i) {
+            const uint32_t idx = (wr + i) & 255u;
+            out_l_256[i] = g_fft_ring_l[idx];
+            out_r_256[i] = g_fft_ring_r[idx];
+        }
+        __dmb();
+        if (g_fft_wr_idx == wr) {
+            break;
+        }
     }
 }
 
@@ -2020,10 +2103,17 @@ void audio_engine_read_out_fft_stereo(int16_t *out_l_256, int16_t *out_r_256) {
     if (!out_l_256 || !out_r_256) {
         return;
     }
-    const uint32_t wr = g_out_fft_wr_idx;
-    for (uint32_t i = 0u; i < 256u; ++i) {
-        const uint32_t idx = (wr + i) & 255u;
-        out_l_256[i] = g_out_fft_ring_l[idx];
-        out_r_256[i] = g_out_fft_ring_r[idx];
+    for (uint32_t attempt = 0u; attempt < 4u; ++attempt) {
+        const uint32_t wr = g_out_fft_wr_idx;
+        __dmb();
+        for (uint32_t i = 0u; i < 256u; ++i) {
+            const uint32_t idx = (wr + i) & 255u;
+            out_l_256[i] = g_out_fft_ring_l[idx];
+            out_r_256[i] = g_out_fft_ring_r[idx];
+        }
+        __dmb();
+        if (g_out_fft_wr_idx == wr) {
+            break;
+        }
     }
 }
