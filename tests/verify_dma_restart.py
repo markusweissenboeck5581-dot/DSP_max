@@ -23,6 +23,8 @@ static struct { struct { unsigned al1_ctrl; } ch[16]; } regs;
 #define hw_clear_bits(p,m) (*(p)&=~(m))
 enum { DMA_IRQ_0 = 0 };
 static rt02_tx_t g_tx;
+static struct { unsigned irq; } queue={9};
+static bool producer_cleared;
 static bool enabled = true, reconfig, cleared, barrier;
 static unsigned cleaned;
 static void perf_diag_set_reconfig(bool b) { reconfig = b; }
@@ -38,7 +40,8 @@ static void dma_channel_cleanup(unsigned ch) {
     cleaned |= 1u << ch;
 }
 static void irq_clear(unsigned irq) {
-    assert(irq == DMA_IRQ_0 && !enabled);
+    if (irq==queue.irq) { assert(!enabled && !cleaned); producer_cleared=true; return; }
+    assert(irq == DMA_IRQ_0 && !enabled && producer_cleared);
     assert(cleaned == ((1u << 3) | (1u << 5) | (1u << 8) | (1u << 12)));
     cleared = true;
 }
@@ -53,6 +56,7 @@ int main(void) {
     audio_dma_t dma = {{3, 5}, {8, 12}};
     for (unsigned n = 0; n < 1000; ++n) {
         cleaned = 0;
+        producer_cleared=false;
         reconfig = cleared = barrier = false;
         for (unsigned i=0;i<16;i++) regs.ch[i].al1_ctrl=3;
         audio_dma_stop_tx(&dma);

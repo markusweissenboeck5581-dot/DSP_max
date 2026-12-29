@@ -68,6 +68,11 @@ void dspmax_filter_set_deemph_state(bool auto_detected, uint32_t out_fs_hz) {
 }
 
 /* --- Q2.30 Echtzeit-Koeffizientenspeicher (1-Takt Cortex-M33 SMLAL, 64-Bit Akkumulator) --- */
+// 4x at 176.4/192 kHz has a substantially wider transition band
+// above the audio band than 4x at 44.1 kHz.
+enum { HR_REF=55, HR_LEGACY=47, HR_MIN=40, HR_S2=23 };
+_Alignas(8) static int32_t hr_ref[FIR_HB_HIST(HR_REF)], hr_legacy[FIR_HB_HIST(HR_LEGACY)];
+_Alignas(8) static int32_t hr_even[HR_MIN/2], hr_odd[HR_MIN/2], hr_s2[FIR_HB_HIST(HR_S2)];
 _Alignas(8) static int32_t g_ref8[FIR_S1_HIST];
 _Alignas(8) static int32_t g_audio8_even[FIR_AUDIO_8X_TAPS / 2u];
 _Alignas(8) static int32_t g_audio8_odd[FIR_AUDIO_8X_TAPS / 2u];
@@ -313,6 +318,17 @@ void dspmax_filter_design_init(void) {
     _Static_assert(FIR_AUDIO_8X_TAPS >= FIR_S1_HIST, "half-band scratch");
     _Static_assert(FIR_AUDIO_8X_TAPS / 2u <= FIR_S1_HIST, "polyphase history");
     _Static_assert(FIR_AUDIO_8X_TAPS >= FIR_S2_HIST && FIR_AUDIO_8X_TAPS >= FIR_S3_HIST, "s2/s3 scratch");
+
+    design_halfband(scratch, HR_REF, 17.0, &hb);
+    convert_to_q30(scratch, hr_ref, hb.len);
+    design_halfband(scratch, HR_LEGACY, 12.4, &hb);
+    convert_to_q30(scratch, hr_legacy, hb.len);
+    design_halfband(scratch, HR_S2, 14.0, &hb);
+    convert_to_q30(scratch, hr_s2, hb.len);
+    design_cepstrum_phase(HR_MIN, 0.240, 12.0, 1.0, 0u,
+                          scratch, scratch+HR_MIN/2, &mp);
+    convert_to_q30(mp.e0, hr_even, mp.len);
+    convert_to_q30(mp.e1, hr_odd, mp.len);
 
     design_halfband(scratch, FIR_REF_8X_TAPS, 17.0, &hb);
     convert_to_q30(scratch, g_ref8, hb.len);
@@ -727,6 +743,58 @@ static inline int32_t __not_in_flash_func(finalize_osr_sample)(dspmax_channel_st
 #define BRANCH_LEN(a) (sizeof(a) / sizeof((a)[0]))
 #define HB_PARAMS(a) (a), BRANCH_LEN(a), (BRANCH_LEN(a) / 2u - 1u)
 
+// At 192 kHz amortize the setup and shaper dispatch across the block.
+// FIR, gain/de-emphasis and error feedback have independent histories.
+// Each still runs in chronological order with the original rounding.
+void __not_in_flash_func(dspmax_process_hr4)(
+                                   dspmax_channel_state_t *ch, const int32_t *in, unsigned frames,
+                                   const dspmax_runtime_config_t *cfg, int32_t gain,
+                                   int32_t alpha, int32_t *out) {
+    for (unsigned f=0; f<frames; ++f) {
+        int32_t x=in[f] >> 2;
+        if (cfg->dc_blocker) x=apply_dc_blocker_q29(ch,x);
+        hb_push(ch->s1,&ch->s1_pos,FIR_S1_HIST,x);
+        int32_t s[2];
+        if (cfg->filter_mode==DSPMAX_FILTER_MIN_SHARP)
+            poly2_interp2(ch->s1,ch->s1_pos,hr_even,hr_odd,HR_MIN/2,s,s+1);
+        else if (cfg->filter_mode==DSPMAX_FILTER_LEGACY)
+            hb_interp2(ch->s1,ch->s1_pos,HB_PARAMS(hr_legacy),s,s+1);
+        else
+            hb_interp2(ch->s1,ch->s1_pos,HB_PARAMS(hr_ref),s,s+1);
+        for (unsigned i=0; i<2; ++i) {
+            hb_push(ch->s2,&ch->s2_pos,FIR_S2_HIST,s[i]);
+            int32_t *y=out+4*f+2*i;
+            hb_interp2_wide(ch->s2,ch->s2_pos,HB_PARAMS(hr_s2),y,y+1);
+        }
+    }
+    const unsigned n=frames*4;
+    const bool de=cfg->deemph_mode==DSPMAX_DEEMPH_ON ||
+                  (cfg->deemph_mode==DSPMAX_DEEMPH_AUTO && g_deemph_auto_flag);
+    const int32_t b0=g_deemph_b0_q30, b1=g_deemph_b1_q30, a1=g_deemph_a1_q30;
+    for (unsigned i=0;i<n;++i)
+        out[i]=prepare_output(ch,out[i],de,b0,b1,a1,cfg->invert_phase,gain,alpha);
+
+    uint8_t bits, order;
+    int32_t fs_i, scale;
+    bool dither;
+    prepare_quant_params(cfg->output_bits,cfg->dither_enabled,cfg->shaper_order,4,
+                         &bits,&dither,&order,&fs_i,&scale);
+    // Both supported output rates use tier 0. TPDF is mandatory at orders 2..5.
+#define HR_QUANT(k,d) do { \
+    for (unsigned i=0;i<n;++i) \
+        out[i]=quantize_dither_core(ch,out[i],bits,(d),(k),0,fs_i,scale); \
+} while (0)
+    switch (order) {
+        case 0: HR_QUANT(0,dither); break;
+        case 1: HR_QUANT(1,dither); break;
+        case 2: HR_QUANT(2,true); break;
+        case 3: HR_QUANT(3,true); break;
+        case 4: HR_QUANT(4,true); break;
+        default: HR_QUANT(5,true); break;
+    }
+#undef HR_QUANT
+}
+
 static void __attribute__((noinline, noclone)) __not_in_flash_func(process_sample_impl)(
                                     dspmax_channel_state_t *ch, int32_t in_sample_32,
                                     const dspmax_runtime_config_t *cfg,
@@ -772,6 +840,7 @@ static void __attribute__((noinline, noclone)) __not_in_flash_func(process_sampl
     int32_t s1[2];
     hb_push(ch->s1, &ch->s1_pos, FIR_S1_HIST, x_q29);
 
+    const bool high_rate = osr == DSPMAX_OSR_4X && cfg->sample_rate_hz >= 176400u;
     switch (cfg->filter_mode) {
 #ifdef DSPMAX_TEST_LEGACY_FIR
         case DSPMAX_FILTER_SLOW:
@@ -791,14 +860,18 @@ static void __attribute__((noinline, noclone)) __not_in_flash_func(process_sampl
             break;
 #endif
         case DSPMAX_FILTER_MIN_SHARP:
-            if (osr >= DSPMAX_OSR_8X)
+            if (high_rate)
+                poly2_interp2(ch->s1, ch->s1_pos, hr_even, hr_odd, HR_MIN/2, &s1[0], &s1[1]);
+            else if (osr >= DSPMAX_OSR_8X)
                 poly2_interp2(ch->s1, ch->s1_pos, g_audio8_even, g_audio8_odd,
                               BRANCH_LEN(g_audio8_even), &s1[0], &s1[1]);
             else
                 poly2_interp2(ch->s1, ch->s1_pos, g_q0_min_sharp, g_q1_min_sharp, BRANCH_LEN(g_q0_min_sharp), &s1[0], &s1[1]);
             break;
         case DSPMAX_FILTER_LEGACY:
-            if (cfg->dac_mode == DSPMAX_DAC_TDA1540 || cfg->dac_mode == DSPMAX_DAC_TDA1540_BAL) {
+            if (high_rate) {
+                hb_interp2(ch->s1, ch->s1_pos, HB_PARAMS(hr_legacy), &s1[0], &s1[1]);
+            } else if (cfg->dac_mode == DSPMAX_DAC_TDA1540 || cfg->dac_mode == DSPMAX_DAC_TDA1540_BAL) {
                 hb_interp2(ch->s1, ch->s1_pos, HB_PARAMS(g_q_leg_7030), &s1[0], &s1[1]);
             } else if (cfg->dac_mode == DSPMAX_DAC_TDA1541_SIM ||
                        cfg->dac_mode == DSPMAX_DAC_TDA1541_SIM_BAL ||
@@ -810,7 +883,9 @@ static void __attribute__((noinline, noclone)) __not_in_flash_func(process_sampl
             break;
         case DSPMAX_FILTER_SHARP:
         default:
-            if (osr >= DSPMAX_OSR_4X)
+            if (high_rate)
+                hb_interp2(ch->s1, ch->s1_pos, HB_PARAMS(hr_ref), &s1[0], &s1[1]);
+            else if (osr >= DSPMAX_OSR_4X)
                 hb_interp2(ch->s1, ch->s1_pos, HB_PARAMS(g_ref8), &s1[0], &s1[1]);
             else
                 hb_interp2(ch->s1, ch->s1_pos, HB_PARAMS(g_q_s1_sharp), &s1[0], &s1[1]);
@@ -831,7 +906,10 @@ static void __attribute__((noinline, noclone)) __not_in_flash_func(process_sampl
     int32_t s2[4];
     for (uint32_t i = 0u; i < 2u; ++i) {
         hb_push(ch->s2, &ch->s2_pos, FIR_S2_HIST, s1[i]);
-        hb_interp2_wide(ch->s2, ch->s2_pos, HB_PARAMS(g_q_s2),
+        if (high_rate)
+            hb_interp2_wide(ch->s2, ch->s2_pos, HB_PARAMS(hr_s2), &s2[2*i], &s2[2*i+1]);
+        else
+            hb_interp2_wide(ch->s2, ch->s2_pos, HB_PARAMS(g_q_s2),
                         &s2[2u * i], &s2[2u * i + 1u]);
     }
 
@@ -928,4 +1006,12 @@ float dspmax_filter_group_delay_samples(dspmax_filter_mode_t mode, uint8_t osr_f
     if (osr_factor >= DSPMAX_OSR_8X)  delay += (FIR_S3_TAPS - 1u) / 16.0f;
     if (osr_factor >= DSPMAX_OSR_16X) delay += (FIR_S4_TAPS - 1u) / 32.0f;
     return delay;
+}
+
+float dspmax_rate_delay(dspmax_filter_mode_t mode, uint8_t osr, uint32_t rate) {
+    if (osr != DSPMAX_OSR_4X || rate < 176400u || mode == DSPMAX_FILTER_NOS)
+        return dspmax_filter_group_delay_samples(mode, osr);
+    const float s1 = mode == DSPMAX_FILTER_MIN_SHARP ? 2.0f :
+                     ((mode == DSPMAX_FILTER_LEGACY ? HR_LEGACY : HR_REF) - 1) / 4.0f;
+    return s1 + (HR_S2 - 1) / 8.0f;
 }

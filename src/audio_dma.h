@@ -12,8 +12,7 @@
 #include "rx_ring.h"
 #include "tx_guard.h"
 
-/* TX-Block: maximal 128 Worte (32 OSR-Samples x 128 Bit / 32 bei 8x I2S_32_BAL).
- * Bei I2S_16_BAL / I2S_32: max. 64 Worte; BurrBrown_24: 48 Worte; 16-Bit-Modi: 32 Worte. */
+/* Worst case storage, actual transfers use format-specific packed sizes. */
 #define AUDIO_DMA_TX_MAX_WORDS      ((DSPMAX_MAX_OSR_SAMPLES * 128u) / 32u)
 
 /* Callback im DMA-Interrupt: fuellt `block_words` Worte im freien TX-Puffer */
@@ -33,8 +32,13 @@ typedef struct {
     volatile uint32_t late_refills; /* Peer completed before return link was safely armed */
     tx_guard_t guard;
     uint32_t tx_buf[2][AUDIO_DMA_TX_MAX_WORDS];
+    tx_trace_t trace;
 } audio_dma_t;
 
+void audio_dma_overload(audio_dma_t *dma);
+void audio_dma_set_queue(unsigned slots, const uint32_t *silence);
+uint32_t audio_dma_queue_low(void);
+uint32_t audio_dma_queue_misses(void);
 void     audio_dma_init(audio_dma_t *dma,
                         PIO rx_pio, uint sm_i2s_in,
                         PIO tx_pio, uint sm_dac_out, uint sm_dac_inv,

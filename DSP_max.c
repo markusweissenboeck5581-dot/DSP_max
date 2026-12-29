@@ -214,6 +214,7 @@ volatile uint32_t lab_request;
 volatile uint32_t lab_result[20];
 perf_diag_state_t lab_perf;
 
+#include "src/lab_matrix.h"
 static void lab_poll(void) {
     static uint32_t start;
     static unsigned phase;
@@ -221,6 +222,10 @@ static void lab_poll(void) {
     static siggen_config_t gen;
     static dspmax_runtime_config_t saved;
     static audio_engine_status_t before;
+    if (matrix_phase || (!phase && lab_request==0x44535039u)) {
+        matrix_poll();
+        return;
+    }
     uint32_t now = time_us_32();
     if (!phase) {
         const uint32_t request = lab_request;

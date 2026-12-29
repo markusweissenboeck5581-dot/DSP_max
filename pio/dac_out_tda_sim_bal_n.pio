@@ -18,7 +18,7 @@
 latch_loop:
     jmp x-- latch_loop                  ; (Y + 1) Takte (synchron zu LE=1 auf SM0)
     mov x, isr                          ; 1 Takt  (synchron zu LE=1 auf SM0)
-bitloop:
+public bitloop:
     out pins, 2                         ; 1 Takt: !DATA_L/!DATA_R anlegen
     jmp x-- bitloop                     ; 1 Takt (synchron zu BCK=1 auf SM0)
     out pins, 2                         ; 1 Takt: letztes Bit (LSB)
@@ -46,11 +46,16 @@ static inline void dac_out_bal_n_program_init(PIO pio, uint sm, uint offset,
     float div = (float)clock_get_hz(clk_sys) / ((float)total_cycles * (float)osr_fs_hz);
     sm_config_set_clkdiv(&c, div);
 
-    if (pio_sm_init(pio, sm, offset, &c) != PICO_OK) panic("PIO init failed: dac_out_tda_sim_bal_n");
+    uint entry = offset;
+    if (!latch_cycles) {
+        entry += dac_out_tda_sim_bal_n_offset_bitloop;
+        sm_config_set_wrap(&c, entry, offset + dac_out_tda_sim_bal_n_wrap);
+    }
+    if (pio_sm_init(pio, sm, entry, &c) != PICO_OK) panic("PIO init failed: dac_out_tda_sim_bal_n");
 
     pio_sm_exec(pio, sm, pio_encode_set(pio_x, (uint)(bits - 2u)));
     pio_sm_exec(pio, sm, pio_encode_mov(pio_isr, pio_x));
-    pio_sm_exec(pio, sm, pio_encode_set(pio_y, (uint)(latch_cycles - 2u)));
+    pio_sm_exec(pio, sm, pio_encode_set(pio_y, latch_cycles ? latch_cycles - 2u : bits - 2u));
     pio_sm_exec(pio, sm, pio_encode_mov(pio_x, pio_y));
 }
 

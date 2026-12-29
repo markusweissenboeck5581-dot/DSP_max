@@ -150,3 +150,22 @@ Folgende Architektur- und Taktparameter dürfen **ohne ausdrückliche Freigabe**
   - Standardmodus ASYNC, RX-FIFO-Zieltiefe standardmäßig 64 Stereo-Frames.
   - Dreistufiges FIR-Oversampling mit Q3.29-Signalen, Q2.30-Koeffizienten und 64-Bit-FIR-Akkumulatoren, Lautstärkeregelung Q0.31 und Noise-Shaping Q32.32.
 - Während zeitkritischer Benchmarks keine permanente SWD-Speicherabfrage. Beide Kerne frei laufen lassen. Register- und SRAM-Diagnosen zeitlich von der Messung trennen.
+
+---
+
+## 11. GUI-Benutzbarkeit, Sinnhaftigkeit & automatisierte Rendering-Prüfung
+
+Für alle Änderungen an Menüs, Display-Layouts, Bedienlogik (`src/ui_menu.c`, `src/dac_format.h`, `src/rotary_encoder.c`, `src/ssd1322.c`, `src/ssd1309.c`) gelten zusätzlich folgende verbindliche Regeln:
+
+- **Sinnhaftigkeits- & UX-Prüfung (vor jeder UI-Änderung):**
+  - **Alltags-Priorität:** Häufige Hör-Funktionen stehen im Hauptmenü oben (möglichst in den ersten 5 Zeilen ohne Scrollen), einmalige Hardware-Setups in der Mitte, Diagnose und Info unten.
+  - **Kontextabhängige Sichtbarkeit:** Hardware-spezifische Optionen (z. B. `DEM Clock` nur bei TDA1541/TDA1541A, `BCK` nur bei PCM1702/PCM1704, OSR-Limits je DAC) werden nur dort angezeigt, wo sie für die aktive Konfiguration tatsächlich wirksam sind.
+  - **Konsistente Ein-Knopf-Bedienung:** Jede Ebene muss eindeutig und ohne Sackgasse per Drehen, Kurzdruck (Auswahl/Bestätigen) und Langdruck (Zurück/Abbrechen) bedienbar sein; keine unbeabsichtigten Redundanzen.
+  - **Platz- & Lesbarkeitsbudget:** Alle Texte, Einheiten und Skalen müssen auf **SSD1309 (`128×64`)** und **SSD1322 (`256×64`)** ohne sinnentstellendes Abschneiden und ohne Pixel-Überlappungen lesbar bleiben.
+- **Pflicht zur automatisierten Rendered-Text-Prüfung (Host-Tests):**
+  - UI-Änderungen gelten erst als validiert, wenn `tests/verify_encoder_menu.py` (und bei Spektrum-/Header-Änderungen `tests/verify_spectrum_display.py` / `tests/verify_temperature_header.py`) den **tatsächlich gerenderten Text (`oled_draw_str` / `oled_text`)** für beide Display-Größen prüft:
+    - Kein leerer Text, kein `(null)`, keine Pixel-Kollisionen.
+    - Lange Auswahllisten (z. B. `DAC Type`) rendern jeden Eintrag sichtbar und markieren den aktiven Zustand mit `*`.
+    - Dynamische Menüs (z. B. `DAC Options`) werden über die relevanten DAC-Profile (`Manual`, `PCM1704`, `TDA1541A`, `TDA1540` usw.) auf korrektes Ein- und Ausblenden geprüft.
+- **Dokumentation im Abschlussbericht (Abschnitt 7):**
+  - Bei UI-Änderungen werden die automatisiert geprüften GUI-Szenarien kurz aufgeführt — weiterhin strikt getrennt von der haptischen und optischen Sichtprüfung am realen OLED.

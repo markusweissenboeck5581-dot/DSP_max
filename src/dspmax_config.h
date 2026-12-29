@@ -151,8 +151,8 @@ static inline uint32_t dspmax_period_44_q8(uint32_t sys_hz) {
  *   4x OSR: 4 Input-Frames -> 16 OSR-Samples (24/20/18/16/14 Worte)
  *   2x OSR: 4 Input-Frames ->  8 OSR-Samples (12/10/ 9/ 8/ 7 Worte)
  *   1x OSR: 8 Input-Frames ->  8 OSR-Samples (12/10/ 9/ 8/ 7 Worte) */
-#define DSPMAX_MAX_INPUT_FRAMES     8u
-#define DSPMAX_MAX_OSR_SAMPLES      32u
+#define DSPMAX_MAX_INPUT_FRAMES     16u
+#define DSPMAX_MAX_OSR_SAMPLES      256u
 
 /* --- Soft-VCXO PI Controller Limits --- */
 #define DSPMAX_VCXO_MAX_PPM         1000.0f
@@ -183,7 +183,7 @@ typedef enum {
     DSPMAX_DAC_BURRBROWN_20_BAL= 7,  /* [8]  20-Bit Right-Justified Balanced (4x PCM1702/63) */
     DSPMAX_DAC_BURRBROWN_18    = 8,  /* [9]  18-Bit Right-Justified (AD1865 / PCM1701) */
     DSPMAX_DAC_BURRBROWN_18_BAL= 9,  /* [10] 18-Bit Right-Justified Balanced (4x AD1865) */
-    DSPMAX_DAC_BURRBROWN_16    = 10, /* [11] 16-Bit Right-Justified (PCM56 / PCM58) */
+    DSPMAX_DAC_BURRBROWN_16    = 10, /* [11] 16-Bit Right-Justified (PCM56) */
     DSPMAX_DAC_BURRBROWN_16_BAL= 11, /* [12] 16-Bit Right-Justified Balanced (4x PCM56/58) */
     DSPMAX_DAC_TDA1541_SIM     = 12, /* [13] TDA1541/A 16-Bit Simultaneous (Offset Binary) */
     DSPMAX_DAC_TDA1541_SIM_BAL = 13, /* [14] TDA1541/A 16-Bit Dual-Mono Balanced (DATA & !DATA) */
@@ -293,7 +293,7 @@ typedef struct {
     uint8_t               osr_factor;     /* 1, 2, 4, 8 oder 16 */
     uint8_t               output_bits;    /* 24, 20, 18, 16, oder 14 */
     bool                  dither_enabled; /* TPDF Dither ein/aus */
-    uint8_t               shaper_order;   /* 0 = OFF, 1 = 1st-Order, 2 = 2nd-Order */
+    uint8_t               shaper_order;   /* 0 = off, 1..5 = order, bypass at 1x */
     dspmax_hdcd_mode_t    hdcd_mode;      /* HDCD-Decoder (OFF / AUTO pegelangepasst / PMD100) */
     bool                  slew_limit;     /* false = OFF (FAST/12mA), true = LIM (SLOW 2/4mA) */
     dspmax_dem_mode_t     dem_mode;       /* Dual-DEM-Takt (OFF, 1/8 .. 3x Fs) */
@@ -302,7 +302,9 @@ typedef struct {
     dspmax_clk_mode_t     clk_mode;       /* ASYNC (Soft-VCXO) vs. SYNC (fester Ganzzahl-Teiler) */
     dspmax_vcxo_bw_t      vcxo_bw;        /* Soft-VCXO PI-Regelbandbreite (SLOW/NORMAL/FAST) */
     bool                  mclk_out_enabled; /* MCLK-Ausgang auf GPIO 13 ein/aus */
-    uint16_t              fifo_target_frames; /* 64, 128, 256, 1024 oder 2048 Stereo-Frames */
+    uint8_t               dac_profile : 6; /* V4: former ARM padding byte */
+    uint8_t               dac_bck : 2;
+    uint16_t              fifo_target_frames; /* Requested manual RX target before latency cap */
     bool                  auto_fs;        /* Automatische Eingangsfamilien-/Samplerate-Erkennung */
     uint8_t               volume_step;    /* 0 (Mute) .. 100 (Max) */
     dspmax_vol_curve_t    vol_curve;      /* Volume taper curve (Perc / Log / Lin) */
@@ -320,6 +322,7 @@ typedef struct {
     int8_t                balance_half_db;    /* L/R Balance: -6..+6 (-3.0 .. +3.0 dB) */
     bool                  dc_blocker;         /* Schaltbarer 3 Hz DC-Blocker vor FIR */
     bool                  crossfeed;          /* Bauer/Meier Kopfhoerer-Crossfeed */
+    uint8_t               latency_profile; /* 0 manual, 1..4 automatic */
 } dspmax_runtime_config_t;
 
 #define DSPMAX_MENU_HOLD_MIN_100MS      3u

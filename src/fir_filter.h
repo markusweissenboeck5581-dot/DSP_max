@@ -92,6 +92,12 @@ void dspmax_process_sample_profiled(dspmax_channel_state_t *ch, int32_t in_sampl
                                     int32_t *out_samples, uint32_t marks[7], uint32_t (*stamp)(void));
 
 /* Delay in input frames. Minimum phase uses an impulse-peak estimate. */
+/* Both cores, 176.4/192 kHz 4x FIR only. Output capacity is 4 * frames. */
+void dspmax_process_hr4(dspmax_channel_state_t *ch, const int32_t *in, unsigned frames,
+                                   const dspmax_runtime_config_t *cfg, int32_t gain,
+                                   int32_t alpha, int32_t *out);
+
+float   dspmax_rate_delay(dspmax_filter_mode_t mode, uint8_t osr, uint32_t rate);
 float   dspmax_filter_group_delay_samples(dspmax_filter_mode_t mode, uint8_t osr_factor);
 
 /* Q3.29 [-1, +1) -> Ziel-Wortbreite (TPDF + 0./1./2.-Ordnung-Noise-Shaping, 64-Bit Q32.32) */

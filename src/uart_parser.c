@@ -27,6 +27,7 @@
 
 #include "uart_parser.h"
 #include "filter_profiles.h"
+#include "dac_format.h"
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -286,18 +287,18 @@ static void parse_line(const char *line, uart_cmd_t *cmd) {
         { "i2s_16_bal",        DSPMAX_DAC_I2S_16_BAL      }, { "i2s16_bal",      DSPMAX_DAC_I2S_16_BAL      }, { "i2s_bal",   DSPMAX_DAC_I2S_16_BAL },
         { "i2s_32",            DSPMAX_DAC_I2S_32          }, { "i2s32",          DSPMAX_DAC_I2S_32          }, { "i2s",       DSPMAX_DAC_I2S_32     },
         { "i2s_32_bal",        DSPMAX_DAC_I2S_32_BAL      }, { "i2s32_bal",      DSPMAX_DAC_I2S_32_BAL      },
-        { "burrbrown_24",      DSPMAX_DAC_BURRBROWN_24    }, { "bb24",           DSPMAX_DAC_BURRBROWN_24    }, { "pcm1704",   DSPMAX_DAC_BURRBROWN_24 },
+        { "burrbrown_24",      DSPMAX_DAC_BURRBROWN_24    }, { "bb24",           DSPMAX_DAC_BURRBROWN_24    },
         { "burrbrown_24_bal",  DSPMAX_DAC_BURRBROWN_24_BAL}, { "bb24_bal",       DSPMAX_DAC_BURRBROWN_24_BAL},
-        { "burrbrown_20",      DSPMAX_DAC_BURRBROWN_20    }, { "bb20",           DSPMAX_DAC_BURRBROWN_20    }, { "pcm1702",   DSPMAX_DAC_BURRBROWN_20 },
+        { "burrbrown_20",      DSPMAX_DAC_BURRBROWN_20    }, { "bb20",           DSPMAX_DAC_BURRBROWN_20    },
         { "burrbrown_20_bal",  DSPMAX_DAC_BURRBROWN_20_BAL}, { "bb20_bal",       DSPMAX_DAC_BURRBROWN_20_BAL},
-        { "burrbrown_18",      DSPMAX_DAC_BURRBROWN_18    }, { "bb18",           DSPMAX_DAC_BURRBROWN_18    }, { "ad1865",    DSPMAX_DAC_BURRBROWN_18 },
+        { "burrbrown_18",      DSPMAX_DAC_BURRBROWN_18    }, { "bb18",           DSPMAX_DAC_BURRBROWN_18    },
         { "burrbrown_18_bal",  DSPMAX_DAC_BURRBROWN_18_BAL}, { "bb18_bal",       DSPMAX_DAC_BURRBROWN_18_BAL},
-        { "burrbrown_16",      DSPMAX_DAC_BURRBROWN_16    }, { "bb16",           DSPMAX_DAC_BURRBROWN_16    }, { "pcm58",     DSPMAX_DAC_BURRBROWN_16 },
+        { "burrbrown_16",      DSPMAX_DAC_BURRBROWN_16    }, { "bb16",           DSPMAX_DAC_BURRBROWN_16    },
         { "burrbrown_16_bal",  DSPMAX_DAC_BURRBROWN_16_BAL}, { "bb16_bal",       DSPMAX_DAC_BURRBROWN_16_BAL},
         { "tda1541_sim",       DSPMAX_DAC_TDA1541_SIM     },
         { "tda1541_sim_bal",   DSPMAX_DAC_TDA1541_SIM_BAL }, { "tda1541_bal",    DSPMAX_DAC_TDA1541_SIM_BAL }, { "balanced",  DSPMAX_DAC_TDA1541_SIM_BAL },
         { "tda1541_staggered", DSPMAX_DAC_TDA1541_STAG    }, { "sony_staggered", DSPMAX_DAC_TDA1541_STAG    }, { "staggered", DSPMAX_DAC_TDA1541_STAG },
-        { "tda1540",           DSPMAX_DAC_TDA1540         }, { "tda1540_sim",    DSPMAX_DAC_TDA1540         },
+        { "tda1540_sim", DSPMAX_DAC_TDA1540 },
         { "tda1540_bal",       DSPMAX_DAC_TDA1540_BAL     }, { "tda1540_sim_bal",DSPMAX_DAC_TDA1540_BAL     }
     };
     static const cmd_map_entry_t k_shaper_map[] = {
@@ -382,6 +383,30 @@ static void parse_line(const char *line, uart_cmd_t *cmd) {
         cmd->id      = UART_CMD_SET_OSR;
         cmd->arg.osr = (uint8_t)val;
         return;
+    }
+    if (strcmp(tok1, "dac") == 0) {
+        for (unsigned id = 1; id < DP_COUNT; ++id) {
+            if (strcmp(tok2, dac_profiles[id].token)) continue;
+            const dac_format_t *f = dac_format_for(dac_profiles[id].normal);
+            bool balanced = tok3 && !strcmp(tok3, "bal");
+            const char *clock = balanced ? strtok(NULL, " \t") : tok3;
+            if (clock) {
+                if (!dac_bck_selectable(id) || strtok(NULL, " \t")) {
+                    cmd->id = UART_CMD_UNKNOWN;
+                    return;
+                }
+                if (!strcmp(clock, "continuous")) cmd->dac_bck = BCK_CONTINUOUS;
+                else if (!strcmp(clock, "stopped")) cmd->dac_bck = BCK_STOPPED;
+                else if (strcmp(clock, "auto")) {
+                    cmd->id = UART_CMD_UNKNOWN;
+                    return;
+                }
+            }
+            cmd->id = UART_CMD_SET_DAC;
+            cmd->dac_profile = id;
+            cmd->arg.dac_mode = balanced ? f->balanced : f->normal;
+            return;
+        }
     }
     if (strcmp(tok1, "dac") == 0 &&
         lookup_map(k_dac_map, sizeof(k_dac_map) / sizeof(k_dac_map[0]), tok2, &val)) {
@@ -499,10 +524,18 @@ static void parse_line(const char *line, uart_cmd_t *cmd) {
             cmd->id = UART_CMD_SET_MCLK_OUT;
             return;
         }
+        if (strcmp(tok2, "profile") == 0 && tok3 != NULL) {
+            long p = 0;
+            if (parse_strict_long(tok3, NULL, &p) && p >= 0 && p <= 4) {
+                cmd->id = UART_CMD_PROFILE;
+                cmd->arg.fifo_frames = (uint16_t)p;
+                return;
+            }
+        }
         if (strcmp(tok2, "fifo") == 0 && tok3 != NULL) {
             long f = 0;
             if (parse_strict_long(tok3, NULL, &f) &&
-                (f == 64 || f == 128 || f == 256 || f == 1024 || f == 2048)) {
+                (f == 64 || f == 128 || f == 256 || f == 512 || f == 768 || f == 1024 || f == 2048)) {
                 cmd->id              = UART_CMD_SET_FIFO_TARGET;
                 cmd->arg.fifo_frames = (uint16_t)f;
                 return;
@@ -610,7 +643,9 @@ void uart_parser_print_help(void) {
     printf("                               : Select digital filter profile\n");
     printf("  osr    <8|4|2|1>             : Oversampling factor (8x, 4x, 2x, 1x NOS)\n");
     printf("  dac    <bb24|bb20|bb18|bb16|tda1387|tda1541_sim|tda1541_bal|tda1540|tda1541_staggered>\n");
-    printf("                               : Switch target DAC output format live\n");
+    printf("  dac <type> [bal] [auto|stopped|continuous] (BCK only for PCM1702/1704)\n  Types:");
+    for (unsigned i = 1; i < DP_COUNT; ++i) printf(" %s", dac_profiles[i].token);
+    printf("\n");
     printf("  bits   <14|16|18|20|24>      : Set output word width\n");
     printf("  dither <on|off>              : TPDF dithering on/off\n");
     printf("  shaper <0|1|2>               : Noise shaper (0=OFF, 1=1st, 2=2nd-Order)\n");
@@ -620,7 +655,7 @@ void uart_parser_print_help(void) {
     printf("  fs     <44100|48000|88200|96000|176400|192000> | fs auto <on|off>\n");
     printf("                               : Sample rate + Dual-TCXO family (22.58/24.58 MHz)\n");
     printf("  clk    <async|sync> | clk src <auto|int|ext> | clk bw <slow|normal|fast>\n");
-    printf("         clk mclk <on|off> | clk fifo <64|128|256|1024|2048> | clk rescan\n");
+    printf("         clk mclk <on|off> | clk fifo <64|128|256|512|768|1024|2048> | clk rescan\n         clk profile <0 manual|1 ultra|2 low|3 reference|4 maximum>\n");
     printf("  vol    <0..100|-80..0dB|max|dim|mute> | vol curve <perc|log|lin>\n");
     printf("         vol pot <on|off> | vol filter <steep|med|off> | vol ramp <12|25|50>\n");
     printf("                               : 64-bit volume control, pot filter & taper curve\n");

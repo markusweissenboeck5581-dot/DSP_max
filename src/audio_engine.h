@@ -8,11 +8,16 @@
 #include <stdbool.h>
 #include "dspmax_config.h"
 #include "siggen.h"
+#include "tx_guard.h"
 #include "spdif_decode.h"
 #include "tcxo_ctrl.h"
 
+/* Core 0 foreground, newest first. Copies at most one entry per IRQ mask. */
+unsigned audio_engine_tx_history(tx_observation_t out[TX_TRACE_DEPTH]);
+
 /* Laufzeit-Diagnosedaten der Audio-Engine */
 typedef struct {
+    uint32_t            rx_target, tx_slots, tx_low, tx_misses;
     uint32_t            dma_rx_level;
     uint32_t            dma_rx_capacity;
     uint32_t            dma_rx_underruns;
@@ -48,6 +53,7 @@ void    audio_engine_get_config(dspmax_runtime_config_t *out_cfg);
 void    audio_engine_set_input(dspmax_input_source_t src);
 void    audio_engine_set_filter(dspmax_filter_mode_t mode);
 void    audio_engine_set_dac_mode(dspmax_dac_mode_t mode);
+void    audio_engine_set_dac_profile(dspmax_dac_mode_t mode, unsigned profile, unsigned bck);
 bool    audio_engine_set_osr(uint8_t osr_factor);
 bool    audio_engine_set_output_bits(uint8_t bits);
 void    audio_engine_set_dither(bool enabled);
@@ -68,6 +74,7 @@ void    audio_engine_set_clk_source(dspmax_clk_source_t src);
 void    audio_engine_set_clk_mode(dspmax_clk_mode_t mode);
 void    audio_engine_set_vcxo_bw(dspmax_vcxo_bw_t bw);
 void    audio_engine_set_mclk_out(bool enabled);
+bool    audio_engine_set_profile(uint8_t profile);
 bool    audio_engine_set_fifo_target(uint16_t target_frames);
 bool    audio_engine_rescan_tcxo(void);
 void    audio_engine_set_auto_fs(bool enabled);
@@ -100,6 +107,7 @@ void    audio_engine_set_vol_pot_filter(dspmax_pot_flt_t filter);
 
 /* Integrierter Signalgenerator (simuliert Quelle direkt nach I2S/SPDIF) */
 void    audio_engine_get_siggen_config(siggen_config_t *out_cfg);
+void    audio_engine_idle_generator(void);
 void    audio_engine_set_siggen_wave(siggen_wave_t wave);
 void    audio_engine_set_siggen_freq(float freq_hz);
 void    audio_engine_set_siggen_level_db(float level_dbfs);

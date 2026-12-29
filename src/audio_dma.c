@@ -8,6 +8,7 @@
 
 #include "audio_dma.h"
 #include "rt02.h"
+#include "audio_plan.h"
 #include "hardware/sync.h"
 #include <string.h>
 #include "hardware/dma.h"
@@ -24,18 +25,92 @@ static audio_dma_t        *g_dma_ctx = NULL;
 static audio_dma_fill_cb_t g_fill_cb = NULL;
 static void (*g_mute_tx)(void);
 
+// Completed slots return to the producer in order. Only DMA IRQ writes
+// released, only the lower-priority software IRQ publishes produced.
+static struct {
+    volatile uint32_t released, produced;
+    uint32_t slots, read, write;
+    volatile uint32_t low, misses;
+    const uint32_t *silence;
+    uint irq;
+} queue;
+_Alignas(8) static uint32_t pool[TX_POOL_WORDS];
+
+void audio_dma_set_queue(unsigned slots, const uint32_t *silence) {
+    queue.slots = slots > 2 ? slots : 0;
+    queue.silence = silence;
+}
+uint32_t audio_dma_queue_low(void) { return queue.low; }
+uint32_t audio_dma_queue_misses(void) { return queue.misses; }
+
+static void __isr __not_in_flash_func(produce_audio)(void) {
+    audio_dma_t *dma = g_dma_ctx;
+    if (!queue.slots || dma->guard.fault || queue.released == queue.produced) return;
+    __dmb();
+#if DSPMAX_ENABLE_PERF_DIAG
+    const uint32_t t = perf_diag_now_c0();
+#endif
+    g_fill_cb(pool + queue.write * dma->tx_block_words, dma->tx_block_words);
+    if (++queue.write == queue.slots) queue.write = 0;
+    __dmb();
+    ++queue.produced;
+#if DSPMAX_ENABLE_PERF_DIAG
+    perf_diag_check_deadline(perf_diag_delta_cycles(g_perf_diag.timer_src[0], t, perf_diag_now_c0()));
+#endif
+    // IRQ requests coalesce. Recheck after publishing instead of spinning.
+    if (queue.released != queue.produced && !dma->guard.fault) irq_set_pending(queue.irq);
+}
+
 static inline uint32_t tx_sm_mask(const audio_dma_t *dma) {
     return (1u << dma->sm_dac_out) | (dma->tx_inv_enabled ? 1u << dma->sm_dac_inv : 0u);
 }
 
+// Keep the fault path in SRAM. Retry only when the low word rolls over.
+static inline uint64_t __not_in_flash_func(tx_now_us)(void) {
+    uint32_t hi, lo;
+    do {
+        hi = timer_hw->timerawh;
+        lo = timer_hw->timerawl;
+    } while (hi != timer_hw->timerawh);
+    return ((uint64_t)hi << 32) | lo;
+}
+
+// Called only for exceptional events. The slot is the next expected completion.
+static void __not_in_flash_func(trace_tx)(audio_dma_t *dma, tx_fault_t reason,
+                                         uint32_t stalled, uint64_t now) {
+    tx_trace_t *trace = &dma->trace;
+    tx_observation_t *e = &trace->entry[trace->next % TX_TRACE_DEPTH];
+    const unsigned i = g_tx.active;
+    e->at_us = now;
+    e->progress_age_us = (uint32_t)now - dma->guard.last_progress_us;
+    e->reason = reason;
+    e->stalled_sms = stalled >> PIO_FDEBUG_TXSTALL_LSB;
+    e->slot = i;
+#if DSPMAX_ENABLE_PERF_DIAG
+    e->in_ui = g_perf_diag.in_ui;
+#else
+    e->in_ui = 0;
+#endif
+    e->remaining = (uint16_t)dma_hw->ch[dma->tx_chan[i]].transfer_count;
+    e->inverse_remaining = dma->tx_inv_enabled
+        ? (uint16_t)dma_hw->ch[dma->tx_inv_chan[i]].transfer_count : 0;
+    ++trace->next;
+    if (trace->count < TX_TRACE_DEPTH) ++trace->count;
+}
+
 // Core 0, in the TX IRQ or with interrupts masked. Leave abort, logging
 // and reconfiguration to the foreground. Never stop RX, OLED or S/PDIF.
-static void __not_in_flash_func(trip_tx)(audio_dma_t *dma, tx_fault_t reason) {
+static void __not_in_flash_func(stop_on_fault)(audio_dma_t *dma, tx_fault_t reason, uint32_t stalled) {
     if (dma->guard.fault != TX_OK) return;
     g_mute_tx();
     dma->guard.fault = reason;
     hw_clear_bits(&dma_hw->inte0, g_tx.mask[0] | g_tx.mask[1]);
     pio_set_sm_mask_enabled(dma->tx_pio, tx_sm_mask(dma), false);
+    trace_tx(dma, reason, stalled, tx_now_us());
+}
+
+static inline void __not_in_flash_func(trip_tx)(audio_dma_t *dma, tx_fault_t reason) {
+    stop_on_fault(dma, reason, 0);
 }
 
 // At most one forward link per lane. Never write CTRL_TRIG to change
@@ -43,6 +118,12 @@ static void __not_in_flash_func(trip_tx)(audio_dma_t *dma, tx_fault_t reason) {
 static inline void __not_in_flash_func(tx_link)(uint from, uint to) {
     hw_write_masked(&dma_hw->ch[from].al1_ctrl, to << DMA_CH0_CTRL_TRIG_CHAIN_TO_LSB,
                     DMA_CH0_CTRL_TRIG_CHAIN_TO_BITS);
+}
+
+void __not_in_flash_func(audio_dma_overload)(audio_dma_t *dma) {
+    uint32_t irq = save_and_disable_interrupts();
+    trip_tx(dma, TX_DSP_OVERLOAD);
+    restore_interrupts(irq);
 }
 
 static inline void __not_in_flash_func(check_dma_chan_errors)(uint ch, uint32_t ctrl) {
@@ -56,14 +137,16 @@ static inline void __not_in_flash_func(check_dma_chan_errors)(uint ch, uint32_t 
     }
 }
 
-static inline void __not_in_flash_func(check_pio_txstall_flags)(audio_dma_t *dma, uint32_t now) {
+static inline void __not_in_flash_func(check_pio_txstall_flags)(audio_dma_t *dma) {
     const uint32_t mask = tx_sm_mask(dma) << PIO_FDEBUG_TXSTALL_LSB;
     const uint32_t stalled = dma->tx_pio->fdebug & mask;
     if (!stalled) return;
     dma->tx_pio->fdebug = stalled; // W1C only owned state machines
     perf_diag_record_pio_txstall();
+    const uint64_t now = tx_now_us();
     tx_fault_t fault = tx_guard_stall(&dma->guard, stalled, mask, now);
-    if (fault != TX_OK) trip_tx(dma, fault);
+    if (fault != TX_OK) stop_on_fault(dma, fault, stalled);
+    else trace_tx(dma, TX_OK, stalled, now);
 }
 
 static void __isr __not_in_flash_func(audio_dma_tx_irq_handler)(void) {
@@ -103,16 +186,31 @@ static void __isr __not_in_flash_func(audio_dma_tx_irq_handler)(void) {
     tx_link(ch, ch);
     if (g_dma_ctx->tx_inv_enabled) tx_link(inv, inv);
     g_dma_ctx->guard.last_progress_us = us_irq0;
-    if (g_fill_cb) {
-        g_fill_cb(g_dma_ctx->tx_buf[i], g_dma_ctx->tx_block_words);
+    uint32_t *next = g_dma_ctx->tx_buf[i];
+    if (queue.slots) {
+        const uint32_t debt = queue.released - queue.produced;
+        if (debt >= queue.slots - 2u) {
+            ++queue.misses;
+            queue.low = 0;
+            trip_tx(g_dma_ctx, TX_QUEUE_EMPTY);
+            return;
+        }
+        const uint32_t ready = queue.slots - 2u - debt;
+        if (ready < queue.low) queue.low = ready;
+        __dmb();
+        next = pool + queue.read * g_dma_ctx->tx_block_words;
+        if (++queue.read == queue.slots) queue.read = 0;
+    } else if (g_fill_cb) {
+        g_fill_cb(next, g_dma_ctx->tx_block_words);
     }
-    dma_channel_set_read_addr(ch, g_dma_ctx->tx_buf[i], false);
+    if (g_dma_ctx->guard.fault) return;
+    dma_channel_set_read_addr(ch, next, false);
     if (g_dma_ctx->tx_inv_enabled) {
 #if DSPMAX_ENABLE_PERF_DIAG
         const uint32_t t_bal0 = perf_diag_now_c0();
 #endif
         // Both DMA lanes read the same immutable data. GP18/19 invert it.
-        dma_channel_set_read_addr(inv, g_dma_ctx->tx_buf[i], false);
+        dma_channel_set_read_addr(inv, next, false);
 #if DSPMAX_ENABLE_PERF_DIAG
         const uint32_t t_bal1 = perf_diag_now_c0();
         perf_diag_record_c0(PERF_M_BAL_ARM,
@@ -125,7 +223,7 @@ static void __isr __not_in_flash_func(audio_dma_tx_irq_handler)(void) {
         perf_diag_record_bal_skew(skew);
         if (skew > 2u) trip_tx(g_dma_ctx, TX_BAL_DESYNC);
     }
-    check_pio_txstall_flags(g_dma_ctx, us_irq0);
+    check_pio_txstall_flags(g_dma_ctx);
     if (g_dma_ctx->guard.fault == TX_OK) {
         // Publish both read addresses before either lane can return.
         __dmb();
@@ -146,10 +244,15 @@ static void __isr __not_in_flash_func(audio_dma_tx_irq_handler)(void) {
     const uint32_t irq_cyc = perf_diag_guard_cycles(g_perf_diag.timer_src[0],
                                                     t_irq0, t_irq1, us_irq1 - us_irq0);
     perf_diag_record_c0(PERF_M_IRQ_TOTAL, irq_cyc);
-    perf_diag_check_deadline(irq_cyc);
+    if (!queue.slots) perf_diag_check_deadline(irq_cyc);
     perf_diag_slot_count_inc();
     perf_diag_tick_grace();
 #endif
+    if (queue.slots && !g_dma_ctx->guard.fault) {
+        __dmb();
+        ++queue.released;
+        irq_set_pending(queue.irq);
+    }
 }
 
 static void configure_tx_channels(audio_dma_t *dma, PIO tx_pio,
@@ -158,6 +261,7 @@ static void configure_tx_channels(audio_dma_t *dma, PIO tx_pio,
     if (block_words == 0u || block_words > AUDIO_DMA_TX_MAX_WORDS) {
         block_words = AUDIO_DMA_TX_MAX_WORDS;
     }
+    if (queue.slots > TX_POOL_WORDS / block_words) panic("TX pool capacity");
     dma->guard = (tx_guard_t){0};
     dma->tx_pio         = tx_pio;
     dma->sm_dac_out     = sm_dac_out;
@@ -179,7 +283,7 @@ static void configure_tx_channels(audio_dma_t *dma, PIO tx_pio,
         channel_config_set_chain_to(&ct, dma->tx_chan[1]);
         dma_channel_configure(dma->tx_chan[i], &ct,
                               &tx_pio->txf[sm_dac_out],
-                              dma->tx_buf[i],
+                              queue.slots ? pool + i*block_words : dma->tx_buf[i],
                               block_words,
                               false);
         dma_channel_acknowledge_irq0(dma->tx_chan[i]);
@@ -199,7 +303,7 @@ static void configure_tx_channels(audio_dma_t *dma, PIO tx_pio,
             channel_config_set_chain_to(&ci, dma->tx_inv_chan[1]);
             dma_channel_configure(dma->tx_inv_chan[i], &ci,
                                   &tx_pio->txf[sm_dac_inv],
-                                  dma->tx_buf[i],
+                                  queue.slots ? pool + i*block_words : dma->tx_buf[i],
                                   block_words,
                                   false);
         }
@@ -241,6 +345,14 @@ void audio_dma_init(audio_dma_t *dma,
 }
 
 static void prime_tx_buffers(audio_dma_t *dma) {
+    queue.released = queue.produced = queue.write = 0;
+    queue.read = 2;
+    queue.low = queue.slots ? queue.slots - 2 : 0;
+    if (queue.slots) {
+        for (unsigned i=0; i<queue.slots; ++i)
+            memcpy(pool+i*dma->tx_block_words, queue.silence, dma->tx_block_words*sizeof(uint32_t));
+        return;
+    }
     /* Beide Ping-Pong-Puffer vor DMA-Start ueber fill_cb befuellen, damit bei
      * Offset-Binary-DACs (TDA1541_SIM / BAL / TDA1540) kein -FullScale-DC-Pop entsteht */
     for (uint32_t i = 0u; i < 2u; ++i) {
@@ -258,6 +370,10 @@ static void start_tx_channels(void) {
 }
 
 void audio_dma_start_tx(audio_dma_t *dma, audio_dma_fill_cb_t fill_cb, void (*mute)(void)) {
+    queue.irq = (uint)user_irq_claim_unused(true);
+    irq_set_exclusive_handler(queue.irq, produce_audio);
+    irq_set_priority(queue.irq, 0x40);
+    irq_set_enabled(queue.irq, true);
     g_mute_tx = mute;
     g_fill_cb = fill_cb;
     perf_diag_set_reconfig(true);
@@ -274,6 +390,7 @@ void audio_dma_start_tx(audio_dma_t *dma, audio_dma_fill_cb_t fill_cb, void (*mu
 void audio_dma_stop_tx(audio_dma_t *dma) {
     perf_diag_set_reconfig(true);
     irq_set_enabled(DMA_IRQ_0, false);
+    irq_clear(queue.irq); // foreground owns both handlers until restart
     // RP2350-E5: disable every potential chain target before the first
     // abort. SDK cleanup then removes links and clears stale IRQ status.
     for (unsigned i = 0; i < 2u; ++i) {

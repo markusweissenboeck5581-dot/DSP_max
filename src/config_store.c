@@ -20,11 +20,18 @@
 #include "hardware/sync.h"
 
 #define CONFIG_STORE_MAGIC    0x44535031u /* "DSP1" */
-#define CONFIG_STORE_VERSION  2u
+#define CONFIG_STORE_VERSION  4u
 
 /* V2 nutzt das bisherige Fuellbyte vor dem 16-Bit-Dim-Timeout. */
 _Static_assert(offsetof(dspmax_runtime_config_t, oled_dim_timeout_s) ==
                offsetof(dspmax_runtime_config_t, oled_brightness) + 2u, "V1 display layout");
+
+#if defined(__arm__)
+_Static_assert(sizeof(dspmax_runtime_config_t) == 40 &&
+               offsetof(dspmax_runtime_config_t, fifo_target_frames) == 16 &&
+               offsetof(dspmax_runtime_config_t, mclk_out_enabled) == 14 &&
+               offsetof(dspmax_runtime_config_t, latency_profile) == 39, "V2 ARM layout");
+#endif
 
 #define CONFIG_FLASH_OFFSET   (PICO_FLASH_SIZE_BYTES - FLASH_SECTOR_SIZE)
 
@@ -67,7 +74,7 @@ uint32_t config_store_load(dspmax_runtime_config_t *cfg, volume_pot_cal_t *pot_c
     }
     const config_blob_t *stored = (const config_blob_t *)(XIP_BASE + CONFIG_FLASH_OFFSET);
     if (stored->magic != CONFIG_STORE_MAGIC ||
-        (stored->version != 1u && stored->version != CONFIG_STORE_VERSION) ||
+        (stored->version < 1u || stored->version > CONFIG_STORE_VERSION) ||
         stored->blob_size != (uint32_t)sizeof(config_blob_t)) {
         return 0u;
     }
@@ -87,11 +94,17 @@ uint32_t config_store_load(dspmax_runtime_config_t *cfg, volume_pot_cal_t *pot_c
     }
 
     *cfg     = stored->cfg;
+    if (stored->version < 4u) {
+        cfg->dac_profile = 0;
+        cfg->dac_bck = 0;
+    }
     *pot_cal = stored->pot_cal;
     if (stored->version == 1u || cfg->menu_hold_100ms < DSPMAX_MENU_HOLD_MIN_100MS ||
         cfg->menu_hold_100ms > DSPMAX_MENU_HOLD_MAX_100MS) {
         cfg->menu_hold_100ms = DSPMAX_MENU_HOLD_DEFAULT_100MS;
     }
+    // V3 uses the last byte of ARM's V1/V2 tail padding.
+    if (stored->version < 3u || cfg->latency_profile > 4u) cfg->latency_profile = 0;
     return stored->version;
 }
 

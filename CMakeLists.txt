@@ -114,6 +114,8 @@ function(dspmax_firmware display)
     target_compile_definitions(${target} PRIVATE
             DSPMAX_CLOCK_MHZ=${DSPMAX_CLOCK_MHZ}
             PICO_FLASH_SPI_CLKDIV=${DSPMAX_QMI_DIV}
+            PICO_STACK_SIZE=0x1000
+            PICO_CORE1_STACK_SIZE=0x1000
             PICO_DOUBLE_IN_RAM=1
             PICO_FLOAT_IN_RAM=1
             DSPMAX_ENABLE_PERF_DIAG=$<BOOL:${DSPMAX_ENABLE_PERF_DIAG}>

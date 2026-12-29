@@ -14,7 +14,7 @@ static void check(dspmax_dac_mode_t mode, unsigned n, const int32_t *l, const in
         16, 16, 16, 14, 14
     };
     unsigned width = widths[mode];
-    uint32_t expected[130] = {0}, actual[130];
+    uint32_t expected[4*DSPMAX_MAX_OSR_SAMPLES+2] = {0}, actual[4*DSPMAX_MAX_OSR_SAMPLES+2];
     unsigned bit = 0;
 
     if (mode == DSPMAX_DAC_I2S_16) {
@@ -70,7 +70,7 @@ static void check(dspmax_dac_mode_t mode, unsigned n, const int32_t *l, const in
     pack_osr_block_for_dac(mode, n, l, r, actual + 1);
     assert(actual[0] == 0xA5A5A5A5u && actual[words + 1] == 0xA5A5A5A5u);
     assert(memcmp(expected, actual + 1, words * sizeof(uint32_t)) == 0);
-    uint32_t copy[130] = {0};
+    uint32_t copy[4*DSPMAX_MAX_OSR_SAMPLES+2] = {0};
     copy[0] = copy[words + 1] = 0x12345678u;
     dac_copy_silence(copy + 1, actual + 1, words);
     assert(copy[0] == 0x12345678u && copy[words + 1] == 0x12345678u);
@@ -78,20 +78,20 @@ static void check(dspmax_dac_mode_t mode, unsigned n, const int32_t *l, const in
 }
 
 int main(void) {
-    int32_t l[32] = {0}, r[32] = {0};
+    int32_t l[DSPMAX_MAX_OSR_SAMPLES] = {0}, r[DSPMAX_MAX_OSR_SAMPLES] = {0};
     uint32_t seed = 42;
     dac_pack_init();
     for (unsigned pass = 0; pass <= 256; ++pass) {
         for (unsigned mode = 0; mode < DSPMAX_DAC_MODE_COUNT; ++mode)
-            for (unsigned n = 8; n <= 32; n *= 2)
+            for (unsigned n = 8; n <= DSPMAX_MAX_OSR_SAMPLES; n *= 2)
                 check((dspmax_dac_mode_t)mode, n, l, r);
-        for (unsigned i = 0; i < 32; ++i) {
+        for (unsigned i = 0; i < DSPMAX_MAX_OSR_SAMPLES; ++i) {
             seed = seed * 1664525u + 1013904223u;
             l[i] = (int32_t)seed;
             seed = seed * 1664525u + 1013904223u;
             r[i] = (int32_t)seed;
         }
     }
-    puts("PASS: 13107 DAC blocks (17 modes) including I2S 32f/64f, BAL and offset binary");
+    puts("PASS: 26214 DAC blocks (17 modes) including I2S 32f/64f, BAL and offset binary");
     return 0;
 }

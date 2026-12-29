@@ -4,17 +4,10 @@
 ; =============================================================================
 ; DSPMax - Simultaner Burr-Brown Right-Justified Ausgang (24 / 20 / 18 / 16 Bit)
 ;
-; Ganzzahlige / kohaerente PIO-Taktteiler bei 381 MHz:
-;   - 44,1-kHz-Familie (352,8 kHz = 1080 Systemtakte/Sample, -62,988 ppm kohaerent):
-;       * BurrBrown_24 (PCM1704):         24 Bit (48 + 12 Latch) = 60 Takte -> div 18,000 exakt
-;       * BurrBrown_20 (PCM1702 / PCM63): 20 Bit (40 + 20 Latch) = 60 Takte -> div 18,000 exakt
-;       * BurrBrown_18 (AD1865/PCM1701):  18 Bit (36 +  4 Latch) = 40 Takte -> div 27,000 exakt
-;       * BurrBrown_16 (PCM56 / PCM58):   16 Bit (32 +  8 Latch) = 40 Takte -> div 27,000 exakt
-;   - 48-kHz-Familie (384 kHz): div = 381 MHz / (384 kHz * Zyklen) -> 16,536 / 24,805
-;
+; Frame length from dac_bb_cycles(). Continuous mode skips the pause.
 ; Format: Two's Complement, MSB first, BCKO steigende Flanke uebernimmt Daten,
 ;         WCKO fallende Flanke uebernimmt das Wort in den DAC-Latch.
-;         ISR = (bits - 2), Y = (latch_cycles - 2).
+;         PCM: LE stays low for the first two bits after the pause.
 ;
 ; Pins:
 ;   OUT  pin 0 : DOL  (GPIO 16)      SIDE pin 0 : BCKO (GPIO 14)
@@ -27,7 +20,12 @@
 .wrap_target
 latch_loop:
     jmp x-- latch_loop   side 0b00      ; (Y + 1) Takte: WCKO=0, BCKO=0 (Latch-Phase)
-    mov x, isr           side 0b00      ; 1 Takt:  WCKO=0, BCKO=0 -> Latch = Y + 2 Takte
+    nop                  side 0b00
+public msb:
+    out pins, 2          side 0b00
+    mov x, isr           side 0b01
+    out pins, 2          side 0b00
+    nop                  side 0b01
 bitloop:
     out pins, 2          side 0b10      ; Bitpaar (DOL/DOR) anlegen, WCKO=1, BCKO=0
     jmp x-- bitloop      side 0b11      ; steigende BCKO-Flanke uebernimmt Bit
@@ -35,19 +33,30 @@ bitloop:
     mov x, y             side 0b11      ; steigende BCKO-Flanke fuer LSB + X=Y fuer Latch
 .wrap
 
+; AD186x: complete the active-low latch pulse before the next MSB.
+.program dac_out_ad
+.side_set 2
+.wrap_target
+pause:
+    jmp x-- pause        side 0b00
+    mov x, isr           side 0b10
+data_loop:
+    out pins, 2          side 0b10
+    jmp x-- data_loop    side 0b11
+    out pins, 2          side 0b10
+    mov x, y             side 0b11
+.wrap
+
 % c-sdk {
 #include "hardware/pio.h"
 #include "hardware/clocks.h"
 
-static inline uint32_t dac_out_burrbrown_cycles_per_sample(uint8_t bits) {
-    /* 60 Takte (24/20 Bit -> div 18 @ 352,8 kHz) bzw. 40 Takte (18/16 Bit -> div 27 @ 352,8 kHz) */
-    return (bits >= 20u) ? 60u : 40u;
-}
-
 static inline void dac_out_burrbrown_program_init(PIO pio, uint sm, uint offset,
                                                   uint dol_pin, uint bcko_pin,
-                                                  uint8_t bits, uint32_t osr_fs_hz) {
-    pio_sm_config c = dac_out_burrbrown_program_get_default_config(offset);
+                                                  uint8_t bits, uint32_t osr_fs_hz,
+                                                  unsigned total_cycles, bool ad) {
+    pio_sm_config c = ad ? dac_out_ad_program_get_default_config(offset)
+                         : dac_out_burrbrown_program_get_default_config(offset);
 
     sm_config_set_out_pins(&c, dol_pin, 2);           /* DOL, DOR */
     sm_config_set_sideset_pins(&c, bcko_pin);         /* BCKO, WCKO */
@@ -61,17 +70,20 @@ static inline void dac_out_burrbrown_program_init(PIO pio, uint sm, uint offset,
     pio_sm_set_consecutive_pindirs(pio, sm, dol_pin, 2, true);
     pio_sm_set_consecutive_pindirs(pio, sm, bcko_pin, 2, true);
 
-    const uint32_t total_cycles = dac_out_burrbrown_cycles_per_sample(bits);
     const uint32_t latch_cycles = total_cycles - (2u * (uint32_t)bits);
+    uint entry = offset;
+    if (!latch_cycles) {
+        entry += dac_out_burrbrown_offset_msb;
+        sm_config_set_wrap(&c, entry, offset + dac_out_burrbrown_wrap);
+    }
     float div = (float)clock_get_hz(clk_sys) / ((float)total_cycles * (float)osr_fs_hz);
     sm_config_set_clkdiv(&c, div);
 
-    if (pio_sm_init(pio, sm, offset, &c) != PICO_OK) panic("PIO init failed: dac_out_burrbrown");
+    if (pio_sm_init(pio, sm, entry, &c) != PICO_OK) panic("PIO init failed: dac_out_burrbrown");
 
-    /* ISR = (bits - 2), Y = (latch_cycles - 2), X = Y (OSR bleibt leer fuer Autopull) */
-    pio_sm_exec(pio, sm, pio_encode_set(pio_x, (uint)(bits - 2u)));
+    pio_sm_exec(pio, sm, pio_encode_set(pio_x, bits - (ad ? 2u : 4u)));
     pio_sm_exec(pio, sm, pio_encode_mov(pio_isr, pio_x));
-    pio_sm_exec(pio, sm, pio_encode_set(pio_y, (uint)(latch_cycles - 2u)));
+    pio_sm_exec(pio, sm, pio_encode_set(pio_y, latch_cycles ? latch_cycles - 2u : 0u));
     pio_sm_exec(pio, sm, pio_encode_mov(pio_x, pio_y));
 }
 %}

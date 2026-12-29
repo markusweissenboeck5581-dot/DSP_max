@@ -19,6 +19,7 @@ code = r"""
 #include <stddef.h>
 #include "rt02.h"
 #include "tx_guard.h"
+#include "audio_plan.h"
 #include "dspmax_config.h"
 typedef unsigned uint;
 typedef struct fake_pio { uint32_t fdebug, level[2]; } *PIO;
@@ -40,7 +41,11 @@ static void gpio_set_outover(uint pin, uint value) { polarity[pin]=value; }
 code += section(Path("src/audio_dma.h").read_text(), "typedef void (*audio_dma_fill_cb_t", "void     audio_dma_init")
 code += r"""
 static struct { uint32_t ints0, inte0; struct { uint32_t al1_ctrl, transfer_count; } ch[8]; } regs;
-static struct { uint32_t timerawl; } clock_us;
+static struct { uint32_t timerawl, timerawh; } clock_us;
+static void advance_us(uint32_t delta) {
+    clock_us.timerawl+=delta;
+    if (clock_us.timerawl<delta) ++clock_us.timerawh;
+}
 static audio_dma_t g_audio_dma;
 static bool g_flash_busy, g_muted, g_reset_input;
 static rt02_job_t g_right_job;
@@ -64,8 +69,14 @@ static void dma_channel_set_read_addr(uint c,uint32_t *p,bool t) {
 static unsigned save_and_disable_interrupts(void) { return depth++; }
 static void restore_interrupts(unsigned n) { assert(--depth == n); }
 static unsigned pio_sm_get_tx_fifo_level(PIO p, unsigned sm) {
-    ++clock_us.timerawl;
+    advance_us(1);
     return p->level[sm];
+}
+static unsigned requests;
+static void irq_set_pending(unsigned irq) { assert(irq==9); ++requests; }
+static void queued_fill(uint32_t *p, uint32_t n) {
+    assert(p!=reads[0] && p!=reads[2] && n==40);
+    p[0]=++filled;
 }
 static void relay_drop(void) { ++muted; }
 static unsigned link_to(unsigned c) { return (regs.ch[c].al1_ctrl >> 13)&15; }
@@ -90,6 +101,7 @@ static void apply_dac_and_dma_reconfig_stopped(bool change_clock) {
     g_audio_dma.guard=(tx_guard_t){.last_progress_us=clock_us.timerawl};
 }
 """
+code += section(engine, "unsigned audio_engine_tx_history", "void audio_engine_get_status")
 code += section(engine, "static bool supervise_tx(", "/* Supervisor: CPU-Last")
 code += r"""
 static void check_shaper(unsigned order) {
@@ -122,6 +134,7 @@ static void setup(bool bal) {
     delay_mask=0;
     muted=stopped=filled=started=stalls=0;
     clock_us.timerawl=UINT32_MAX-200;
+    clock_us.timerawh=0;
 }
 static void irq(unsigned m) {
     for (unsigned c=0;c<4;c++)
@@ -131,6 +144,8 @@ static void irq(unsigned m) {
     audio_dma_tx_irq_handler();
 }
 static void check_fault(tx_fault_t reason) {
+    tx_observation_t history[TX_TRACE_DEPTH];
+    assert(audio_engine_tx_history(history)>0 && history[0].reason==reason);
     assert(g_dma_ctx->guard.fault==reason && muted==1 && !depth);
     assert(stopped==(g_dma_ctx->tx_inv_enabled ? 3u : 1u));
     assert(regs.inte0==(g_dma_ctx->tx_inv_enabled ? 240u : 250u));
@@ -142,6 +157,56 @@ static void check_fault(tx_fault_t reason) {
 }
 int main(void) {
     for (unsigned n=0;n<256;n++) check_shaper(n);
+    unsigned score=0;
+    assert(!tx_overload(&score,88,77));
+    assert(!tx_overload(&score,52,77) && !tx_overload(&score,58,77) && !score);
+    for (unsigned n=0;n<15;n++) assert(!tx_overload(&score,77,77));
+    assert(tx_overload(&score,82,77));
+    setup(true);
+    audio_dma_overload(&g_audio_dma);
+    check_fault(TX_DSP_OVERLOAD);
+    setup(true);
+    audio_dma_set_queue(5,NULL);
+    queue.irq=9;
+    queue.read=2;
+    queue.low=3;
+    queue.released=queue.produced=UINT32_MAX-10;
+    g_fill_cb=queued_fill;
+    for (unsigned n=0;n<1000;n++) {
+        unsigned ch=2*g_tx.active;
+        irq(g_tx.pending);
+        assert(reads[ch]==pool+40*((n+2)%5) && reads[ch+1]==reads[ch]);
+        assert(!muted && requests==n+1 && filled==n);
+        produce_audio();
+        assert(filled==n+1 && queue.produced==queue.released);
+    }
+    for (unsigned i=0;i<3;i++) irq(g_tx.pending);
+    assert(!muted && audio_dma_queue_low()==1);
+    irq(g_tx.pending);
+    check_fault(TX_QUEUE_EMPTY);
+    assert(audio_dma_queue_misses()==1 && !audio_dma_queue_low());
+    audio_dma_set_queue(2,NULL);
+    tx_guard_t window={0};
+    assert(tx_guard_stall(&window,1,1,0)==TX_OK);
+    assert(tx_guard_stall(&window,1,1,99000)==TX_OK);
+    assert(tx_guard_stall(&window,1,1,100000)==TX_OK);
+    assert(tx_guard_stall(&window,1,1,101000)==TX_STALL_BURST);
+    assert(tx_guard_stall(&window,1,1,(1ULL<<32)+101001)==TX_OK);
+    setup(true);
+    tx_observation_t history[TX_TRACE_DEPTH];
+    assert(!audio_engine_tx_history(history));
+    g_audio_dma.trace.next=UINT32_MAX-3u;
+    for (unsigned i=0;i<12;i++) {
+        advance_us(TX_STALL_WINDOW_US);
+        g_audio_dma.tx_pio->fdebug=3u<<24;
+        irq(g_tx.pending);
+    }
+    assert(!muted && audio_engine_tx_history(history)==TX_TRACE_DEPTH && !depth);
+    for (unsigned i=0;i<TX_TRACE_DEPTH;i++) {
+        assert(history[i].at_us==(uint64_t)UINT32_MAX-200+(12u-i)*TX_STALL_WINDOW_US);
+        assert(history[i].stalled_sms==3 && history[i].reason==TX_OK);
+        assert(history[i].slot==(i&1u));
+    }
     setup(true);
     PIO p=g_audio_dma.tx_pio;
     p->level[0]=8; p->level[1]=7;
@@ -161,11 +226,13 @@ int main(void) {
         irq(g_tx.pending);
         assert(started==g_tx.pending && filled==i+2 && !muted);
     }
-    clock_us.timerawl+=TX_PROGRESS_US-1;
+    assert(audio_engine_tx_history(history)==0);
+    advance_us(TX_PROGRESS_US-1);
     assert(audio_dma_poll_tx(g_dma_ctx)==TX_OK);
-    ++clock_us.timerawl;
+    advance_us(1);
     assert(audio_dma_poll_tx(g_dma_ctx)==TX_NO_PROGRESS);
     check_fault(TX_NO_PROGRESS);
+    assert(audio_engine_tx_history(history)==1 && history[0].progress_age_us==TX_PROGRESS_US);
     setup(true);
     regs.ch[1].al1_ctrl=DMA_CH0_CTRL_TRIG_READ_ERROR_BITS;
     irq(2); check_fault(TX_DMA_ERROR); assert(!started && !filled);
@@ -181,7 +248,7 @@ int main(void) {
     setup(false); p->fdebug=2u<<24; irq(1); assert(!stalls && !muted);
     setup(true);
     p->fdebug=3u<<24; irq(3);
-    clock_us.timerawl+=TX_STALL_WINDOW_US;
+    advance_us(TX_STALL_WINDOW_US);
     irq(12); irq(3); assert(!muted && stalls==3);
     irq(12); check_fault(TX_STALL_BURST);
     g_flash_busy=true; assert(!supervise_tx() && !retries);
@@ -189,7 +256,8 @@ int main(void) {
     assert(!supervise_tx() && !retries);
     rt02_publish(&g_right_job,false);
     assert(!supervise_tx() && retries==1 && !g_muted && logged==TX_STALL_BURST);
-    clock_us.timerawl+=TX_HEALTHY_US;
+    assert(audio_engine_tx_history(history)==4 && history[0].reason==TX_STALL_BURST);
+    advance_us(TX_HEALTHY_US);
     g_audio_dma.guard.last_progress_us=clock_us.timerawl;
     assert(supervise_tx());
     g_muted=true;

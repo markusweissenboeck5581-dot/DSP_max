@@ -295,8 +295,8 @@ static const char *menu_title(menu_state_t s) {
         case MENU_STATE_INPUT:         return "Input";
         case MENU_STATE_VOLUME:        return "Volume";
         case MENU_STATE_FILTER:        return "Digital Filter";
-        case MENU_STATE_DAC:           return "DAC Output";
-        case MENU_STATE_AUDIO_OPTS:    return "Audio Opts";
+        case MENU_STATE_DAC:           return "DAC Type";
+        case MENU_STATE_AUDIO_OPTS:    return "DAC Options";
         case MENU_STATE_SAMPLERATE:    return "Sample Rate";
         case MENU_STATE_OSR:           return "Oversampling";
         case MENU_STATE_SIGGEN:        return "Signal Generator";
@@ -312,21 +312,26 @@ static const char *menu_title(menu_state_t s) {
     }
 }
 
+static const char *profile_name(unsigned p) {
+    static const char *const names[] = {"Manual","Ultra 4ms","Low 8ms","Ref 15ms","Max 20ms"};
+    return names[p < 5 ? p : 0];
+}
+
 static uint8_t menu_item_count(menu_state_t s) {
     switch (s) {
-        case MENU_STATE_MAIN:          return 18u; /* 17 items + Close */
+        case MENU_STATE_MAIN:          return 17u; /* 16 items + Close */
         case MENU_STATE_INPUT:         return 4u;  /* 3 sources + Back */
         case MENU_STATE_VOLUME:        return 8u;  /* 7 options + Back */
         case MENU_STATE_FILTER:        return FILTER_PROFILE_COUNT + 1u;
-        case MENU_STATE_DAC:           return DSPMAX_DAC_MODE_COUNT + 1u; /* 17 DACs + Back */
-        case MENU_STATE_AUDIO_OPTS:    return 15u; /* 5 bits + dither + shaper + hdcd + deemph + phase + bal + dc + xfeed + mute + Back */
+        case MENU_STATE_DAC:           return DP_COUNT + 1u; /* 17 DAC profiles + Back */
+        case MENU_STATE_AUDIO_OPTS:    return 22u; /* 5 bits + 9 audio + 7 DAC/DEM + Back */
         case MENU_STATE_SAMPLERATE:    return 8u;  /* 6 rates + Auto-Fs + Back */
         case MENU_STATE_OSR:           return 6u;  /* 16x, 8x, 4x, 2x, 1x NOS + Back */
         case MENU_STATE_SIGGEN:        return 7u;  /* State, Wave, Freq, Level, Ch, Presets + Back */
         case MENU_STATE_SIGGEN_PARAMS: return 14u; /* 13 Presets + Back */
         case MENU_STATE_DEM:           return 9u;  /* OFF, 1/8..3x, Spread-DEM + Back */
         case MENU_STATE_SLEW:          return 3u;  /* OFF, LIM + Back */
-        case MENU_STATE_CLOCKING:      return 9u;  /* 7 options + status line + Back */
+        case MENU_STATE_CLOCKING:      return 10u; /* 8 options + status line + Back */
         case MENU_STATE_DISPLAY:       return 5u;  /* Brightness, Auto-Dim, Burn-In, Menu hold + Back */
         default:                       return 0u;
     }
@@ -380,40 +385,62 @@ static uint8_t osr_offset(void) {
     return first;
 }
 
-enum { DAC_TYPE, DAC_WIDTH, DAC_BALANCED, DAC_BITS };
+enum {
+    OPT_DAC_TYPE     = 14u,
+    OPT_DAC_WIDTH    = 15u,
+    OPT_DAC_BCK      = 16u,
+    OPT_DAC_BALANCED = 17u,
+    OPT_DAC_BITS     = 18u,
+    OPT_DEM          = 19u,
+    OPT_DEM_SPREAD   = 20u,
+    OPT_BACK         = 21u
+};
 
-// OLED fields only. Keep the existing UART mode IDs and bit shortcuts.
-static uint8_t dac_rows(uint8_t rows[5]) {
+static bool dac_supports_dem(dspmax_dac_mode_t mode) {
+    const dac_format_t *f = dac_format_for(mode);
+    return f->family == DAC_SIM || f->family == DAC_STAG;
+}
+
+// OLED fields for DAC Options, dynamically tailored to the selected DAC Type.
+static uint8_t audio_opts_rows(uint8_t rows[18]) {
     dspmax_runtime_config_t cfg;
     audio_engine_get_config(&cfg);
     const dac_format_t *f = dac_format_for(cfg.dac_mode);
-    uint8_t n = 0;
-    rows[n++] = DAC_TYPE;
-    if (f->family == DAC_I2S || f->family == DAC_BB) rows[n++] = DAC_WIDTH;
-    if (f->normal != f->balanced) rows[n++] = DAC_BALANCED;
-    if (audio_engine_max_bits_for(cfg.dac_mode) > 14) rows[n++] = DAC_BITS;
-    rows[n++] = DSPMAX_DAC_MODE_COUNT; // Back
+    uint8_t n = 0u;
+    if (!cfg.dac_profile) {
+        rows[n++] = OPT_DAC_TYPE;
+        if (f->family == DAC_I2S || f->family == DAC_BB) rows[n++] = OPT_DAC_WIDTH;
+    }
+    if (dac_bck_selectable(cfg.dac_profile)) rows[n++] = OPT_DAC_BCK;
+    if (f->normal != f->balanced) rows[n++] = OPT_DAC_BALANCED;
+    if (audio_engine_max_bits_for(cfg.dac_mode) > 14u) rows[n++] = OPT_DAC_BITS;
+    if (dac_supports_dem(cfg.dac_mode)) {
+        rows[n++] = OPT_DEM;
+        rows[n++] = OPT_DEM_SPREAD;
+    }
+    for (uint8_t i = 5u; i <= 13u; ++i) rows[n++] = i;
+    rows[n++] = OPT_BACK;
     return n;
 }
 
 static dspmax_dac_mode_t dac_selection(dspmax_dac_mode_t mode, uint8_t field, unsigned value) {
     const dac_format_t *current = dac_format_for(mode);
-    if (field == DAC_BALANCED) return value ? current->balanced : current->normal;
+    if (field == OPT_DAC_BALANCED) return value ? current->balanced : current->normal;
     for (unsigned i = 0; i < sizeof(dac_formats)/sizeof(dac_formats[0]); ++i) {
         const dac_format_t *f = &dac_formats[i];
-        if ((field == DAC_TYPE && f->family == value) ||
-            (field == DAC_WIDTH && f->family == current->family && f->width == value))
+        if ((field == OPT_DAC_TYPE && f->family == value) ||
+            (field == OPT_DAC_WIDTH && f->family == current->family && f->width == value))
             return mode != current->normal ? f->balanced : f->normal;
     }
     return mode;
 }
 
 static uint8_t gui_count(menu_state_t s) {
-    if (s == MENU_STATE_AUDIO_OPTS) return menu_item_count(s) - 5;
-    if (s == MENU_STATE_DAC) {
-        uint8_t rows[5];
-        return dac_rows(rows);
+    if (s == MENU_STATE_AUDIO_OPTS) {
+        uint8_t rows[18];
+        return audio_opts_rows(rows);
     }
+    if (s == MENU_STATE_DAC) return DP_COUNT + 1u;
     if (s == MENU_STATE_OSR) return menu_item_count(s) - osr_offset();
     return menu_item_count(s) - (grouped_rows(s) - 1);
 }
@@ -429,11 +456,11 @@ static uint8_t option_count(menu_state_t s) {
 }
 
 static uint8_t gui_item(menu_state_t s, uint8_t row) {
-    if (s == MENU_STATE_AUDIO_OPTS) return row + 5;
-    if (s == MENU_STATE_DAC) {
-        uint8_t rows[5];
-        return row < dac_rows(rows) ? rows[row] : DSPMAX_DAC_MODE_COUNT;
+    if (s == MENU_STATE_AUDIO_OPTS) {
+        uint8_t rows[18];
+        return row < audio_opts_rows(rows) ? rows[row] : OPT_BACK;
     }
+    if (s == MENU_STATE_DAC) return row;
     if (s == MENU_STATE_OSR) return row + osr_offset();
     return row ? row + grouped_rows(s) - 1 : 0;
 }
@@ -441,7 +468,7 @@ static uint8_t gui_item(menu_state_t s, uint8_t row) {
 static ui_choice_t menu_parameter(menu_state_t s, uint8_t idx) {
     static const uint32_t bits[] = {14, 16, 18, 20, 24};
     static const uint32_t ramps[] = {12, 25, 50};
-    static const uint32_t fifo[] = {64, 128, 256, 1024, 2048};
+    static const uint32_t fifo[] = {64, 128, 256, 512, 768, 1024, 2048};
     static const uint32_t brightness[] = {10, 20, 40, 60, 80, 100};
     static const uint32_t dim[] = {0, 15, 30, 60, 120, 300};
     dspmax_runtime_config_t cfg;
@@ -462,30 +489,28 @@ static ui_choice_t menu_parameter(menu_state_t s, uint8_t idx) {
         case 6: return ui_options(UI_RAMP, "Ramp", cfg.vol_ramp_ms, ramps, 3);
         }
         break;
-    case MENU_STATE_DAC: {
+    case MENU_STATE_AUDIO_OPTS: {
         static const uint32_t slots[] = {16, 32};
         static const uint32_t widths[] = {16, 18, 20, 24};
         const dac_format_t *f = dac_format_for(cfg.dac_mode);
         switch (idx) {
-        case DAC_TYPE: return ui_range(UI_DAC_TYPE, "DAC", f->family, DAC_I2S, DAC_1540);
-        case DAC_WIDTH:
+        case OPT_DAC_TYPE: return ui_range(UI_DAC_TYPE, "Format", f->family, DAC_I2S, DAC_1540);
+        case OPT_DAC_WIDTH:
             if (f->family == DAC_I2S) return ui_options(UI_DAC_WIDTH, "I2S slot", f->width, slots, 2);
             if (f->family == DAC_BB) return ui_options(UI_DAC_WIDTH, "DAC word", f->width, widths, 4);
             break;
-        case DAC_BALANCED:
+        case OPT_DAC_BCK: return ui_range(UI_DAC_BCK, "BCK", cfg.dac_bck, BCK_AUTO, BCK_CONTINUOUS);
+        case OPT_DAC_BALANCED:
             if (f->normal != f->balanced)
                 return ui_range(UI_DAC_BAL, "Balanced", cfg.dac_mode != f->normal, 0, 1);
             break;
-        case DAC_BITS: {
+        case OPT_DAC_BITS: {
             unsigned n = 5;
             while (n > 1 && bits[n-1] > audio_engine_max_bits_for(cfg.dac_mode)) --n;
             return ui_options(UI_BITS, "DSP bits", cfg.output_bits, bits, n);
         }
-        }
-        break;
-    }
-    case MENU_STATE_AUDIO_OPTS:
-        switch (idx) {
+        case OPT_DEM: return ui_range(UI_DEM, "DEM Clock", cfg.dem_mode, 0, 6);
+        case OPT_DEM_SPREAD: return ui_range(UI_SPREAD, "Spread", cfg.dem_spread, 0, 2);
         case 5: return ui_range(UI_BOOL, "Dither", cfg.dither_enabled,
                                 cfg.shaper_order >= DSPMAX_SHAPER_2ND, 1);
         case 6: return ui_range(UI_SHAPER, "Shaper", cfg.shaper_order, 0, DSPMAX_SHAPER_5TH);
@@ -497,6 +522,7 @@ static ui_choice_t menu_parameter(menu_state_t s, uint8_t idx) {
         case 12: return ui_range(UI_BOOL, "Crossfeed", cfg.crossfeed, 0, 1);
         }
         break;
+    }
     case MENU_STATE_SAMPLERATE:
         if (idx == 0) return ui_options(UI_RATE, "Rate", cfg.sample_rate_hz, k_sample_rates,
                                        cfg.input_source == DSPMAX_INPUT_SPDIF ? 2 : 6);
@@ -525,9 +551,10 @@ static ui_choice_t menu_parameter(menu_state_t s, uint8_t idx) {
         case 0: return ui_range(UI_CLOCK, "Source", cfg.clk_source, 0, 2);
         case 1: return ui_range(UI_SYNC, "Mode", cfg.clk_mode, 0, 1);
         case 2: return ui_range(UI_BW, "VCXO BW", cfg.vcxo_bw, 0, 2);
-        case 3: return ui_options(UI_FIFO, "FIFO", cfg.fifo_target_frames, fifo, 5);
+        case 3: return ui_options(UI_FIFO, "Manual FIFO", cfg.fifo_target_frames, fifo, 7);
         case 4: return ui_range(UI_BOOL, "MCLK GP13", cfg.mclk_out_enabled, 0, 1);
         case 5: return ui_range(UI_BOOL, "Auto-Fs", cfg.auto_fs, 0, 1);
+        case 6: return ui_range(UI_PROFILE, "Latency", cfg.latency_profile, 0, 4);
         }
         break;
     case MENU_STATE_DISPLAY:
@@ -548,6 +575,8 @@ static void format_choice(const ui_choice_t *c, float value, char *buf, size_t l
     int v = (int)value;
     const char *name = NULL;
     switch (c->kind) {
+    case UI_DAC_PROFILE: name = dac_profiles[v].name; break;
+    case UI_DAC_BCK: name = v == BCK_AUTO ? "Auto" : v == BCK_STOPPED ? "Stopped" : "Continuous"; break;
     case UI_DAC_TYPE: {
         static const char *const names[] = {"I2S", "BurrBrown", "TDA1541 SIM", "TDA1541 STAG", "TDA1540 14b"};
         name = names[v]; break;
@@ -574,6 +603,7 @@ static void format_choice(const ui_choice_t *c, float value, char *buf, size_t l
     case UI_DB: snprintf(buf, len, "%.1f dBFS", (double)value); return;
     case UI_FREQ: snprintf(buf, len, "%.1f Hz", (double)value); return;
     case UI_RATE: snprintf(buf, len, "%d Hz", v); return;
+    case UI_PROFILE: name = profile_name(v); break;
     case UI_FIFO: snprintf(buf, len, "%d frames", v); return;
     case UI_DAC_WIDTH:
     case UI_BITS: snprintf(buf, len, "%d bit", v); return;
@@ -599,6 +629,7 @@ static uint8_t current_row(menu_state_t s) {
     audio_engine_get_config(&cfg);
     switch (s) {
     case MENU_STATE_INPUT: return cfg.input_source;
+    case MENU_STATE_DAC: return cfg.dac_profile < DP_COUNT ? cfg.dac_profile : 0u;
     case MENU_STATE_SLEW: return cfg.slew_limit;
     case MENU_STATE_FILTER:
         for (unsigned i = 0; i < FILTER_PROFILE_COUNT; ++i)
@@ -632,14 +663,13 @@ static void menu_item_label(menu_state_t s, uint8_t idx, char *buf, size_t len) 
 
     switch (s) {
         case MENU_STATE_MAIN: {
-            static const char *const k_main[17] = {
-                " Input", " Volume", " Signal Generator", " Sample Rate",
-                " Oversampling", " Digital Filter", " Audio Opts", " DAC Mode",
-                " Clocking", " DEM Clock", " PIO Slew", " Display",
-                " Pinout P01-40", " Events / Log", " Save Config", " Status",
-                " Credits"
+            static const char *const k_main[16] = {
+                " Input", " Digital Filter", " Oversampling", " Volume",
+                " Signal Generator", " DAC Type", " DAC Options", " Sample Rate",
+                " Clocking", " PIO Slew", " Display", " Save Config",
+                " Events / Log", " Pinout P01-40", " Status", " Credits"
             };
-            if (idx == 13u && event_log_has_alert()) {
+            if (idx == 12u && event_log_has_alert()) {
                 snprintf(buf, len, "!Events / Log");
             } else {
                 snprintf(buf, len, "%s", k_main[idx]);
@@ -689,8 +719,9 @@ static void menu_item_label(menu_state_t s, uint8_t idx, char *buf, size_t len) 
             break;
         }
         case MENU_STATE_DAC: {
-            const bool act = ((uint8_t)cfg.dac_mode == idx);
-            snprintf(buf, len, "%c%s", act ? '*' : ' ', dac_short((dspmax_dac_mode_t)idx));
+            const bool act = (cfg.dac_profile == idx);
+            snprintf(buf, len, "%c%s", act ? '*' : ' ',
+                     idx < DP_COUNT ? dac_profiles[idx].name : "Manual");
             break;
         }
         case MENU_STATE_AUDIO_OPTS: {
@@ -800,7 +831,7 @@ static void menu_item_label(menu_state_t s, uint8_t idx, char *buf, size_t len) 
                     snprintf(buf, len, " VCXO BW: %s", vcxo_bw_short(cfg.vcxo_bw));
                     break;
                 case 3u:
-                    snprintf(buf, len, " FIFO: %u Fr", (unsigned)cfg.fifo_target_frames);
+                    snprintf(buf, len, " Manual FIFO: %u", (unsigned)cfg.fifo_target_frames);
                     break;
                 case 4u:
                     snprintf(buf, len, " MCLK GP13: %s", cfg.mclk_out_enabled ? "ON" : "OFF");
@@ -809,6 +840,9 @@ static void menu_item_label(menu_state_t s, uint8_t idx, char *buf, size_t len) 
                     snprintf(buf, len, " Auto-Fs: %s", cfg.auto_fs ? "ON" : "OFF");
                     break;
                 case 6u:
+                    snprintf(buf, len, " Latency: %s", profile_name(cfg.latency_profile));
+                    break;
+                case 7u:
                     snprintf(buf, len, " > TCXO Re-Scan");
                     break;
                 default:
@@ -887,12 +921,21 @@ static void print_uart_status(void) {
            cfg.osr_factor == DSPMAX_OSR_1X ? "NOS (1x)" : flt_name,
            (unsigned)cfg.osr_factor,
            (unsigned long)out_fs);
-    printf("  DAC Mode  : %s (%u-bit)\n", dac_short(cfg.dac_mode), (unsigned)cfg.output_bits);
+    printf("  DAC Type  : %s / %s (%u-bit)\n", dac_profiles[cfg.dac_profile].name,
+           dac_short(cfg.dac_mode), (unsigned)cfg.output_bits);
     if (cfg.dac_mode == DSPMAX_DAC_I2S_16 || cfg.dac_mode == DSPMAX_DAC_I2S_16_BAL ||
         cfg.dac_mode == DSPMAX_DAC_I2S_32 || cfg.dac_mode == DSPMAX_DAC_I2S_32_BAL) {
         const uint32_t bck_mul = (cfg.dac_mode == DSPMAX_DAC_I2S_16 || cfg.dac_mode == DSPMAX_DAC_I2S_16_BAL) ? 32u : 64u;
         printf("  I2S Clock : %lu BCK/Frame -> BCK = %lu Hz\n",
                (unsigned long)bck_mul, (unsigned long)(out_fs * bck_mul));
+        if (cfg.dac_profile == DP_AD1852)
+            printf("  AD1852    : check external I2S mode, interpolation pins and synchronous MCLK\n");
+    } else if (dac_format_for(cfg.dac_mode)->family == DAC_BB) {
+        unsigned word = dac_format_for(cfg.dac_mode)->width;
+        unsigned cycles = dac_bb_cycles(word, cfg.dac_profile, cfg.dac_bck);
+        printf("  DAC Clock : %u-bit frame, %s BCK, nominal active %lu Hz\n",
+               word, cycles == word*2 ? "continuous" : "stopped",
+               (unsigned long)out_fs * cycles / 2);
     }
     printf("  Dither    : %s | Shaper: %s%s | HDCD: %s%s | Soft-Mute: %s\n",
            cfg.dither_enabled ? "ON" : "OFF",
@@ -947,7 +990,10 @@ static void print_uart_status(void) {
            (unsigned)DSPMAX_TCXO_48K_OE_PIN);
     printf("  Core 1 timeouts: %lu | Late DMA refills (RT-01): %lu\n",
            (unsigned long)st.core1_timeouts, (unsigned long)st.late_refills);
-    printf("  Lat / DMA : %.2f ms (<4 ms) | FIFO %lu/%u Fr | UR=%lu OR=%lu | VCXO: %.2f ppm | OLED: %s\n\n",
+    printf("  %s RX target=%lu TX slots=%lu min-ready=%lu misses=%lu\n",
+           profile_name(cfg.latency_profile), (unsigned long)st.rx_target, (unsigned long)st.tx_slots,
+           (unsigned long)st.tx_low, (unsigned long)st.tx_misses);
+    printf("  Lat / DMA : %.2f ms (est.) | FIFO %lu/%u Fr | UR=%lu OR=%lu | VCXO: %.2f ppm | OLED: %s\n\n",
            (double)st.latency_ms,
            (unsigned long)st.dma_rx_level,
            (unsigned)st.dma_rx_capacity,
@@ -1076,8 +1122,8 @@ static void compact_header(const char *title, bool show_volume) {
 static const char *compact_menu_title(menu_state_t state) {
     switch (state) {
         case MENU_STATE_FILTER:        return "Filter";
-        case MENU_STATE_DAC:           return "DAC Out";
-        case MENU_STATE_AUDIO_OPTS:    return "Audio";
+        case MENU_STATE_DAC:           return "DAC Type";
+        case MENU_STATE_AUDIO_OPTS:    return "DAC Opts";
         case MENU_STATE_SAMPLERATE:    return "Rate";
         case MENU_STATE_OSR:           return "OSR";
         case MENU_STATE_SIGGEN:        return "Generator";
@@ -1492,7 +1538,7 @@ static void wide_status(const dspmax_runtime_config_t *cfg, const audio_engine_s
             format_filter_name(cfg->filter_mode, cfg->dac_mode, value, sizeof(value));
             wide_field(0, 3, "FILTER", value);
         }
-        wide_field(0, 4, "DAC", dac_short(cfg->dac_mode));
+        wide_field(0, 4, "DAC", cfg->dac_profile ? dac_profiles[cfg->dac_profile].name : dac_short(cfg->dac_mode));
 
         snprintf(value, sizeof(value), "%ub  NS %s", cfg->output_bits, shaper_short(cfg->shaper_order));
         wide_field(1, 0, "FORMAT", value);
@@ -1527,7 +1573,7 @@ static void wide_status(const dspmax_runtime_config_t *cfg, const audio_engine_s
                    cfg->slew_limit ? "LIM" : "OFF");
         wide_field(1, 0, "DITH/SLW", value);
         snprintf(value, sizeof(value), "%lu/%u", (unsigned long)st->dma_rx_level,
-                   cfg->fifo_target_frames);
+                   (unsigned)st->rx_target);
         wide_field(1, 1, "RX FIFO", gen ? "--" : value);
         snprintf(value, sizeof(value), "%.2f ms", (double)st->latency_ms);
         wide_field(1, 2, "LATENCY", value);
@@ -1584,7 +1630,7 @@ static void wide_sidebar(void) {
     snprintf(value, sizeof(value), "%u.%u kHz  %ux", (unsigned)(cfg.sample_rate_hz/1000),
              (unsigned)(cfg.sample_rate_hz/100%10), cfg.osr_factor);
     oled_draw_str(g_oled, 154, 25, value, false);
-    oled_draw_str(g_oled, 154, 35, dac_short(cfg.dac_mode), false);
+    oled_draw_str(g_oled, 154, 35, cfg.dac_profile ? dac_profiles[cfg.dac_profile].name : dac_short(cfg.dac_mode), false);
     oled_text(g_oled, 154, 45, cfg.vol_pot_enabled ? "POT + ENCODER" : "ENCODER", lbl, 0);
     snprintf(value, sizeof(value), "%u%%", st.cpu_load_pct);
     oled_text(g_oled, 154, 55, "CPU", lbl, 0);
@@ -1627,7 +1673,7 @@ static void oled_render_home(void) {
         snprintf(line, sizeof(line), "FLT: %-16s", cfg.osr_factor == DSPMAX_OSR_1X ? "NOS (1x)" : flt_lbl);
         oled_draw_str(g_oled, 0u, 22u, line, false);
 
-        snprintf(line, sizeof(line), "DAC: %-16s", dac_short(cfg.dac_mode));
+        snprintf(line, sizeof(line), "DAC: %-16s", cfg.dac_profile ? dac_profiles[cfg.dac_profile].name : dac_short(cfg.dac_mode));
         oled_draw_str(g_oled, 0u, 32u, line, false);
 
         snprintf(line, sizeof(line), "FS : %uk %ux %ub",
@@ -1818,12 +1864,12 @@ static void oled_render_menu(void) {
         char lbl[32]; /* Include the marker before clipping to the panel width. */
         const uint8_t item = gui_item(page, idx);
         if ((idx == 0 && grouped_rows(page) > 1) ||
-            (page == MENU_STATE_DAC && item != DSPMAX_DAC_MODE_COUNT)) {
+            (page == MENU_STATE_AUDIO_OPTS && item >= OPT_DAC_TYPE && item < OPT_BACK)) {
             ui_choice_t param = menu_parameter(page, item);
             char value[20];
             format_choice(&param, param.value, value, sizeof(value));
             if (param.kind == UI_DAC_TYPE)
-                snprintf(lbl, sizeof(lbl), " DAC: %.13s", value);
+                snprintf(lbl, sizeof(lbl), " Fmt: %.13s", value);
             else
                 snprintf(lbl, sizeof(lbl), " %.9s: %.10s", param.title, value);
         } else {
@@ -1991,9 +2037,11 @@ static void oled_render_pinout(void) {
             snprintf(dyn[3], sizeof(dyn[3]), "P17 GP13:%s", mclk_lbl);
             snprintf(dyn[4], sizeof(dyn[4]), "P11/12  :DEM %s", dem_active ? "ON" : "OFF");
         } else {
-            snprintf(dyn[0], sizeof(dyn[0]), "P21 GP16:DOL (%ub)", (unsigned)cfg.output_bits);
-            snprintf(dyn[1], sizeof(dyn[1]), "P22 GP17:DOR (%ub)", (unsigned)cfg.output_bits);
-            snprintf(dyn[2], sizeof(dyn[2]), "P19 GP14:BCKO (%ux)", (unsigned)cfg.osr_factor);
+            unsigned width = dac_format_for(cfg.dac_mode)->width;
+            unsigned cycles = dac_bb_cycles(width, cfg.dac_profile, cfg.dac_bck);
+            snprintf(dyn[0], sizeof(dyn[0]), "P21 GP16:DOL (%ub)", width);
+            snprintf(dyn[1], sizeof(dyn[1]), "P22 GP17:DOR (%ub)", width);
+            snprintf(dyn[2], sizeof(dyn[2]), "P19 GP14:BCK %.2fM", out_fs * cycles / 2e6);
             snprintf(dyn[3], sizeof(dyn[3]), "P20 GP15:WCKO / LE");
             snprintf(dyn[4], sizeof(dyn[4]), "P17 GP13:%s", mclk_lbl);
         }
@@ -2362,23 +2410,19 @@ static void menu_activate_item(uint8_t idx, bool echo_uart, float selected) {
 
     switch (g_state) {
         case MENU_STATE_MAIN: {
-            static const menu_state_t k_sub[12] = {
-                MENU_STATE_INPUT, MENU_STATE_VOLUME, MENU_STATE_SIGGEN,
-                MENU_STATE_SAMPLERATE, MENU_STATE_OSR, MENU_STATE_FILTER,
-                MENU_STATE_AUDIO_OPTS, MENU_STATE_DAC, MENU_STATE_CLOCKING,
-                MENU_STATE_DEM, MENU_STATE_SLEW, MENU_STATE_DISPLAY
+            static const menu_state_t k_sub[11] = {
+                MENU_STATE_INPUT, MENU_STATE_FILTER, MENU_STATE_OSR,
+                MENU_STATE_VOLUME, MENU_STATE_SIGGEN, MENU_STATE_DAC,
+                MENU_STATE_AUDIO_OPTS, MENU_STATE_SAMPLERATE, MENU_STATE_CLOCKING,
+                MENU_STATE_SLEW, MENU_STATE_DISPLAY
             };
             g_main_row = idx;
-            if (idx < 12u) {
+            if (idx < 11u) {
                 menu_transition(k_sub[idx], echo_uart);
+            } else if (idx == 11u) {
+                do_save_config();
+                menu_transition(MENU_STATE_MAIN, echo_uart);
             } else if (idx == 12u) {
-                g_pinout_page = 0u;
-                g_state       = MENU_STATE_PINOUT;
-                g_oled_dirty  = true;
-                if (echo_uart) {
-                    print_uart_pinout();
-                }
-            } else if (idx == 13u) {
                 event_log_clear_alert();
                 g_scroll     = 0u;
                 g_state      = MENU_STATE_EVENTS;
@@ -2386,10 +2430,14 @@ static void menu_activate_item(uint8_t idx, bool echo_uart, float selected) {
                 if (echo_uart) {
                     event_log_print_uart();
                 }
+            } else if (idx == 13u) {
+                g_pinout_page = 0u;
+                g_state       = MENU_STATE_PINOUT;
+                g_oled_dirty  = true;
+                if (echo_uart) {
+                    print_uart_pinout();
+                }
             } else if (idx == 14u) {
-                do_save_config();
-                menu_transition(MENU_STATE_MAIN, echo_uart);
-            } else if (idx == 15u) {
                 print_uart_status();
                 menu_transition(MENU_STATE_IDLE, false);
             } else {
@@ -2486,22 +2534,50 @@ static void menu_activate_item(uint8_t idx, bool echo_uart, float selected) {
             break;
         }
 
-        case MENU_STATE_DAC:
-            if (echo_uart) {
-                apply_dac_with_feedback((dspmax_dac_mode_t)idx);
-                menu_transition(MENU_STATE_MAIN, true);
-            } else if (idx == DAC_BITS) {
-                apply_bits_with_feedback((uint8_t)selected);
-            } else {
+        case MENU_STATE_DAC: {
+            if (idx < DP_COUNT) {
                 dspmax_runtime_config_t cfg;
                 audio_engine_get_config(&cfg);
-                apply_dac_with_feedback(dac_selection(cfg.dac_mode, idx, (unsigned)selected));
+                unsigned id = idx;
+                unsigned bck = BCK_AUTO;
+                dspmax_dac_mode_t mode = cfg.dac_mode;
+                if (id) {
+                    const bool bal = mode != dac_format_for(mode)->normal;
+                    const dac_format_t *f = dac_format_for(dac_profiles[id].normal);
+                    mode = bal ? f->balanced : f->normal;
+                }
+                audio_engine_set_dac_profile(mode, id, bck);
+                dspmax_runtime_config_t after;
+                audio_engine_get_config(&after);
+                printf("OK: DAC Type = %s (%s, %u-bit, %ux OSR)\n",
+                       dac_profiles[id].name, dac_short(after.dac_mode),
+                       (unsigned)after.output_bits, (unsigned)after.osr_factor);
+                g_oled_dirty = true;
             }
+            menu_transition(MENU_STATE_MAIN, echo_uart);
             break;
+        }
 
         case MENU_STATE_AUDIO_OPTS: {
             if (idx < 5u) {
                 apply_bits_with_feedback(echo_uart ? k_word_bits[idx] : (uint8_t)selected);
+            } else if (idx == OPT_DAC_BITS) {
+                apply_bits_with_feedback((uint8_t)selected);
+            } else if (idx == OPT_DAC_TYPE || idx == OPT_DAC_WIDTH ||
+                       idx == OPT_DAC_BCK  || idx == OPT_DAC_BALANCED) {
+                dspmax_runtime_config_t cfg;
+                audio_engine_get_config(&cfg);
+                unsigned id = cfg.dac_profile;
+                unsigned bck = (idx == OPT_DAC_BCK) ? (unsigned)selected : cfg.dac_bck;
+                dspmax_dac_mode_t mode = (idx == OPT_DAC_BCK)
+                                             ? cfg.dac_mode
+                                             : dac_selection(cfg.dac_mode, idx, (unsigned)selected);
+                audio_engine_set_dac_profile(mode, id, bck);
+                g_oled_dirty = true;
+            } else if (idx == OPT_DEM) {
+                apply_dem_with_feedback((dspmax_dem_mode_t)selected);
+            } else if (idx == OPT_DEM_SPREAD) {
+                apply_dem_spread_with_feedback((dspmax_dem_spread_t)selected);
             } else if (idx == 5u) {
                 apply_dither_with_feedback((bool)selected);
             } else if (idx == 6u) {
@@ -2677,6 +2753,8 @@ static void menu_activate_item(uint8_t idx, bool echo_uart, float selected) {
                 audio_engine_set_auto_fs(next);
                 printf("OK: Auto-Fs = %s\n", next ? "ON" : "OFF");
             } else if (idx == 6u) {
+                (void)audio_engine_set_profile((uint8_t)selected);
+            } else if (idx == 7u) {
                 const bool ok = audio_engine_rescan_tcxo();
                 audio_engine_status_t st;
                 audio_engine_get_status(&st);
@@ -2867,9 +2945,18 @@ static void handle_uart_cmd(const uart_cmd_t *cmd) {
         case UART_CMD_STATUS:
             print_uart_status();
             break;
-        case UART_CMD_PERF:
+        case UART_CMD_PERF: {
             perf_diag_print_uart();
+            static tx_observation_t history[TX_TRACE_DEPTH];
+            const unsigned n = audio_engine_tx_history(history);
+            for (unsigned i = 0; i < n; ++i) {
+                const tx_observation_t *e = &history[i];
+                printf("TX t=%lluus reason=%u stallSM=0x%x slot=%u left=%u/%u age=%luus ui=%u\n",
+                       (unsigned long long)e->at_us, e->reason, e->stalled_sms, e->slot,
+                       e->remaining, e->inverse_remaining, (unsigned long)e->progress_age_us, e->in_ui);
+            }
             break;
+        }
         case UART_CMD_PERF_RESET:
             perf_diag_reset();
             printf("OK: RT-01 performance stats reset.\n");
@@ -2916,7 +3003,13 @@ static void handle_uart_cmd(const uart_cmd_t *cmd) {
             apply_osr_with_feedback(cmd->arg.osr);
             break;
         case UART_CMD_SET_DAC:
-            apply_dac_with_feedback(cmd->arg.dac_mode);
+            if (cmd->dac_profile) {
+                audio_engine_set_dac_profile(cmd->arg.dac_mode, cmd->dac_profile, cmd->dac_bck);
+                printf("OK: %s / %s\n", dac_profiles[cmd->dac_profile].name, dac_short(cmd->arg.dac_mode));
+                g_oled_dirty = true;
+            } else {
+                apply_dac_with_feedback(cmd->arg.dac_mode);
+            }
             if (g_state == MENU_STATE_DAC) menu_transition(MENU_STATE_DAC, false);
             break;
         case UART_CMD_SET_BITS:
@@ -3005,6 +3098,10 @@ static void handle_uart_cmd(const uart_cmd_t *cmd) {
             audio_engine_set_mclk_out(cmd->arg.flag);
             printf("OK: MCLK Output GP13 = %s\n", cmd->arg.flag ? "ON" : "OFF");
             g_oled_dirty = true;
+            break;
+        case UART_CMD_PROFILE:
+            if (audio_engine_set_profile((uint8_t)cmd->arg.fifo_frames))
+                printf("OK: %s\n", profile_name(cmd->arg.fifo_frames));
             break;
         case UART_CMD_SET_FIFO_TARGET:
             if (audio_engine_set_fifo_target(cmd->arg.fifo_frames)) {

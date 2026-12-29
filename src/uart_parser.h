@@ -52,7 +52,8 @@ typedef enum {
     UART_CMD_SET_CLK_SOURCE,    /* clk src <auto|int|ext> */
     UART_CMD_SET_VCXO_BW,       /* clk bw <slow|normal|fast> */
     UART_CMD_SET_MCLK_OUT,      /* clk mclk <on|off> */
-    UART_CMD_SET_FIFO_TARGET,   /* clk fifo <64|128|256|1024|2048> */
+    UART_CMD_PROFILE,
+    UART_CMD_SET_FIFO_TARGET,   /* clk fifo <64|128|256|512|768|1024|2048> */
     UART_CMD_TCXO_RESCAN,       /* clk rescan */
     UART_CMD_SET_VOL_STEP,      /* vol <0..100 | max | dim | mute> */
     UART_CMD_SET_VOL_DB,        /* vol <-XX.X[dB]> */
@@ -72,6 +73,8 @@ typedef enum {
 /* Gepaarter Befehl inkl. typisiertem Argument */
 typedef struct {
     uart_cmd_id_t id;
+    uint8_t dac_profile;
+    uint8_t dac_bck;
     union {
         uint8_t               digit;
         dspmax_input_source_t input_src;

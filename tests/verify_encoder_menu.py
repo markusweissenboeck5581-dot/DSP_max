@@ -64,8 +64,15 @@ void audio_engine_get_siggen_config(siggen_config_t *out) { *out = generator; }
 #define audio_engine_set_input(x) SET(model.input_source,x)
 #define audio_engine_set_filter(x) SET(model.filter_mode,x)
 void audio_engine_set_dac_mode(dspmax_dac_mode_t x) {
+    model.dac_profile = model.dac_bck = 0;
     model.output_bits = dac_bits_after_switch(x, &model, dac_mode_default_bits(x));
     SET(model.dac_mode,x);
+}
+void audio_engine_set_dac_profile(dspmax_dac_mode_t x, unsigned id, unsigned clock) {
+    assert(dac_profile_matches(id,x));
+    audio_engine_set_dac_mode(x);
+    model.dac_profile = id;
+    model.dac_bck = clock;
 }
 #define audio_engine_set_dither(x) SET(model.dither_enabled,x)
 #define audio_engine_set_sample_rate(x) SET(model.sample_rate_hz,x)
@@ -81,6 +88,7 @@ void audio_engine_set_siggen_wave(siggen_wave_t x) {
 }
 bool audio_engine_set_osr(uint8_t x) { SET(model.osr_factor,x); return true; }
 bool audio_engine_set_output_bits(uint8_t x) { SET(model.output_bits,x); return true; }
+bool audio_engine_set_profile(uint8_t x) { SET(model.latency_profile,x); return true; }
 bool audio_engine_set_fifo_target(uint16_t x) { SET(model.fifo_target_frames,x); return true; }
 bool audio_engine_set_vol_ramp_ms(uint8_t x) { SET(model.vol_ramp_ms,x); return true; }
 void audio_engine_set_display(uint8_t b, uint16_t d, bool p) {
@@ -113,13 +121,14 @@ stub += section("#define ENC_BTN_DEBOUNCE_US", "\n", encoder) + "\n"
 stub += encoder[encoder.index("void rotary_encoder_set_long_press_ms"):]
 stub += section("static const char *input_name", "static bool dac_is_4pin_bal")
 stub += section("static const char *dac_short", "static const char *menu_title")
-stub += section("static uint8_t menu_item_count", "/* Returns label")
-stub += section("static const char *menu_title", "static uint8_t menu_item_count")
+stub += section("static const char *profile_name", "/* Returns label")
+stub += section("static const char *menu_title", "static const char *profile_name")
 stub += "#ifndef DSPMAX_SSD1322\n" + section("static const char *compact_menu_title", "#endif") + "#endif\n"
 stub += r"""
 #define event_log_has_alert() false
 enum { OLED_ROW_START_Y=13, OLED_ROW_PITCH_Y=10 };
 static unsigned selected_y, drawn_rows;
+static char selected_text[32];
 static bool pixels[64][OLED_WIDTH];
 static unsigned chosen;
 #define oled_clear(o) do { memset(pixels,0,sizeof(pixels)); chosen=0; drawn_rows=0; } while(0)
@@ -138,6 +147,8 @@ static void oled_draw_str(bool screen, unsigned x, unsigned y, const char *t, bo
     if (inv) {
         ++chosen;
         selected_y=y;
+        snprintf(selected_text, sizeof(selected_text), "%s", t);
+        assert(!strstr(t, "(null)"));
         if (g_edit.title || is_option_list(g_state))
             assert(x*2+w == (OLED_WIDTH == 256 ? 142 : 128));
     }
@@ -197,66 +208,69 @@ static void check_hold(unsigned ticks) {
 }
 
 static void check_dac(void) {
-    bool reached[DSPMAX_DAC_MODE_COUNT] = {false};
-    for (unsigned id = 0; id < DSPMAX_DAC_MODE_COUNT; ++id) {
-        reset();
-        g_cursor = 7; push();
-        menu_activate_item(id, true, 0);
-        assert(model.dac_mode == id && g_state == MENU_STATE_MAIN);
-        g_cursor = 7; push();
-        assert(g_state == MENU_STATE_DAC && g_cursor == 0);
-        unsigned n = gui_count(g_state);
-        assert(n == (id < 12 ? 5u : id < 14 ? 4u : 3u));
-        assert(gui_item(g_state,n-1) == DSPMAX_DAC_MODE_COUNT);
-        for (unsigned row = 0; row+1 < n; ++row) {
-            unsigned field = gui_item(g_state,row);
-            ui_choice_t param = menu_parameter(g_state,field);
-            assert(param.title);
-            if (field == DAC_BITS) {
-                assert(param.count > 1 && param.choices[param.count-1] == dac_mode_default_bits(id));
-                continue;
-            }
-            if (field == DAC_BALANCED) {
-                assert(id != DSPMAX_DAC_TDA1541_STAG);
-                model.output_bits = 14;
-                g_cursor = row; push(); cw(); push();
-                assert(model.dac_mode == (id < 14 ? (id ^ 1u) : 31u-id));
-                assert(model.output_bits == 14);
-                push(); ccw(); push();
-                assert(model.dac_mode == id && model.output_bits == 14);
-            }
-            if (field == DAC_WIDTH) {
-                assert(id < 12 && param.count == (id < 4 ? 2u : 4u));
-                assert(dac_selection(id,field,param.value) == id);
-            }
-            float v = param.value;
-            do {
-                v = ui_next(&param,v,1);
-                if (v == param.value) break;
-                unsigned next = dac_selection(id,field,v);
-                assert(next < DSPMAX_DAC_MODE_COUNT && next != id);
-                reached[next] = true;
-            } while (true);
-        }
-        g_cursor = n-1; push();
-        assert(g_state == MENU_STATE_MAIN && g_cursor == 7);
-    }
-    for (unsigned i=0; i<DSPMAX_DAC_MODE_COUNT; ++i) assert(reached[i]);
+    /* 1. DAC Type (Main idx 5): scrollable *-list of all DP_COUNT profiles + Back */
     reset();
+    g_cursor = 5; push();
+    assert(g_state == MENU_STATE_DAC && g_cursor == 0);
+    assert(gui_count(MENU_STATE_DAC) == DP_COUNT + 1u);
+    for (unsigned id = 1; id < DP_COUNT; ++id) {
+        g_cursor = id;
+        oled_render_menu();
+        assert(strstr(selected_text, dac_profiles[id].name));
+        push();
+        assert(g_state == MENU_STATE_MAIN && g_cursor == 5);
+        assert(model.dac_profile == id && model.dac_mode == dac_profiles[id].normal);
+        /* Verify DAC Options (Main idx 6) adapts dynamically to the selected DAC */
+        g_cursor = 6; push();
+        assert(g_state == MENU_STATE_AUDIO_OPTS);
+        oled_render_menu();
+        unsigned first = gui_item(g_state, 0);
+        assert(first == (dac_bck_selectable(id) ? OPT_DAC_BCK : OPT_DAC_BALANCED));
+        if (dac_bck_selectable(id)) {
+            assert(strstr(selected_text, "BCK"));
+            g_cursor = 0; push(); ccw(); push();
+            assert(model.dac_bck == BCK_CONTINUOUS);
+            g_cursor = 1; push(); cw(); push();
+            assert(model.dac_profile == id && model.dac_bck == BCK_CONTINUOUS);
+            push(); cw(); push();
+        }
+        /* DEM Clock & Spread must appear ONLY for TDA1541 / TDA1541A */
+        bool has_dem = false;
+        unsigned n = gui_count(g_state);
+        for (unsigned r = 0; r < n; ++r) {
+            g_cursor = r;
+            oled_render_menu();
+            if (gui_item(g_state, r) == OPT_DEM) {
+                has_dem = true;
+                assert(strstr(selected_text, "DEM"));
+            }
+        }
+        assert(has_dem == (id == DP_TDA1541 || id == DP_TDA1541A));
+        hold();
+        assert(g_state == MENU_STATE_MAIN && g_cursor == 6);
+        g_cursor = 5; push();
+        assert(g_state == MENU_STATE_DAC && g_cursor == id);
+        oled_render_menu();
+        assert(selected_text[0] == '*' && strstr(selected_text, dac_profiles[id].name));
+    }
+    /* Back to Manual (id=0): Format/Word/Balanced/DSP bits available in DAC Options */
+    g_cursor = 0; push();
+    assert(model.dac_profile == DP_MANUAL);
     g_cursor = 6; push();
-    assert(gui_item(g_state,0) == 5 && gui_count(g_state) == 10);
-    menu_activate_item(2,true,0);
+    assert(gui_item(g_state, 0) == OPT_DAC_TYPE);
+    menu_activate_item(2, true, 0);
     assert(model.output_bits == 18);
 }
 
 int main(void) {
+    (void)apply_dac_with_feedback;
     check_dac();
     const menu_state_t lists[] = { MENU_STATE_INPUT, MENU_STATE_OSR, MENU_STATE_FILTER,
                                   MENU_STATE_SLEW, MENU_STATE_SIGGEN_PARAMS };
     for (unsigned i=0; i<5; ++i) {
         reset();
-        const unsigned parents[] = {0,4,5,10,5};
-        if (lists[i] == MENU_STATE_SIGGEN_PARAMS) { g_cursor=2; push(); }
+        const unsigned parents[] = {0,2,1,9,5};
+        if (lists[i] == MENU_STATE_SIGGEN_PARAMS) { g_cursor=4; push(); }
         g_cursor=parents[i];
         if (g_cursor >= 5) g_scroll=g_cursor-4;
         oled_render_menu();
@@ -282,8 +296,8 @@ int main(void) {
     reset();
     assert(model.menu_hold_100ms == 20);
     for (unsigned ticks=3; ticks<=50; ++ticks) check_hold(ticks);
-    const unsigned counts[] = {0,7,5,2,0,0,9,4,6,2,0,4};
-    for (unsigned main=0; main<12; ++main) {
+    const unsigned counts[] = {0,0,0,7,5,0,13,2,7,0,4};
+    for (unsigned main=0; main<11; ++main) {
         reset();
         g_cursor = main;
         push();
@@ -342,18 +356,18 @@ int main(void) {
     push();
     assert(model.fifo_target_frames == 1024 && writes == 1);
     reset();
-    g_cursor = 2; push(); g_cursor = 2; push(); ccw();
+    g_cursor = 4; push(); g_cursor = 2; push(); ccw();
     assert(g_edit.value == 950 && !writes);
     cw(); push();
     assert(!writes);
     g_cursor = 5; push(); push();
     assert(g_state == MENU_STATE_SIGGEN && g_cursor == 5 && generator.freq_hz == 20);
     reset();
-    g_cursor = 1; push(); push(); cw(); model.volume_step = 30; push();
+    g_cursor = 3; push(); push(); cw(); model.volume_step = 30; push();
     assert(model.volume_step == 30 && !writes);
     reset();
     model.input_source = DSPMAX_INPUT_SPDIF;
-    g_cursor = 3; push(); push(); cw(); cw();
+    g_cursor = 7; push(); push(); cw(); cw();
     assert(g_edit.value == 44100 && !writes);
     hold(); hold(); hold();
     assert(g_state == MENU_STATE_IDLE);

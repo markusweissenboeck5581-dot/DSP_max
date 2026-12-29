@@ -9,6 +9,23 @@ int main(void) {
     const char *commands[] = {"filter reference", "filter audiophile", "filter legacy"};
     assert(FILTER_PROFILE_COUNT == 3);
     uart_cmd_t cmd;
+    for (unsigned id=1; id<DP_COUNT; ++id) {
+        char line[64];
+        snprintf(line,sizeof(line),"dac %s bal",dac_profiles[id].token);
+        parse_line(line,&cmd);
+        assert(cmd.id==UART_CMD_SET_DAC && cmd.dac_profile==id);
+        assert(cmd.arg.dac_mode==dac_format_for(dac_profiles[id].normal)->balanced);
+    }
+    parse_line("dac PCM1702 bal continuous",&cmd);
+    assert(cmd.dac_profile==DP_PCM1702 && cmd.dac_bck==BCK_CONTINUOUS);
+    parse_line("dac pcm1704 stopped",&cmd);
+    assert(cmd.dac_profile==DP_PCM1704 && cmd.dac_bck==BCK_STOPPED);
+    parse_line("dac pcm58",&cmd);
+    assert(cmd.dac_profile==DP_PCM58 && cmd.arg.dac_mode==DSPMAX_DAC_BURRBROWN_18);
+    parse_line("dac ad1862 continuous",&cmd);
+    assert(cmd.id==UART_CMD_UNKNOWN);
+    parse_line("dac bb20_bal",&cmd);
+    assert(cmd.id==UART_CMD_SET_DAC && !cmd.dac_profile && cmd.arg.dac_mode==DSPMAX_DAC_BURRBROWN_20_BAL);
     for (unsigned i = 0; i < FILTER_PROFILE_COUNT; ++i) {
         parse_line(commands[i], &cmd);
         assert(cmd.id == UART_CMD_SET_FILTER && cmd.arg.filter_mode == ids[i]);

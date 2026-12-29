@@ -8,12 +8,12 @@ DSPMax is a real-time, ultra-low-latency (`< 4 ms`) digital audio processor insp
 
 ## Key Features
 
-- **Fixed-point 3-Stage FIR Engine:** 2 selectable filter profiles (up to 351 taps in Stage 1 + 51-tap Stage 2 + 35-tap Stage 3), dual-core parallel processing (Core 0 = Left, Core 1 = Right).
-- **Configurable De-Jittering RX FIFO (`< 4 ms` to `48 ms`):** 32 KB hardware-aligned SRAM ring buffer (`4096` stereo frames) with live-selectable target depth (`64 / 128 / 256 / 1024 / 2048` frames). Default `64` frames keeps total input-to-DAC latency between **0.73 ms (192 kHz)** and **3.83 ms (44.1 kHz, 351-tap Reference)**.
+- **Fixed-point FIR Engine:** 3 selectable profiles and up to four stages (351, 51, 35 and 15 taps), dual-core parallel processing (Core 0 = Left, Core 1 = Right).
+- **Configurable latency** via Clocking → Latency. The default manual target remains 64 stereo frames. The controller accounts for the rate, FIR, packed output format and TX depth.
 - **S/PDIF RX** on GP7 (PIO2 SM3) accepts stereo linear PCM at 44.1 or 48 kHz only, up to 24 bits. Use `input spdif` and enable Auto-Fs or match the output rate manually. Other rates, non-audio and invalid frames stay muted. The display reports WAIT (acquisition/prefill), RATE (timing or rate mismatch), DATA (non-PCM), INVL, PAR, SYNC, OVER or FAIL. UART status includes receive errors. Hardware qualification is pending.
 - **6 I²S Input Sample Rates & Auto-Detection:** `44.1 / 48 / 88.2 / 96 / 176.4 / 192 kHz` with hardware `LRCLK` period measurement (`PIO2 SM1`) and adaptive oversampling (`8× / 4× / 2× / 1× NOS`) targeting `352.8 / 384 kHz`.
 - **Flexible Clocking (`INT PLL` Default / `AUTO` / `EXT TCXO`):** Defaults to internal **12 MHz XOSC → 512 MHz** PLL + Soft-VCXO (zero external oscillators required). Optional Dual-TCXO (`22.5792 / 24.5760 MHz`, break-before-make OE, hardware `FC0` verification on `GPIN0`, hardware `clk_gpout0 = GPIN0/2` MCLK) remains selectable via menu/CLI, along with VCXO bandwidth (`Slow / Normal / Fast`) and switchable `MCLK` output (`GPIO 13`).
-- **9 Live-Selectable DAC Output Formats:** Burr-Brown 24/20/18/16-bit Right-Justified, Philips TDA1387 Dual-Mono Balanced I²S (`+L/!L` on `GP16`, `+R/!R` on `GP17`, up to 8× OSR), Philips TDA1541 (Simultaneous, Dual-Mono Balanced `DATA` & `!DATA`, Sony CXD1244S Overlap-Staggered 8Fs), and Philips TDA1540 (14-bit Simultaneous) with exact integer PIO dividers and atomic cross-PIO sync (`PIO0–PIO2`).
+- **DAC Type** offers 16 named profiles plus Manual access to the 17 existing output modes. Profiles select the wire format, latch timing and output-rate ceiling. DSP precision can be reduced independently.
 - **64-bit Perceptual Volume & Hard-Wired `-4.0 dB` ISO Headroom:** Selectable volume taper curves (**Perceptual $C^\infty$ / Logarithmic dB / Linear**), configurable gain smoother ramp (`12 / 25 / 50 ms`), instant `-20 dB` Studio Dim, and dedicated **Volume** OLED menu (confirmed rotary encoder level adjustment + **Encoder-only** vs. **Pot+Encoder** source toggle). The **10 kΩ linear potentiometer (`ADC2`)** uses 3-point calibration (`min / max / mid → gamma`) and an **adaptive cascaded 2nd-order low-pass filter** (steep damping below `< 1%` delta to suppress floating/open-wiper display jitter, fast tracking for `≥ 1%` turns), with automatic `-4.0 dB` intersample-over headroom during oversampling (`0.0 dB` headroom attenuation in `1× NOS`).
 - **TPDF Dither & 0/1st/2nd-Order Noise Shaper:** Lee-damped 2nd-order NTF (`c1 = 1.60, c2 = -0.70`) with mandatory pre-quantizer TPDF dither and automatic bypass in `1× NOS`.
 - **Dual DEM Clock Oscillator:** Synchronized outputs (`GPIO 8/9`, permanently locked to `SLOW` slew / `2 mA` drive) at `1/8, 1/4, 1/2, 1×, 2×, 3× Fs` plus optional **Spread-DEM** (`±10 Hz` `SIN` / `COS` modulation).
@@ -50,17 +50,20 @@ Internal Signal Generator               ─┼─► 32 KB SRAM De-Jitter Ring (
 
 ## Filter profiles
 
-The OLED and UART offer two FIR profiles. Stage 1 uses Q3.29 samples,
+The OLED and UART offer three FIR profiles. Stage 1 uses Q3.29 samples,
 Q2.30 coefficients and 64-bit accumulators. The tap count describes the
-first stage only. Stages 2 and 3 are shared.
+first stage only. The table covers the standard path.
 
 | Menu | UART | Taps | MACs per input sample per channel | When to use it |
 | --- | --- | ---: | ---: | --- |
 | 1 | `filter reference` | 351 / 255 | 88 / 64 | Default. Symmetric linear phase for constant group delay. |
 | 2 | `filter audiophile` | 224 / 96 | 224 / 96 | Minimum-phase design for an early impulse peak with frequency-dependent delay. |
+| 3 | `filter legacy` | 75 / 95 / 171 | 19 / 24 / 43 | DAC-specific linear phase. |
 
-For `Reference`, the first number applies to 4× and 8× (44.1–96 kHz) and the second to 2× (176.4/192 kHz).
-For `Audiophile`, the first number applies to 8× (44.1/48 kHz) and the second to 2×/4×.
+Reference uses 351 taps from 4× and 255 at 2×. Audiophile uses 224 taps from 8× and 96 at 2×/4×.
+
+**176.4 and 192 kHz at 4×** use a separate design. The wider transition above the audio band permits shorter filters. Stage 1 uses 55 taps for Reference, 40 for Audiophile and 47 for Legacy. Legacy here is a rate-specific variant, not the original 171-tap response. All three use a 23-tap second stage. The release host impulse test covers 0–20 kHz and the corresponding first and second image bands at 125 Hz spacing. It does not certify the entire ultrasonic range or analog output. At these input rates only the Burr-Brown family permits 4×. Other formats permit up to 2×. The fast 4× implementation processes a full block per channel and specializes the quantization loop by order. The host test compares its samples and channel state against the scalar implementation. At 1× noise shaping is bypassed. At 2× and 4× orders 0–5 are selectable, with TPDF forced from order 2.
+
 At 44.1 kHz the target passband ends at 20 kHz and the first image starts
 at 24.1 kHz. The longer Reference filter adds 24 input samples of delay.
 Legacy UART names `sharp` and `min_sharp` still select the corresponding profiles.
@@ -70,32 +73,38 @@ Volume and quantization still apply. Legacy NOS settings select 1x and retain
 Reference for subsequent oversampling. Retired profiles including Slow fall back to Reference.
 The firmware does not rewrite saved settings until you issue `save`.
 The Reference profile uses Kaiser-windowed half-band stages tuned for >150 dB
-Q3.29 image rejection at 4×/8× (Stage 1: 351 taps / β = 17.0, Stage 2: 51 taps / β = 17.5,
+Q3.29 image rejection at standard 4×/8× up to 96 kHz (Stage 1: 351 taps / β = 17.0, Stage 2: 51 taps / β = 17.5,
 Stage 3: 35 taps / β = 17.0; >162 dB coefficient stopband) and >145 dB at 2× (Stage 1: 255 taps / β = 15.0).
 Retired FIR designs are compiled only by historical host tests using
-`DSPMAX_TEST_LEGACY_FIR`. Firmware builds initialize only the two active
-profiles and the two shared half-band stages. The latency display uses
+`DSPMAX_TEST_LEGACY_FIR`. Firmware builds initialize the three profiles and rate-specific coefficient sets. The latency display uses
 (N-1)/2 samples at each linear stage's output rate. For Audiophile,
-it estimates stage 1 timing from the impulse peak at 2.5 input frames.
+it uses the impulse peak (2 input frames in the 176.4/192 kHz 4× path, otherwise 2.5).
 Actual minimum-phase group delay varies with frequency.
 
 ---
 
-## Supported DAC Output Formats (`PIO1` @ 381 MHz)
+## DAC Type and PIO1 clocking
 
-| # | CLI Name | Format | Word Width | Cycles/Sample | Div @ 352.8k (`44.1k` fam.) | Ideal / 16.8 Div @ 384k (`48k` fam.) | Notes |
-| :-: | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
-| 1 | `bb24` | Burr-Brown Right-Justified | 24-bit | **60** (`48+12`) | **18** (`1080` clk) | `16.5365` → `16.5352` (`+78.8 ppm`) | PCM1704 |
-| 2 | `bb20` | Burr-Brown Right-Justified | 20-bit | **60** (`40+20`) | **18** (`1080` clk) | `16.5365` → `16.5352` (`+78.8 ppm`) | PCM1702 / PCM63 |
-| 3 | `bb18` | Burr-Brown Right-Justified | 18-bit | 40 (`36+4`) | **27** (`1080` clk) | `24.8047` → `24.8047` (`0.0 ppm`) | AD1865 / PCM1701 |
-| 4 | `bb16` | Burr-Brown Right-Justified | 16-bit | 40 (`32+8`) | **27** (`1080` clk) | `24.8047` → `24.8047` (`0.0 ppm`) | PCM56 / PCM58 |
-| 5 | `tda1387` | TDA1387 Dual-Mono Balanced I²S | 16-bit | 64 | **16.875** (`1080` clk) | `15.5029` → `15.5039` (`-63.0 ppm`) | 2× TDA1387 (`+L/!L` GP16, `+R/!R` GP17, ≤ 18.4 MHz) |
-| 6 | `tda1541_sim` | TDA1541 Simultaneous (OB) | 16-bit | 40 (`32+8`) | **27** (`1080` clk) | `24.8047` → `24.8047` (`0.0 ppm`) | Offset Binary, `LE` latch |
-| 7 | `tda1541_bal` | TDA1541 Dual-Mono Balanced | 16-bit | 40 (`32+8`) | **27** (`1080` clk) | `24.8047` → `24.8047` (`0.0 ppm`) | `DATA_L/R+` (SM0) + `!DATA_L/R` (SM1) lock-step |
-| 8 | `tda1540` | TDA1540 Simultaneous (OB) | 14-bit | 32 (`28+4`) | **33.75** (`1080` clk) | `31.0059` → `31.0078` (`-63.0 ppm`) | 2× Mono chips, 14-bit Offset Binary |
-| 9 | `tda1541_staggered` | Sony CXD1244S Staggered 8Fs | 16-bit | 32 | **33.75** (`1080` clk) | `31.0059` → `31.0078` (`-63.0 ppm`) | 2× TDA1541 Dual-Mono (`BCK = 128× Fs`, `WS = 4× Fs`) |
+Press the encoder on **DAC Type → Type**, scroll and press again to apply. Long press cancels. Selecting a chip retains compatible balanced wiring, selects native DSP precision and clamps excessive OSR. It leaves the filter, dither and noise shaper alone. **Save Config** persists the selection. Old records start in Manual with their original wiring and DSP precision. Manual BB20/24 also use the corrected PCM timing.
 
-> **512 MHz Default Coherent Mode (`-1.953 ppm` @ 44.1 kHz):** At the default **512 MHz** system clock, all `44.1 kHz`-family DAC modes and `PIO0` MCLK share the coherent Q8 period `371520` (`1451.25` `clk_sys` cycles/sample @ `352.8 kHz`, **`-1.953 ppm`** offset). The table above shows the optional `381 MHz` profile dividers (`1080` `clk_sys` cycles/sample, `-62.988 ppm`).
+| Profile or UART token | Wire format | Board ceiling (kHz) |
+|---|---|---:|
+| pcm56 | 16-bit parallel L/R serial streams | 384 |
+| pcm58, pcm61 | 18-bit parallel L/R serial streams | 768 |
+| pcm1702, pcm1704 | 20 / 24 bits, selectable BCK | 768 |
+| ad1860, ad1864, ad1865 | 18 bits, AD latch pulse | 384 |
+| ad1862 | 20 bits, AD latch pulse | 384 |
+| ad1852 | I²S, 24 bits in 32-bit slots | 192 |
+| tda1387 | I²S, 16 bits | 192 |
+| tda1541, tda1541a | Simultaneous, 16-bit offset binary | 192 / 384 |
+| tda1540 | Simultaneous, 14-bit offset binary | 192 |
+| i2s16, i2s24 | Generic Philips I²S, 16 / 32-bit slots | 384 |
+
+Use `dac pcm1702 bal continuous`, `dac pcm1704 stopped` or `dac ad1865`. UART selects normal wiring unless `bal` is present. For TDA1387 dual mono use `dac tda1387 bal`. Manual commands such as `dac bb20_bal` and `dac tda1541_staggered` retain the raw mode IDs and bypass chip-specific limits. Check hardware wiring before changing profiles.
+
+For PCM1702/1704 **Auto** selects **Stopped**. LE/WCLK stays low during the pause and the first two bits. **Continuous** skips the pause on both state machines. At 768 kHz the nominal active BCK is 18.432 / 20.736 MHz stopped (48 / 54 PIO cycles), or 15.360 / 18.432 MHz continuous (40 / 48 cycles). 16/18-bit frames use 40 cycles. AD186x ends its latch pulse before the MSB. For AD1864/65 wire both latch inputs to GP15. At 512 MHz the 44.1 kHz family uses a common nominal Q8 period of 371520 at 352.8 kHz. Fractional division and ASYNC tracking affect individual edges.
+
+AD1852 requires the hardware I²S mode, synchronous MCLK and matching interpolation pins or register settings for the actual output rate. Firmware does not program the chip or change those pins. Verify the mode after each rate change. The board limits are design targets. Scope BCK, LE/WS, L/R and inverted data at the DAC under full load before hardware qualification. Compare both clock modes at equal gain with an analog analyzer.
 
 ---
 
@@ -128,7 +137,7 @@ All signals are **3.3 V logic only**. See [`GPIO_PINOUT.md`](GPIO_PINOUT.md) for
   - Home screen: turn for immediate volume, press to change pages, hold to open the menu (default 2 seconds).
   - **Display → Menu hold** sets the home-screen hold time from 0.3 to 5.0 seconds in 0.1-second steps. Press to edit, turn to choose, then press to confirm. Use **Save Config** to keep it after restart. Inside the menu, holding for 0.7 seconds still cancels or goes back.
   - Menus scroll vertically. Press a parameter to browse horizontally in its own row. Turn to preview a value and press again to apply. The highlighted value stays centered in the row, with adjacent options shown when space permits. Input, filter, oversampling, slew rate and generator presets use the same inline selection and wrap without a Back row. Hold for 700 ms to cancel or go back. The current value stays active until confirmation, including for ON/OFF options and menu volume.
-  - **DAC Mode** groups the 17 output modes by DAC type. Select I2S, BurrBrown, TDA1541 SIM, TDA1541 STAG or TDA1540. **I2S slot** (16/32 bits) or **DAC word** (16/18/20/24 bits for BurrBrown) controls the hardware format. **DSP bits** sets the actual audio resolution up to the format limit (24 bits in a 32-bit I2S slot). Changing type or hardware width resets resolution to the new maximum. TDA1540 is fixed at 14 bits.
+  - **DAC Type → Manual** exposes I²S slot width, Burr-Brown word width, TDA1541 SIM/STAG and TDA1540. **DSP bits** changes quantization without changing wire width. TDA1540 is fixed at 14 bits.
   - **Balanced** switches output wiring and preserves DSP resolution. It is unavailable for TDA1541 STAG. **Audio Opts → L/R Trim** adjusts relative channel levels. Numbered UART DAC and bit selections remain unchanged.
   - Input, filter, oversampling and slew lists open at the active setting. Sample rate and DEM mode each occupy one row in their parent menu. The encoder only offers supported DAC widths and oversampling factors and limits S/PDIF to 44.1/48 kHz.
   - Save Config, TCXO rescan and information pages remain direct actions. UART commands and the optional potentiometer remain independent of menu previews.
@@ -148,7 +157,8 @@ slew   <off | lim>
 dem    <off | 1/8 | 1/4 | 1/2 | 1x | 2x | 3x> | dem spread <off | sin | cos>
 fs     <44100 | 48000 | 88200 | 96000 | 176400 | 192000> | fs auto <on | off>
 clk    <async | sync> | clk src <auto | int | ext> | clk bw <slow | normal | fast>
-clk    mclk <on | off> | clk fifo <64 | 128 | 256 | 1024 | 2048> | clk rescan
+clk    mclk <on | off> | clk fifo <64 | 128 | 256 | 512 | 768 | 1024 | 2048> | clk rescan
+clk    profile <0..4>
 vol    <0..100 | -80..0dB | max | dim | mute> | vol curve <perc|log|lin>
 vol    pot <on|off> | vol filter <steep|med|off> | vol ramp <12|25|50>
 pot    <status | cal min | cal max | cal mid | cal reset>
@@ -163,6 +173,10 @@ gen    freq <Hz> | gen level <dBFS> | gen ch <both | left | right | invert>
 ## DAC output protection
 
 Each active TX lane chains to one prepared buffer. The return link stays disabled until Core 0 finishes refilling the previous buffer and publishes its read addresses. A completion during refill trips fault 4. On four-wire Balanced outputs, both DMA lanes read the same data and GPIO 18/19 invert the second pair. Two-wire Balanced I²S keeps its in-frame polarity encoding.
+
+All three volume curves are initialized in SRAM before audio starts. Switching curves selects an existing gain and dB table with the block configuration. If Core 1 misses its deadline, HDCD status uses only the left decoder until the right decoder is available and any requested reset has been applied.
+
+UART `perf` also prints the last eight TX observations, newest first. These survive TX recovery and performance counter resets until reboot. Time is microseconds since boot. Reason 0 means a common stall below the shutdown threshold. Other codes match the fault table. `stallSM` is the stalled state-machine mask, `slot` the expected completion, `left` the remaining positive/inverse DMA word counts (zero for a disabled inverse channel), and `age` the microseconds since last progress (modulo 2^32). `ui` indicates UI dispatch/render at observation time when performance diagnostics are enabled. These are observations of sticky flags, not a count of individual missed clocks.
 
 Performance diagnostics v2 report `BAL_ARM` for the inverse DMA address update. With 16× FIR active, Core 0 samples one input frame every 256 processed blocks. The six intervals cover FIR stages 1–4, output gain/phase/de-emphasis and noise shaping with dither and quantization. They include timestamp overhead. A UI stall count indicates where a stall was observed and cannot establish causation.
 
@@ -181,21 +195,38 @@ The event log reports `TX_RESTART` or `TX_LOCKED` with a numeric reason.
 | 3 | TX DMA read or write error |
 | 4 | Completion for a busy or unexpected DMA slot, or late refill |
 | 5 | One-sided Balanced stall or more than two words of DMA skew |
-| 6 | Three TX stall observations within 100 ms |
+| 6 | Three common TX stall observations spanning less than 100 ms (sliding window) |
+| 7 | No complete TX block available for the next DMA slot |
+| 8 | Sustained DSP overload. Each fill taking ≥92% of its nominal period adds two points and a shorter fill removes one. At 32 points the relay drops and TX stops. |
 
 An isolated common stall increments diagnostics without forcing a relay cycle. These counters do not measure analog output quality.
 
 ## Latency & RP2350 Resource Budget
 
-| Input Rate | OSR → Output | Estimated Latency (Reference) | Target Clock / CPU Load (`@ 512 MHz`) |
-| :--- | :--- | :---: | :---: |
-| `44.1 / 48 kHz` | `8×` → `352.8 / 384 kHz` | **3.83 / 3.52 ms** | *Pending HW measurement (+34.4% headroom vs. 381 MHz)* |
-| `88.2 / 96 kHz` | `4×` → `352.8 / 384 kHz` | **1.90 / 1.75 ms** | *Pending HW measurement (351-tap Stage 1 + 51-tap Stage 2)* |
-| `176.4 / 192 kHz` | `2×` → `352.8 / 384 kHz` | **0.79 / 0.73 ms** | *Pending HW measurement* |
+Select a profile in Clocking → Latency or use `clk profile N`. Choosing a manual FIFO value returns to profile 0. Use the existing save action for persistence. V4 reads V1–V3 and keeps V3 latency settings. The ARM configuration remains 40 bytes.
 
-- **Flash:** ~124 KB / 4 MB (~3.0%)
-- **SRAM:** ~66 KB `.bss` (~80 KB total incl. stacks) / 520 KB (~15%, >440 KB free)
-- **DMA:** 5 / 16 channels · **PIO:** 6 / 12 state machines (SSD1322 adds one DMA channel, one state machine and 16 KiB SRAM) · **System Clock:** `512.0 MHz` (`1536 MHz VCO / 3`, `VREG 1.50 V`), **QSPI Flash Clock:** `73.1 MHz` (`PICO_FLASH_SPI_CLKDIV=7`). Automatic watchdog-safe fallback: `307.2 MHz` (`1536 MHz / 5`, `VREG 1.20 V`, `CLKDIV=4`).
+| N | Profile | Model limit | Input frames/block | Requested RX | Target TX duration |
+|---|---|---|---|---|---|
+| 0 | Manual | 20 ms | 2–8 | 64–2048 frames | 2 blocks |
+| 1 | Ultra | 4 ms | 2–8 | 64 frames | 2 blocks |
+| 2 | Low | 8 ms | 8 | 4 ms | 1 ms |
+| 3 | Reference | 15 ms | 16 | 8 ms | 3 ms |
+| 4 | Maximum | 20 ms | 16 | 12 ms | 4 ms |
+
+Profiles 0–1 use the original direct refill path. Profiles 2–4 use a 32 KiB packed TX pool including the two DMA-owned slots. The highest-priority handler publishes completed buffers and arms only ready buffers. A lower-priority software interrupt runs the parallel DSP job and publishes the refill after packing. Empty queues mute and enter bounded recovery. The ASYNC feedback interval changes from 16 to 32 or 64 input frames with deeper buffers. SYNC retains its fixed divider.
+
+The RX target is limited to 2048 frames and reduced if necessary to fit the budget after filter delay, queue, PIO and block margins. Use `status` for the effective target, total TX slots, minimum ready blocks before handoff and cumulative starvation events. The latency display estimates digital streaming delay from the current FIFO fill. The generator bypasses RX. Startup, relay qualification and external converters are excluded. Minimum-phase delay is an estimate. A physical latency guarantee needs independent measurement.
+
+In `perf`, IRQ_TOTAL measures the DMA handler. In queued profiles BLOCK_FILL measures the DSP producer, which is also checked against the block deadline. DMA may preempt the producer. Do not equate IRQ_TOTAL alone with CPU load. The low-water mark restarts with each TX configuration.
+
+### Muted bench
+
+The 512 MHz diagnostic build supports a one-shot SWD matrix. **Disconnect all drivers from GP10–12 before arming.** The fixture briefly drives the I²S input pads with PIO0 SM2 and an additional DMA channel. It loops five stereo frames containing complementary 32-bit words. The normal PIO receiver, RX DMA and both cores remain in the path. Frames are checked before crossfeed. The nominal source rate is 192 kHz (512 MHz / 20.83203125 / 128). It shares the system clock and cannot qualify an asynchronous external transmitter.
+
+Write `0x49325331` to `lab_drive_key` followed by `0x44535039` to `lab_request` only with the pins free. Leave SWD disconnected while running. The fixture forces the relay low, disables Auto-Fs during the matrix, restores the configuration and releases the pins on completion. Read `lab_result[0]` (3 complete, 4 rejected, 5 setup failure, 6 OSR failure) and `lab_rows` after completion. A completed run can include failing rows. See `src/lab_matrix.h` for row order and counters.
+
+- **SRAM:** use the release linker map from `__end__` to `__HeapLimit` for the remaining contiguous space before dynamic allocation. Each core has a separate 4 KiB stack.
+- **System Clock:** `512.0 MHz` (`1536 MHz VCO / 3`, `VREG 1.50 V`), **QSPI Flash Clock:** `73.1 MHz` (`PICO_FLASH_SPI_CLKDIV=7`). Automatic watchdog-safe fallback: `307.2 MHz` (`1536 MHz / 5`, `VREG 1.20 V`, `CLKDIV=4`).
 
 ---
 
