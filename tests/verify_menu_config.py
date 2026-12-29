@@ -32,12 +32,20 @@ int main(void) {
     cfg.dac_bck = 2;
     cfg.menu_hold_100ms = 7;
     cfg.oled_dim_timeout_s = 300;
+    cfg.dem_mode = DSPMAX_DEM_4X;
+    cfg.dem_spread = DSPMAX_DEM_SPREAD_3PCT;
     assert(config_store_save(&cfg,&cal));
-    assert(config_store_load(&loaded,&result) == 4 && loaded.latency_profile==3);
+    assert(config_store_load(&loaded,&result) == 5 && loaded.latency_profile==3);
     assert(loaded.dac_profile==5 && loaded.dac_bck==2);
+    assert(loaded.dem_mode==DSPMAX_DEM_4X && loaded.dem_spread==DSPMAX_DEM_SPREAD_3PCT);
     assert(loaded.menu_hold_100ms == 7);
     config_blob_t blob;
     memcpy(&blob, sector, sizeof(blob));
+    blob.version = 4;
+    blob.crc32 = calc_crc32(&blob, offsetof(config_blob_t, crc32));
+    memcpy(sector,&blob,sizeof(blob));
+    assert(config_store_load(&loaded,&result) == 4 && loaded.latency_profile==3);
+    assert(loaded.dem_mode==DSPMAX_DEM_OFF && loaded.dem_spread==DSPMAX_DEM_SPREAD_OFF);
     blob.version = 3;
     blob.crc32 = calc_crc32(&blob, offsetof(config_blob_t, crc32));
     memcpy(sector,&blob,sizeof(blob));
@@ -55,7 +63,7 @@ int main(void) {
     assert(loaded.oled_brightness == cfg.oled_brightness && result.gamma == cal.gamma);
     cfg.menu_hold_100ms = 51;
     assert(config_store_save(&cfg,&cal));
-    assert(config_store_load(&loaded,&result) == 4 && loaded.menu_hold_100ms == 20);
+    assert(config_store_load(&loaded,&result) == 5 && loaded.menu_hold_100ms == 20);
     sector[offsetof(config_blob_t, cfg)] ^= 1;
     assert(!config_store_load(&loaded,&result));
 }

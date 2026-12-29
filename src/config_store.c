@@ -20,7 +20,7 @@
 #include "hardware/sync.h"
 
 #define CONFIG_STORE_MAGIC    0x44535031u /* "DSP1" */
-#define CONFIG_STORE_VERSION  4u
+#define CONFIG_STORE_VERSION  5u
 
 /* V2 nutzt das bisherige Fuellbyte vor dem 16-Bit-Dim-Timeout. */
 _Static_assert(offsetof(dspmax_runtime_config_t, oled_dim_timeout_s) ==
@@ -97,6 +97,11 @@ uint32_t config_store_load(dspmax_runtime_config_t *cfg, volume_pot_cal_t *pot_c
     if (stored->version < 4u) {
         cfg->dac_profile = 0;
         cfg->dac_bck = 0;
+    }
+    if (stored->version < 5u) {
+        /* V5 renumbered dspmax_dem_mode_t / dspmax_dem_spread_t -> reset safely */
+        cfg->dem_mode = DSPMAX_DEM_OFF;
+        cfg->dem_spread = DSPMAX_DEM_SPREAD_OFF;
     }
     *pot_cal = stored->pot_cal;
     if (stored->version == 1u || cfg->menu_hold_100ms < DSPMAX_MENU_HOLD_MIN_100MS ||

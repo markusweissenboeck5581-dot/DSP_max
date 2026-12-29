@@ -53,6 +53,7 @@ typedef struct {
     int32_t  s3[2u * FIR_S3_HIST];
     uint32_t s3_pos;
     uint32_t prng_state;
+    int32_t  dither_prev;
     int64_t  ns_err1_q32;
     int64_t  ns_err2_q32;
     int32_t  vol_gain_q31;
@@ -117,23 +118,31 @@ static int32_t ref_vol(ref_ch_t *ch, int32_t s_q29, int32_t t_q31, int32_t a_q31
 }
 
 static int32_t ref_quantize(ref_ch_t *ch, int32_t s_q29, uint8_t bits,
-                            bool dither, uint8_t shaper, uint8_t osr) {
+                            uint8_t dither, uint8_t shaper, uint8_t osr) {
     if (bits < 14u) bits = 14u;
     if (bits > 24u) bits = 24u;
     uint8_t eff_sh = (osr <= DSPMAX_OSR_1X) ? DSPMAX_SHAPER_OFF : shaper;
-    bool    eff_dt = dither || (eff_sh >= DSPMAX_SHAPER_2ND);
+    uint8_t eff_dt = (dither < DSPMAX_DITHER_COUNT) ? dither : DSPMAX_DITHER_HP_TPDF;
+    if (eff_dt == DSPMAX_DITHER_OFF && eff_sh >= DSPMAX_SHAPER_2ND) {
+        eff_dt = DSPMAX_DITHER_HP_TPDF;
+    }
     uint32_t margin = 0u;
     if (eff_sh >= DSPMAX_SHAPER_2ND) margin = 4u;
     else if (eff_sh == DSPMAX_SHAPER_1ST) margin = 2u;
-    else if (eff_dt) margin = 1u;
+    else if (eff_dt != DSPMAX_DITHER_OFF) margin = 1u;
 
     const int64_t fs_i  = (int64_t)(1u << (bits - 1u));
     const int64_t scale = fs_i - (int64_t)margin;
     const int64_t v_q32 = (int64_t)s_q29 * scale * INT64_C(8);
-    const int64_t d_q32 = eff_dt
-                              ? ((int64_t)(int32_t)prng_next_u32(&ch->prng_state) +
-                                 (int64_t)(int32_t)prng_next_u32(&ch->prng_state))
-                              : 0;
+    int64_t d_q32 = 0;
+    if (eff_dt == DSPMAX_DITHER_HP_TPDF) {
+        int32_t r = (int32_t)prng_next_u32(&ch->prng_state);
+        d_q32 = (int64_t)r - (int64_t)ch->dither_prev;
+        ch->dither_prev = r;
+    } else if (eff_dt == DSPMAX_DITHER_TPDF) {
+        d_q32 = (int64_t)(int32_t)prng_next_u32(&ch->prng_state) +
+                (int64_t)(int32_t)prng_next_u32(&ch->prng_state);
+    }
     int64_t shaped = v_q32;
     if (eff_sh == DSPMAX_SHAPER_1ST) {
         shaped = v_q32 - ch->ns_err1_q32;
@@ -321,7 +330,7 @@ int main(void) {
     for (uint32_t b = 0u; b < 5u; ++b) {
         for (uint32_t s = 0u; s < 3u; ++s) {
             for (uint32_t o = 0u; o < 4u; ++o) {
-                for (uint32_t d = 0u; d < 2u; ++d) {
+                for (uint32_t d = 0u; d < DSPMAX_DITHER_COUNT; ++d) {
                     dspmax_channel_state_t dut;
                     ref_ch_t               ref;
                     dspmax_channel_init(&dut, 0xCAFEBABEu);
@@ -329,9 +338,9 @@ int main(void) {
                     ref.prng_state = 0xCAFEBABEu;
                     for (uint32_t v = 0u; v < 7u; ++v) {
                         int32_t q_dut = dspmax_quantize_dither(&dut, k_q29_extremes[v],
-                                                               k_bits[b], d != 0u, (uint8_t)s, k_osrs[o]);
+                                                               k_bits[b], (uint8_t)d, (uint8_t)s, k_osrs[o]);
                         int32_t q_ref = ref_quantize(&ref, k_q29_extremes[v],
-                                                     k_bits[b], d != 0u, (uint8_t)s, k_osrs[o]);
+                                                     k_bits[b], (uint8_t)d, (uint8_t)s, k_osrs[o]);
                         assert(q_dut == q_ref);
                         check_output_bounds(&q_dut, 1u, k_bits[b]);
                     }

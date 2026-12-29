@@ -175,20 +175,16 @@ static bool parse_vol_cmd(const char *tok2, const char *tok3, uart_cmd_t *cmd) {
 
 static bool parse_dem_cmd(const char *tok2, const char *tok3, uart_cmd_t *cmd) {
     static const cmd_map_entry_t k_dem_map[] = {
-        { "off",  DSPMAX_DEM_OFF  }, { "0",    DSPMAX_DEM_OFF  },
-        { "1/8",  DSPMAX_DEM_DIV8 }, { "div8", DSPMAX_DEM_DIV8 },
-        { "1/4",  DSPMAX_DEM_DIV4 }, { "div4", DSPMAX_DEM_DIV4 },
-        { "1/2",  DSPMAX_DEM_DIV2 }, { "div2", DSPMAX_DEM_DIV2 },
-        { "1x",   DSPMAX_DEM_1X   }, { "1",    DSPMAX_DEM_1X   },
-        { "2x",   DSPMAX_DEM_2X   }, { "2",    DSPMAX_DEM_2X   },
-        { "3x",   DSPMAX_DEM_3X   }, { "3",    DSPMAX_DEM_3X   }
+        { "off",  DSPMAX_DEM_OFF }, { "0", DSPMAX_DEM_OFF },
+        { "2x",   DSPMAX_DEM_2X  }, { "2", DSPMAX_DEM_2X  },
+        { "4x",   DSPMAX_DEM_4X  }, { "4", DSPMAX_DEM_4X  },
+        { "6x",   DSPMAX_DEM_6X  }, { "6", DSPMAX_DEM_6X  },
+        { "8x",   DSPMAX_DEM_8X  }, { "8", DSPMAX_DEM_8X  }
     };
     static const cmd_map_entry_t k_spread_map[] = {
-        { "off",     DSPMAX_DEM_SPREAD_OFF }, { "0",  DSPMAX_DEM_SPREAD_OFF },
-        { "sin",     DSPMAX_DEM_SPREAD_SIN }, { "sinus",   DSPMAX_DEM_SPREAD_SIN },
-        { "on",      DSPMAX_DEM_SPREAD_SIN }, { "1",       DSPMAX_DEM_SPREAD_SIN },
-        { "cos",     DSPMAX_DEM_SPREAD_COS }, { "cosinus", DSPMAX_DEM_SPREAD_COS },
-        { "2",       DSPMAX_DEM_SPREAD_COS }
+        { "off",  DSPMAX_DEM_SPREAD_OFF  }, { "sync", DSPMAX_DEM_SPREAD_OFF  }, { "0", DSPMAX_DEM_SPREAD_OFF  },
+        { "3%",   DSPMAX_DEM_SPREAD_3PCT }, { "3",    DSPMAX_DEM_SPREAD_3PCT }, { "on", DSPMAX_DEM_SPREAD_3PCT }, { "1", DSPMAX_DEM_SPREAD_3PCT },
+        { "5%",   DSPMAX_DEM_SPREAD_5PCT }, { "5",    DSPMAX_DEM_SPREAD_5PCT }, { "2",  DSPMAX_DEM_SPREAD_5PCT }
     };
 
     int v = 0;
@@ -545,9 +541,20 @@ static void parse_line(const char *line, uart_cmd_t *cmd) {
             cmd->id = UART_CMD_TCXO_RESCAN;
             return;
         }
-    } else if (strcmp(tok1, "dither") == 0 && parse_on_off(tok2, &cmd->arg.flag)) {
-        cmd->id = UART_CMD_SET_DITHER;
-        return;
+    } else if (strcmp(tok1, "dither") == 0) {
+        if (strcmp(tok2, "hp") == 0 || strcmp(tok2, "hp-tpdf") == 0 || strcmp(tok2, "on") == 0 || strcmp(tok2, "1") == 0) {
+            cmd->id         = UART_CMD_SET_DITHER;
+            cmd->arg.dither = DSPMAX_DITHER_HP_TPDF;
+            return;
+        } else if (strcmp(tok2, "tpdf") == 0 || strcmp(tok2, "white") == 0 || strcmp(tok2, "2") == 0) {
+            cmd->id         = UART_CMD_SET_DITHER;
+            cmd->arg.dither = DSPMAX_DITHER_TPDF;
+            return;
+        } else if (strcmp(tok2, "off") == 0 || strcmp(tok2, "0") == 0) {
+            cmd->id         = UART_CMD_SET_DITHER;
+            cmd->arg.dither = DSPMAX_DITHER_OFF;
+            return;
+        }
     } else if ((strcmp(tok1, "shaper") == 0 || strcmp(tok1, "ns") == 0) &&
                lookup_map(k_shaper_map, sizeof(k_shaper_map) / sizeof(k_shaper_map[0]), tok2, &val)) {
         cmd->id         = UART_CMD_SET_SHAPER;
@@ -647,10 +654,10 @@ void uart_parser_print_help(void) {
     for (unsigned i = 1; i < DP_COUNT; ++i) printf(" %s", dac_profiles[i].token);
     printf("\n");
     printf("  bits   <14|16|18|20|24>      : Set output word width\n");
-    printf("  dither <on|off>              : TPDF dithering on/off\n");
+    printf("  dither <hp|tpdf|off>         : High-Pass TPDF (default), white TPDF, or off\n");
     printf("  shaper <0|1|2>               : Noise shaper (0=OFF, 1=1st, 2=2nd-Order)\n");
     printf("  slew   <off|lim>             : PIO slew/drive (off=FAST/12mA, lim=SLOW 2/4mA)\n");
-    printf("  dem    <off|1/8|1/4|1/2|1x|2x|3x> | dem spread <off|sin|cos>\n");
+    printf("  dem    <off|2x|4x|6x|8x> | dem spread <off|sync|3%%|5%%>\n");
     printf("                               : Dual DEM clock (relative to Fs) & +/-10 Hz spread\n");
     printf("  fs     <44100|48000|88200|96000|176400|192000> | fs auto <on|off>\n");
     printf("                               : Sample rate + Dual-TCXO family (22.58/24.58 MHz)\n");

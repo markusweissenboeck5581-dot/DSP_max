@@ -51,6 +51,7 @@ typedef struct {
     /* TPDF-Dither-PRNG, Q32.32 5-Tap-Fehlerzustand (bis 5. Ordnung Chebyshev),
      * DC-Blocker, 8x De-Emphasis, HDCD-Decoder & Q0.31 Volume-Gain */
     uint32_t prng_state;
+    int32_t  dither_prev;
     int64_t  ns_err1_q32;
     int64_t  ns_err2_q32;
     int64_t  ns_err3_q32;
@@ -91,6 +92,22 @@ void dspmax_process_sample_profiled(dspmax_channel_state_t *ch, int32_t in_sampl
                                     int32_t target_gain_q31, int32_t gain_alpha_q31,
                                     int32_t *out_samples, uint32_t marks[7], uint32_t (*stamp)(void));
 
+/* Interne FIR-Kaskaden-Knoten (Q3.29) fuer Westlake-Transiententests (0 % Echtzeit-Overhead) */
+typedef struct {
+    int32_t x_q29;      /* Eingang nach HDCD/DC-Blocker (1x) */
+    int32_t s1_q29[2];  /* Stufe 1 Ausgang (2x) */
+    int32_t s2_q29[4];  /* Stufe 2 Ausgang (4x) */
+    int32_t s3_q29[8];  /* Stufe 3 Ausgang (8x, vor Volume & 20-Bit-Quantisierung) */
+} dspmax_fir_trace_t;
+
+void    dspmax_process_sample_trace(dspmax_channel_state_t *ch,
+                                    int32_t in_sample_32,
+                                    const dspmax_runtime_config_t *cfg,
+                                    int32_t target_gain_q31,
+                                    int32_t gain_alpha_q31,
+                                    int32_t *out_samples,
+                                    dspmax_fir_trace_t *trace);
+
 /* Delay in input frames. Minimum phase uses an impulse-peak estimate. */
 /* Both cores, 176.4/192 kHz 4x FIR only. Output capacity is 4 * frames. */
 void dspmax_process_hr4(dspmax_channel_state_t *ch, const int32_t *in, unsigned frames,
@@ -104,7 +121,7 @@ float   dspmax_filter_group_delay_samples(dspmax_filter_mode_t mode, uint8_t osr
 int32_t dspmax_quantize_dither(dspmax_channel_state_t *ch,
                                int32_t sample_q29,
                                uint8_t target_bits,
-                               bool enable_dither,
+                               uint8_t dither_mode,
                                uint8_t shaper_order,
                                uint8_t osr_factor);
 

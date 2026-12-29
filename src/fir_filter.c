@@ -579,7 +579,7 @@ static inline int32_t __not_in_flash_func(apply_deemph_q29)(dspmax_channel_state
 static inline int32_t __not_in_flash_func(quantize_dither_core)(dspmax_channel_state_t *ch,
                                                                 int32_t sample_q29,
                                                                 uint8_t target_bits,
-                                                                bool eff_dither,
+                                                                uint8_t eff_dither,
                                                                 uint8_t eff_shaper,
                                                                 uint8_t rate_tier,
                                                                 int32_t fs_i,
@@ -587,7 +587,13 @@ static inline int32_t __not_in_flash_func(quantize_dither_core)(dspmax_channel_s
     const int64_t v_q32 = (int64_t)sample_q29 * scale;
 
     int64_t d_q32 = 0;
-    if (eff_dither) {
+    if (eff_dither == DSPMAX_DITHER_HP_TPDF) {
+        uint32_t state = ch->prng_state;
+        int32_t r = (int32_t)prng_next_u32(&state);
+        d_q32 = (int64_t)r - (int64_t)ch->dither_prev;
+        ch->dither_prev = r;
+        ch->prng_state = state;
+    } else if (eff_dither == DSPMAX_DITHER_TPDF) {
         uint32_t state = ch->prng_state;
         d_q32 = (int32_t)prng_next_u32(&state);
         d_q32 += (int32_t)prng_next_u32(&state);
@@ -648,9 +654,9 @@ static inline uint8_t shaper_rate_tier(uint32_t out_fs_hz) {
     return 2u;                           /*  88.2 /  96 kHz (2x-Klasse) */
 }
 
-static inline void prepare_quant_params(uint8_t bits_in, bool dither_in,
+static inline void prepare_quant_params(uint8_t bits_in, uint8_t dither_in,
                                         uint8_t shaper_in, uint8_t osr_in,
-                                        uint8_t *bits_out, bool *eff_dither_out,
+                                        uint8_t *bits_out, uint8_t *eff_dither_out,
                                         uint8_t *eff_shaper_out,
                                         int32_t *fs_i_out, int32_t *scale_out) {
     uint8_t target_bits = bits_in;
@@ -662,9 +668,12 @@ static inline void prepare_quant_params(uint8_t bits_in, bool dither_in,
     const uint8_t eff_shaper = (osr_in <= DSPMAX_OSR_1X) ? DSPMAX_SHAPER_OFF : shaper_in;
 
     /* Pflicht-Invariante gegen Idle Tones / Grenzzyklen:
-     * Ab 2.-Ordnung-Error-Feedback bleibt TPDF-Dither (+/-1 LSB dreieckig)
-     * IMMER unmittelbar vor dem Quantisierer aktiv. */
-    const bool eff_dither = dither_in || (eff_shaper >= DSPMAX_SHAPER_2ND);
+     * Ab 2.-Ordnung-Error-Feedback bleibt TPDF-Dither (+/-1 LSB dreieckig,
+     * Standard: HP-TPDF) IMMER unmittelbar vor dem Quantisierer aktiv. */
+    uint8_t eff_dither = (dither_in < DSPMAX_DITHER_COUNT) ? dither_in : DSPMAX_DITHER_HP_TPDF;
+    if (eff_dither == DSPMAX_DITHER_OFF && eff_shaper >= DSPMAX_SHAPER_2ND) {
+        eff_dither = DSPMAX_DITHER_HP_TPDF;
+    }
 
     /* Quantisierer-Sicherheitsabstand gegen 0-dBFS-Grenzclipping durch Dither/Shaper:
      *   - 5th: 48 LSB | 4th: 24 LSB | 3rd: 12 LSB | 2nd: 4 LSB | 1st: 2 LSB | TPDF: 1 LSB */
@@ -679,7 +688,7 @@ static inline void prepare_quant_params(uint8_t bits_in, bool dither_in,
         lsb_margin_u = 4u;
     } else if (eff_shaper == DSPMAX_SHAPER_1ST) {
         lsb_margin_u = 2u;
-    } else if (eff_dither) {
+    } else if (eff_dither != DSPMAX_DITHER_OFF) {
         lsb_margin_u = 1u;
     }
 
@@ -694,13 +703,12 @@ static inline void prepare_quant_params(uint8_t bits_in, bool dither_in,
 int32_t __not_in_flash_func(dspmax_quantize_dither)(dspmax_channel_state_t *ch,
                                                     int32_t sample_q29,
                                                     uint8_t target_bits,
-                                                    bool enable_dither,
+                                                    uint8_t dither_mode,
                                                     uint8_t shaper_order,
                                                     uint8_t osr_factor) {
-    uint8_t q_bits, q_shaper;
-    bool    q_dither;
+    uint8_t q_bits, q_shaper, q_dither;
     int32_t q_fs_i, q_scale;
-    prepare_quant_params(target_bits, enable_dither, shaper_order, osr_factor,
+    prepare_quant_params(target_bits, dither_mode, shaper_order, osr_factor,
                          &q_bits, &q_dither, &q_shaper, &q_fs_i, &q_scale);
     const uint8_t tier = (osr_factor >= DSPMAX_OSR_8X) ? 0u : ((osr_factor >= DSPMAX_OSR_4X) ? 1u : 2u);
     return quantize_dither_core(ch, sample_q29, q_bits, q_dither, q_shaper, tier, q_fs_i, q_scale);
@@ -730,7 +738,7 @@ static inline int32_t __not_in_flash_func(finalize_osr_sample)(dspmax_channel_st
                                                                bool invert_phase,
                                                                int32_t target_gain_q31,
                                                                int32_t gain_alpha_q31,
-                                                               uint8_t q_bits, bool q_dither,
+                                                               uint8_t q_bits, uint8_t q_dither,
                                                                uint8_t q_shaper, uint8_t q_tier,
                                                                int32_t q_fs_i, int32_t q_scale) {
     const int32_t v = prepare_output(ch, s_q29, deemph_on, de_b0, de_b1, de_a1,
@@ -774,9 +782,8 @@ void __not_in_flash_func(dspmax_process_hr4)(
     for (unsigned i=0;i<n;++i)
         out[i]=prepare_output(ch,out[i],de,b0,b1,a1,cfg->invert_phase,gain,alpha);
 
-    uint8_t bits, order;
+    uint8_t bits, order, dither;
     int32_t fs_i, scale;
-    bool dither;
     prepare_quant_params(cfg->output_bits,cfg->dither_enabled,cfg->shaper_order,4,
                          &bits,&dither,&order,&fs_i,&scale);
     // Both supported output rates use tier 0. TPDF is mandatory at orders 2..5.
@@ -787,10 +794,10 @@ void __not_in_flash_func(dspmax_process_hr4)(
     switch (order) {
         case 0: HR_QUANT(0,dither); break;
         case 1: HR_QUANT(1,dither); break;
-        case 2: HR_QUANT(2,true); break;
-        case 3: HR_QUANT(3,true); break;
-        case 4: HR_QUANT(4,true); break;
-        default: HR_QUANT(5,true); break;
+        case 2: HR_QUANT(2,dither); break;
+        case 3: HR_QUANT(3,dither); break;
+        case 4: HR_QUANT(4,dither); break;
+        default: HR_QUANT(5,dither); break;
     }
 #undef HR_QUANT
 }
@@ -801,7 +808,7 @@ static void __attribute__((noinline, noclone)) __not_in_flash_func(process_sampl
                                     int32_t target_gain_q31, int32_t gain_alpha_q31,
                                     int32_t *out_samples, uint32_t marks[7], uint32_t (*stamp)(void)) {
     const uint8_t bits   = cfg->output_bits;
-    const bool    dither = cfg->dither_enabled;
+    const uint8_t dither = cfg->dither_enabled;
     const uint8_t shaper = cfg->shaper_order;
     const uint8_t osr    = cfg->osr_factor;
     int32_t x_q29        = (cfg->sample_rate_hz == 44100u && cfg->hdcd_mode != DSPMAX_HDCD_OFF)
@@ -812,8 +819,7 @@ static void __attribute__((noinline, noclone)) __not_in_flash_func(process_sampl
         x_q29 = apply_dc_blocker_q29(ch, x_q29);
     }
 
-    uint8_t q_bits, q_shaper;
-    bool    q_dither;
+    uint8_t q_bits, q_shaper, q_dither;
     int32_t q_fs_i, q_scale;
     prepare_quant_params(bits, dither, shaper, osr,
                          &q_bits, &q_dither, &q_shaper, &q_fs_i, &q_scale);
@@ -982,6 +988,60 @@ void __not_in_flash_func(dspmax_process_sample_profiled)(
         return;
     }
     process_sample_impl(ch, in_sample_32, cfg, target_gain_q31, gain_alpha_q31, out_samples, marks, stamp);
+}
+
+void dspmax_process_sample_trace(dspmax_channel_state_t *ch,
+                                 int32_t in_sample_32,
+                                 const dspmax_runtime_config_t *cfg,
+                                 int32_t target_gain_q31,
+                                 int32_t gain_alpha_q31,
+                                 int32_t *out_samples,
+                                 dspmax_fir_trace_t *trace) {
+    if (!trace || cfg->osr_factor != DSPMAX_OSR_8X || cfg->filter_mode == DSPMAX_FILTER_NOS) {
+        dspmax_process_sample(ch, in_sample_32, cfg, target_gain_q31, gain_alpha_q31, out_samples);
+        return;
+    }
+    memset(trace, 0, sizeof(*trace));
+    int32_t x_q29 = (cfg->sample_rate_hz == 44100u && cfg->hdcd_mode != DSPMAX_HDCD_OFF)
+                        ? hdcd_process_sample_q29(&ch->hdcd, in_sample_32,
+                                                  cfg->hdcd_mode, target_gain_q31)
+                        : (in_sample_32 >> 2);
+    if (cfg->dc_blocker) x_q29 = apply_dc_blocker_q29(ch, x_q29);
+    trace->x_q29 = x_q29;
+
+    uint8_t q_bits, q_shaper, q_dither;
+    int32_t q_fs_i, q_scale;
+    prepare_quant_params(cfg->output_bits, cfg->dither_enabled, cfg->shaper_order, cfg->osr_factor,
+                         &q_bits, &q_dither, &q_shaper, &q_fs_i, &q_scale);
+    const uint8_t q_tier    = shaper_rate_tier(cfg->sample_rate_hz * (uint32_t)cfg->osr_factor);
+    const bool    deemph_on = (cfg->deemph_mode == DSPMAX_DEEMPH_ON) ||
+                              (cfg->deemph_mode == DSPMAX_DEEMPH_AUTO && g_deemph_auto_flag);
+
+    hb_push(ch->s1, &ch->s1_pos, FIR_S1_HIST, x_q29);
+    if (cfg->filter_mode == DSPMAX_FILTER_MIN_SHARP) {
+        poly2_interp2(ch->s1, ch->s1_pos, g_audio8_even, g_audio8_odd,
+                      BRANCH_LEN(g_audio8_even), &trace->s1_q29[0], &trace->s1_q29[1]);
+    } else {
+        hb_interp2(ch->s1, ch->s1_pos, HB_PARAMS(g_ref8), &trace->s1_q29[0], &trace->s1_q29[1]);
+    }
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        hb_push(ch->s2, &ch->s2_pos, FIR_S2_HIST, trace->s1_q29[i]);
+        hb_interp2_wide(ch->s2, ch->s2_pos, HB_PARAMS(g_q_s2),
+                        &trace->s2_q29[2u * i], &trace->s2_q29[2u * i + 1u]);
+    }
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        hb_push(ch->s3, &ch->s3_pos, FIR_S3_HIST, trace->s2_q29[i]);
+        hb_interp2_wide(ch->s3, ch->s3_pos, HB_PARAMS(g_q_s3),
+                        &trace->s3_q29[2u * i], &trace->s3_q29[2u * i + 1u]);
+        out_samples[2u * i] = finalize_osr_sample(ch, trace->s3_q29[2u * i], deemph_on,
+                                                  g_deemph_b0_q30, g_deemph_b1_q30, g_deemph_a1_q30,
+                                                  cfg->invert_phase, target_gain_q31, gain_alpha_q31,
+                                                  q_bits, q_dither, q_shaper, q_tier, q_fs_i, q_scale);
+        out_samples[2u * i + 1u] = finalize_osr_sample(ch, trace->s3_q29[2u * i + 1u], deemph_on,
+                                                       g_deemph_b0_q30, g_deemph_b1_q30, g_deemph_a1_q30,
+                                                       cfg->invert_phase, target_gain_q31, gain_alpha_q31,
+                                                       q_bits, q_dither, q_shaper, q_tier, q_fs_i, q_scale);
+    }
 }
 
 /* Linear phase delay (N-1)/2 expressed in input frames.

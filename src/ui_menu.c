@@ -199,6 +199,14 @@ static const char *dac_short(dspmax_dac_mode_t d) {
     }
 }
 
+static const char *dither_short(uint8_t mode) {
+    switch (mode) {
+        case DSPMAX_DITHER_HP_TPDF: return "HP-TPDF";
+        case DSPMAX_DITHER_TPDF:    return "TPDF";
+        default:                    return "OFF";
+    }
+}
+
 static const char *shaper_short(uint8_t order) {
     switch (order) {
         case DSPMAX_SHAPER_1ST: return "1st";
@@ -246,20 +254,18 @@ static const char *siggen_ch_short(siggen_channel_t ch) {
 
 static const char *dem_short(dspmax_dem_mode_t m) {
     switch (m) {
-        case DSPMAX_DEM_DIV8: return "1/8 Fs";
-        case DSPMAX_DEM_DIV4: return "1/4 Fs";
-        case DSPMAX_DEM_DIV2: return "1/2 Fs";
-        case DSPMAX_DEM_1X:   return "1x Fs";
-        case DSPMAX_DEM_2X:   return "2x Fs";
-        case DSPMAX_DEM_3X:   return "3x Fs";
-        default:              return "OFF";
+        case DSPMAX_DEM_2X: return "2x Fs";
+        case DSPMAX_DEM_4X: return "4x Fs";
+        case DSPMAX_DEM_6X: return "6x Fs";
+        case DSPMAX_DEM_8X: return "8x Fs";
+        default:            return "OFF";
     }
 }
 
 static const char *dem_spread_short(dspmax_dem_spread_t s) {
-    if (s == DSPMAX_DEM_SPREAD_SIN) return "SIN";
-    if (s == DSPMAX_DEM_SPREAD_COS) return "COS";
-    return "OFF";
+    if (s == DSPMAX_DEM_SPREAD_3PCT) return "+-3% Tri";
+    if (s == DSPMAX_DEM_SPREAD_5PCT) return "+-5% Tri";
+    return "Sync";
 }
 
 static const char *clk_src_short(dspmax_clk_source_t s) {
@@ -317,19 +323,30 @@ static const char *profile_name(unsigned p) {
     return names[p < 5 ? p : 0];
 }
 
+/* Alphabetische Anzeige-Reihenfolge fuer DAC Type (Flash-IDs in dac_format.h bleiben stabil!
+ * DP_AD1852 wird durch "I2S 24/32 Generic" abgedeckt, inkl. AD1955 / PCM179x.) */
+static const uint8_t k_dac_menu_order[] = {
+    DP_AD1856, DP_AD1860, DP_AD1861, DP_AD1862, DP_AD1864, DP_AD1865,
+    DP_I2S16,  DP_I2S24,  DP_MANUAL,
+    DP_PCM1700, DP_PCM1702, DP_PCM1704, DP_PCM56, DP_PCM58, DP_PCM61, DP_PCM63,
+    DP_SAA7350,
+    DP_TDA1387, DP_TDA1540, DP_TDA1541, DP_TDA1541A, DP_TDA1543, DP_TDA1545A
+};
+#define DAC_MENU_COUNT (sizeof(k_dac_menu_order) / sizeof(k_dac_menu_order[0]))
+
 static uint8_t menu_item_count(menu_state_t s) {
     switch (s) {
-        case MENU_STATE_MAIN:          return 17u; /* 16 items + Close */
+        case MENU_STATE_MAIN:          return 15u; /* 14 items + Close */
         case MENU_STATE_INPUT:         return 4u;  /* 3 sources + Back */
         case MENU_STATE_VOLUME:        return 8u;  /* 7 options + Back */
         case MENU_STATE_FILTER:        return FILTER_PROFILE_COUNT + 1u;
-        case MENU_STATE_DAC:           return DP_COUNT + 1u; /* 17 DAC profiles + Back */
-        case MENU_STATE_AUDIO_OPTS:    return 22u; /* 5 bits + 9 audio + 7 DAC/DEM + Back */
+        case MENU_STATE_DAC:           return (uint8_t)DAC_MENU_COUNT + 1u; /* Visible DAC profiles + Back */
+        case MENU_STATE_AUDIO_OPTS:    return 24u; /* Filter, OSR, 5 bits, 9 audio, 7 DAC/DEM + Back */
         case MENU_STATE_SAMPLERATE:    return 8u;  /* 6 rates + Auto-Fs + Back */
         case MENU_STATE_OSR:           return 6u;  /* 16x, 8x, 4x, 2x, 1x NOS + Back */
         case MENU_STATE_SIGGEN:        return 7u;  /* State, Wave, Freq, Level, Ch, Presets + Back */
         case MENU_STATE_SIGGEN_PARAMS: return 14u; /* 13 Presets + Back */
-        case MENU_STATE_DEM:           return 9u;  /* OFF, 1/8..3x, Spread-DEM + Back */
+        case MENU_STATE_DEM:           return 7u;  /* OFF, 2x..8x, Spread-DEM + Back */
         case MENU_STATE_SLEW:          return 3u;  /* OFF, LIM + Back */
         case MENU_STATE_CLOCKING:      return 10u; /* 8 options + status line + Back */
         case MENU_STATE_DISPLAY:       return 5u;  /* Brightness, Auto-Dim, Burn-In, Menu hold + Back */
@@ -371,7 +388,7 @@ static const uint8_t k_word_bits[5] = { 24u, 20u, 18u, 16u, 14u };
 static unsigned grouped_rows(menu_state_t s) {
     switch (s) {
         case MENU_STATE_SAMPLERATE: return 6;
-        case MENU_STATE_DEM: return 7;
+        case MENU_STATE_DEM: return 5;
         default: return 1;
     }
 }
@@ -393,20 +410,24 @@ enum {
     OPT_DAC_BITS     = 18u,
     OPT_DEM          = 19u,
     OPT_DEM_SPREAD   = 20u,
-    OPT_BACK         = 21u
+    OPT_FILTER       = 21u,
+    OPT_OSR          = 22u,
+    OPT_BACK         = 23u
 };
 
 static bool dac_supports_dem(dspmax_dac_mode_t mode) {
     const dac_format_t *f = dac_format_for(mode);
-    return f->family == DAC_SIM || f->family == DAC_STAG;
+    return f->family == DAC_SIM || f->family == DAC_STAG || f->family == DAC_1540;
 }
 
 // OLED fields for DAC Options, dynamically tailored to the selected DAC Type.
-static uint8_t audio_opts_rows(uint8_t rows[18]) {
+static uint8_t audio_opts_rows(uint8_t rows[20]) {
     dspmax_runtime_config_t cfg;
     audio_engine_get_config(&cfg);
     const dac_format_t *f = dac_format_for(cfg.dac_mode);
     uint8_t n = 0u;
+    rows[n++] = OPT_FILTER;
+    rows[n++] = OPT_OSR;
     if (!cfg.dac_profile) {
         rows[n++] = OPT_DAC_TYPE;
         if (f->family == DAC_I2S || f->family == DAC_BB) rows[n++] = OPT_DAC_WIDTH;
@@ -418,7 +439,10 @@ static uint8_t audio_opts_rows(uint8_t rows[18]) {
         rows[n++] = OPT_DEM;
         rows[n++] = OPT_DEM_SPREAD;
     }
-    for (uint8_t i = 5u; i <= 13u; ++i) rows[n++] = i;
+    for (uint8_t i = 5u; i <= 13u; ++i) {
+        if (i == 6u && dac_no_shaper(cfg.dac_profile)) continue; /* SAA7350: no RP2350 shaper */
+        rows[n++] = i;
+    }
     rows[n++] = OPT_BACK;
     return n;
 }
@@ -437,10 +461,10 @@ static dspmax_dac_mode_t dac_selection(dspmax_dac_mode_t mode, uint8_t field, un
 
 static uint8_t gui_count(menu_state_t s) {
     if (s == MENU_STATE_AUDIO_OPTS) {
-        uint8_t rows[18];
+        uint8_t rows[20];
         return audio_opts_rows(rows);
     }
-    if (s == MENU_STATE_DAC) return DP_COUNT + 1u;
+    if (s == MENU_STATE_DAC) return (uint8_t)DAC_MENU_COUNT + 1u;
     if (s == MENU_STATE_OSR) return menu_item_count(s) - osr_offset();
     return menu_item_count(s) - (grouped_rows(s) - 1);
 }
@@ -457,10 +481,10 @@ static uint8_t option_count(menu_state_t s) {
 
 static uint8_t gui_item(menu_state_t s, uint8_t row) {
     if (s == MENU_STATE_AUDIO_OPTS) {
-        uint8_t rows[18];
+        uint8_t rows[20];
         return row < audio_opts_rows(rows) ? rows[row] : OPT_BACK;
     }
-    if (s == MENU_STATE_DAC) return row;
+    if (s == MENU_STATE_DAC) return row < DAC_MENU_COUNT ? k_dac_menu_order[row] : DP_COUNT;
     if (s == MENU_STATE_OSR) return row + osr_offset();
     return row ? row + grouped_rows(s) - 1 : 0;
 }
@@ -494,6 +518,19 @@ static ui_choice_t menu_parameter(menu_state_t s, uint8_t idx) {
         static const uint32_t widths[] = {16, 18, 20, 24};
         const dac_format_t *f = dac_format_for(cfg.dac_mode);
         switch (idx) {
+        case OPT_FILTER: {
+            unsigned cur = 0u;
+            for (unsigned i = 0u; i < FILTER_PROFILE_COUNT; ++i)
+                if (filter_profiles[i].id == cfg.filter_mode) { cur = i; break; }
+            return ui_range(UI_FILTER, "Filter", (float)cur, 0, FILTER_PROFILE_COUNT - 1u);
+        }
+        case OPT_OSR: {
+            static const uint32_t k_osr_opts[5] = { 1u, 2u, 4u, 8u, 16u };
+            const uint8_t max = audio_engine_max_osr_for(cfg.dac_mode, cfg.sample_rate_hz);
+            unsigned n = 5u;
+            while (n > 1u && k_osr_opts[n - 1u] > max) --n;
+            return ui_options(UI_OSR, "OSR", cfg.osr_factor, k_osr_opts, n);
+        }
         case OPT_DAC_TYPE: return ui_range(UI_DAC_TYPE, "Format", f->family, DAC_I2S, DAC_1540);
         case OPT_DAC_WIDTH:
             if (f->family == DAC_I2S) return ui_options(UI_DAC_WIDTH, "I2S slot", f->width, slots, 2);
@@ -509,10 +546,11 @@ static ui_choice_t menu_parameter(menu_state_t s, uint8_t idx) {
             while (n > 1 && bits[n-1] > audio_engine_max_bits_for(cfg.dac_mode)) --n;
             return ui_options(UI_BITS, "DSP bits", cfg.output_bits, bits, n);
         }
-        case OPT_DEM: return ui_range(UI_DEM, "DEM Clock", cfg.dem_mode, 0, 6);
-        case OPT_DEM_SPREAD: return ui_range(UI_SPREAD, "Spread", cfg.dem_spread, 0, 2);
-        case 5: return ui_range(UI_BOOL, "Dither", cfg.dither_enabled,
-                                cfg.shaper_order >= DSPMAX_SHAPER_2ND, 1);
+        case OPT_DEM: return ui_range(UI_DEM, "DEM Clock", cfg.dem_mode, 0, DSPMAX_DEM_8X);
+        case OPT_DEM_SPREAD: return ui_range(UI_SPREAD, "DEM Mode", cfg.dem_spread, 0, DSPMAX_DEM_SPREAD_5PCT);
+        case 5: return ui_range(UI_DITHER, "Dither", cfg.dither_enabled,
+                                cfg.shaper_order >= DSPMAX_SHAPER_2ND ? DSPMAX_DITHER_HP_TPDF : DSPMAX_DITHER_OFF,
+                                DSPMAX_DITHER_TPDF);
         case 6: return ui_range(UI_SHAPER, "Shaper", cfg.shaper_order, 0, DSPMAX_SHAPER_5TH);
         case 7: return ui_range(UI_HDCD, "HDCD", cfg.hdcd_mode, 0, 2);
         case 8: return ui_range(UI_DEEMPH, "De-Emph", cfg.deemph_mode, 0, 2);
@@ -529,8 +567,8 @@ static ui_choice_t menu_parameter(menu_state_t s, uint8_t idx) {
         if (idx == 6) return ui_range(UI_BOOL, "Auto-Fs", cfg.auto_fs, 0, 1);
         break;
     case MENU_STATE_DEM:
-        if (idx == 0) return ui_range(UI_DEM, "DEM Clock", cfg.dem_mode, 0, 6);
-        if (idx == 7) return ui_range(UI_SPREAD, "Spread", cfg.dem_spread, 0, 2);
+        if (idx == 0) return ui_range(UI_DEM, "DEM Clock", cfg.dem_mode, 0, DSPMAX_DEM_8X);
+        if (idx == 5) return ui_range(UI_SPREAD, "DEM Mode", cfg.dem_spread, 0, DSPMAX_DEM_SPREAD_5PCT);
         break;
     case MENU_STATE_SIGGEN: {
         siggen_config_t sg;
@@ -583,6 +621,14 @@ static void format_choice(const ui_choice_t *c, float value, char *buf, size_t l
     }
     case UI_DAC_BAL:
     case UI_BOOL: name = v ? "ON" : "OFF"; break;
+    case UI_FILTER: {
+        dspmax_runtime_config_t cfg;
+        audio_engine_get_config(&cfg);
+        format_filter_name(filter_profiles[v].id, cfg.dac_mode, buf, len);
+        return;
+    }
+    case UI_OSR: snprintf(buf, len, "%dx%s", v, v == 1 ? " NOS" : ""); return;
+    case UI_DITHER: name = dither_short(v); break;
     case UI_POT: name = v ? "Pot + Encoder" : "Encoder"; break;
     case UI_CURVE: name = vol_curve_short(v); break;
     case UI_POT_FILTER: name = pot_flt_short(v); break;
@@ -629,7 +675,10 @@ static uint8_t current_row(menu_state_t s) {
     audio_engine_get_config(&cfg);
     switch (s) {
     case MENU_STATE_INPUT: return cfg.input_source;
-    case MENU_STATE_DAC: return cfg.dac_profile < DP_COUNT ? cfg.dac_profile : 0u;
+    case MENU_STATE_DAC:
+        for (uint8_t r = 0u; r < DAC_MENU_COUNT; ++r)
+            if (k_dac_menu_order[r] == cfg.dac_profile) return r;
+        return 0u;
     case MENU_STATE_SLEW: return cfg.slew_limit;
     case MENU_STATE_FILTER:
         for (unsigned i = 0; i < FILTER_PROFILE_COUNT; ++i)
@@ -655,7 +704,8 @@ static void menu_item_label(menu_state_t s, uint8_t idx, char *buf, size_t len) 
     audio_engine_get_status(&st);
     audio_engine_get_siggen_config(&sg);
 
-    const uint8_t last = (uint8_t)(menu_item_count(s) - 1u);
+    const uint8_t last = (s == MENU_STATE_DAC) ? (uint8_t)DP_COUNT
+                                               : (uint8_t)(menu_item_count(s) - 1u);
     if (idx == last) {
         snprintf(buf, len, (s == MENU_STATE_MAIN) ? "< Close" : "< Back");
         return;
@@ -663,13 +713,13 @@ static void menu_item_label(menu_state_t s, uint8_t idx, char *buf, size_t len) 
 
     switch (s) {
         case MENU_STATE_MAIN: {
-            static const char *const k_main[16] = {
-                " Input", " Digital Filter", " Oversampling", " Volume",
-                " Signal Generator", " DAC Type", " DAC Options", " Sample Rate",
-                " Clocking", " PIO Slew", " Display", " Save Config",
-                " Events / Log", " Pinout P01-40", " Status", " Credits"
+            static const char *const k_main[14] = {
+                " Input", " Volume", " Signal Generator", " DAC Type",
+                " DAC Options", " Sample Rate", " Clocking", " PIO Slew",
+                " Display", " Save Config", " Events / Log", " Pinout P01-40",
+                " Status", " Credits"
             };
-            if (idx == 12u && event_log_has_alert()) {
+            if (idx == 10u && event_log_has_alert()) {
                 snprintf(buf, len, "!Events / Log");
             } else {
                 snprintf(buf, len, "%s", k_main[idx]);
@@ -731,7 +781,7 @@ static void menu_item_label(menu_state_t s, uint8_t idx, char *buf, size_t len) 
                 break;
             }
             switch (idx) {
-                case 5u: snprintf(buf, len, "%cDither: %s",   cfg.dither_enabled ? '*' : ' ', cfg.dither_enabled ? "ON" : "OFF"); break;
+                case 5u: snprintf(buf, len, "%cDither: %s",   cfg.dither_enabled ? '*' : ' ', dither_short(cfg.dither_enabled)); break;
                 case 6u: snprintf(buf, len, "%cShaper: %s",   (cfg.shaper_order > 0u) ? '*' : ' ', shaper_short(cfg.shaper_order)); break;
                 case 7u: snprintf(buf, len, "%cHDCD: %s",     (cfg.hdcd_mode != DSPMAX_HDCD_OFF) ? '*' : ' ', hdcd_short(cfg.hdcd_mode)); break;
                 case 8u: snprintf(buf, len, "%cDe-Emph: %s",  st.deemph_active ? '*' : ' ', deemph_short(cfg.deemph_mode)); break;
@@ -800,11 +850,11 @@ static void menu_item_label(menu_state_t s, uint8_t idx, char *buf, size_t len) 
             break;
         }
         case MENU_STATE_DEM: {
-            if (idx < 7u) {
+            if (idx < 5u) {
                 const bool act = ((uint8_t)cfg.dem_mode == idx);
                 snprintf(buf, len, "%c%s", act ? '*' : ' ', dem_short((dspmax_dem_mode_t)idx));
             } else {
-                snprintf(buf, len, "%cSpread-DEM: %s",
+                snprintf(buf, len, "%cDEM Mode: %s",
                          (cfg.dem_spread != DSPMAX_DEM_SPREAD_OFF) ? '*' : ' ',
                          dem_spread_short(cfg.dem_spread));
             }
@@ -938,7 +988,7 @@ static void print_uart_status(void) {
                (unsigned long)out_fs * cycles / 2);
     }
     printf("  Dither    : %s | Shaper: %s%s | HDCD: %s%s | Soft-Mute: %s\n",
-           cfg.dither_enabled ? "ON" : "OFF",
+           dither_short(cfg.dither_enabled),
            shaper_short(cfg.shaper_order),
            (cfg.osr_factor <= DSPMAX_OSR_1X && cfg.shaper_order > 0u) ? " [1x-NOS Bypass]" : "",
            hdcd_short(cfg.hdcd_mode),
@@ -1012,7 +1062,7 @@ static void print_uart_menu(menu_state_t s) {
     printf("\n=== %s ===\n", menu_title(s));
     for (uint8_t i = 0u; i < count; ++i) {
         char lbl[28];
-        menu_item_label(s, i, lbl, sizeof(lbl));
+        menu_item_label(s, (s == MENU_STATE_DAC) ? gui_item(s, i) : i, lbl, sizeof(lbl));
         if (i == (uint8_t)(count - 1u)) {
             printf("  [0] %s\n> ", lbl);
         } else {
@@ -1141,20 +1191,21 @@ static const char *compact_menu_title(menu_state_t state) {
  *   - Bei hoher absoluter Helligkeit (80..100 %) tiefer abgedunkelt (4 vs. 15)
  *   - Bei niedriger Helligkeit / Auto-Dim leicht angehoben (6..7 vs. 15), damit lesbar */
 static uint8_t wide_gray_label(void) {
-    return (uint8_t)(7u - (g_oled_eff_brightness * 3u) / 100u); /* 10%->7 .. 100%->4 */
+    (void)g_oled_eff_brightness;
+    return 2u; /* Maximum contrast vs active 15 (strictly > subtle=1) */
 }
 
 static uint8_t wide_gray_mid(void) {
-    return (uint8_t)(wide_gray_label() + 2u); /* 10%->9 .. 100%->6 */
+    return 3u; /* Maximum contrast vs active 15 (strictly > label=2) */
 }
 
 static uint8_t wide_gray_subtle(void) {
-    return (uint8_t)(4u - (g_oled_eff_brightness * 2u) / 100u); /* 10%->4 .. 100%->2 */
+    return 1u; /* Lowest non-zero 4-bit grayscale (1:15 contrast vs active) */
 }
 
 /* Two columns of 20 cells. Keep the 5x7 strokes at native panel resolution. */
 static void wide_meter(unsigned x, unsigned y, unsigned segments, unsigned pct) {
-    const uint8_t bg = wide_gray_subtle();
+    const uint8_t bg = 1u; /* Lowest non-zero 4-bit grayscale for maximum contrast */
     unsigned lit = (pct * segments + 50u) / 100u;
     for (unsigned i = 0; i < segments; ++i)
         for (unsigned dy = 0; dy < 5; ++dy)
@@ -1173,7 +1224,7 @@ static void wide_header(const char *title, const char *badge) {
     wide_meter(169, 3, 13, strstr(volume, "MUTE") ? 0 : audio_engine_get_volume_step());
     oled_text(g_oled, 212, 2, volume, 15, 0);
     for (unsigned x = 2; x < 254; ++x)
-        oled_gray_pixel(g_oled, x, 11, x < 40 ? 12u : sub);
+        oled_gray_pixel(g_oled, x, 11, x < 40 ? 15u : sub);
 }
 
 static void wide_field(unsigned column, unsigned row, const char *label, const char *value) {
@@ -1270,18 +1321,14 @@ static void vu_update_ballistics(vu_state_t *vu, bool is_output) {
 }
 
 static void wide_vu_bar(unsigned y, const char *ch_lbl, float level_db, float peak_db) {
-    const uint8_t bg_shade  = wide_gray_subtle();
-    const uint8_t low_shade = (uint8_t)(wide_gray_mid() + 2u);
-    oled_text(g_oled, 3, (uint8_t)(y + 1u), ch_lbl, 13, 0);
+    const uint8_t bg_shade  = 1u;  /* Lowest non-zero 4-bit grayscale (maximum contrast) */
+    const uint8_t low_shade = 15u; /* Active = highest brightness (15:1 contrast vs inactive) */
+    oled_text(g_oled, 3, (uint8_t)(y + 1u), ch_lbl, 15, 0);
     const unsigned lit  = vu_db_to_seg(level_db);
     const unsigned peak = vu_db_to_seg(peak_db);
 
     for (unsigned i = 0u; i < VU_SEGMENTS; ++i) {
-        uint8_t shade = bg_shade; /* dezentes Grundraster */
-        if (i < lit) {
-            /* 4-Bit-Graustufenverlauf: -60..-12 dB (low_shade), -12..-3 dB (13), -3..0 dB (15) */
-            shade = (i >= 25u) ? 15u : ((i >= 21u) ? 13u : low_shade);
-        }
+        uint8_t shade = (i < lit) ? low_shade : bg_shade;
         if (peak > 0u && i == (peak - 1u)) {
             shade = 15u; /* Peak-Hold-Segment */
         }
@@ -1309,7 +1356,7 @@ static void wide_vu_panel(bool is_output) {
     for (unsigned t = 0u; t < (sizeof(k_ticks) / sizeof(k_ticks[0])); ++t) {
         unsigned seg = vu_db_to_seg(k_ticks[t]);
         unsigned tx  = (seg > 0u) ? (VU_BAR_X + (seg - 1u) * VU_BAR_STEP + 1u) : VU_BAR_X;
-        uint8_t  sh  = (t == 5u) ? 14u : lbl;
+        uint8_t  sh  = (t == 5u) ? 15u : lbl;
         oled_gray_pixel(g_oled, (uint16_t)tx, 25, sh);
         oled_gray_pixel(g_oled, (uint16_t)tx, 26, sh);
     }
@@ -1321,7 +1368,7 @@ static void wide_vu_panel(bool is_output) {
     oled_text(g_oled, 24,  54, "-48", lbl, 0);
     oled_text(g_oled, 66,  54, "-24", lbl, 0);
     oled_text(g_oled, 91,  54, "-12", mid, 0);
-    oled_text(g_oled, 114, 54, "0", 14, 0);
+    oled_text(g_oled, 114, 54, "0", 15, 0);
 }
 
 /* 3x5-Pixel-Mikroschrift fuer ultrakompakte Skalen- & Kanalbeschriftung (4 px Pitch) */
@@ -1569,7 +1616,7 @@ static void wide_status(const dspmax_runtime_config_t *cfg, const audio_engine_s
         wide_field(0, 3, "DEM", value);
         wide_field(0, 4, "AUTO FS", cfg->auto_fs ? "ON" : "OFF");
 
-        snprintf(value, sizeof(value), "%s / %s", cfg->dither_enabled ? "ON" : "OFF",
+        snprintf(value, sizeof(value), "%s / %s", dither_short(cfg->dither_enabled),
                    cfg->slew_limit ? "LIM" : "OFF");
         wide_field(1, 0, "DITH/SLW", value);
         snprintf(value, sizeof(value), "%lu/%u", (unsigned long)st->dma_rx_level,
@@ -1684,7 +1731,7 @@ static void oled_render_home(void) {
 
         snprintf(line, sizeof(line), "NS:%-3s D:%-2s SL:%s",
                  shaper_short(cfg.shaper_order),
-                 cfg.dither_enabled ? "ON" : "OF",
+                 (cfg.dither_enabled == DSPMAX_DITHER_HP_TPDF) ? "HP" : (cfg.dither_enabled ? "TP" : "OF"),
                  cfg.slew_limit ? "LIM" : "OFF");
         oled_draw_str(g_oled, 0u, 54u, line, false);
     } else if (g_home_page == 1u) {
@@ -1718,8 +1765,8 @@ static void oled_render_home(void) {
             snprintf(line, sizeof(line), "DEM:%-6s %.1fk %s",
                      dem_short(cfg.dem_mode),
                      (double)(audio_engine_get_dem_hz() / 1000.0f),
-                     (cfg.dem_spread == DSPMAX_DEM_SPREAD_SIN) ? "SIN" :
-                     (cfg.dem_spread == DSPMAX_DEM_SPREAD_COS) ? "COS" : "");
+                     (cfg.dem_spread == DSPMAX_DEM_SPREAD_3PCT) ? "3%" :
+                     (cfg.dem_spread == DSPMAX_DEM_SPREAD_5PCT) ? "5%" : "");
         } else {
             snprintf(line, sizeof(line), "ExtMCLK:GPIO%u 3V3",
                      (unsigned)DSPMAX_EXT_MCLK_GPIN0_PIN);
@@ -1815,11 +1862,11 @@ static void oled_render_choice(uint8_t y) {
     const unsigned lw = 6u * strlen(left), rw = 6u * strlen(right);
     if (lw) {
         oled_draw_str(g_oled, x-11, y, "<", false);
-        if (lw+15 <= x) oled_text(g_oled, x-13-lw, y, left, 10, 0);
+        if (lw+15 <= x) oled_text(g_oled, x-13-lw, y, left, 2, 0);
     }
     if (rw) {
         oled_draw_str(g_oled, x+w+5, y, ">", false);
-        if (rw+15 <= x) oled_text(g_oled, x+w+13, y, right, 10, 0);
+        if (rw+15 <= x) oled_text(g_oled, x+w+13, y, right, 2, 0);
     }
 }
 
@@ -2355,13 +2402,15 @@ static void apply_bits_with_feedback(uint8_t bits) {
     g_oled_dirty = true;
 }
 
-static void apply_dither_with_feedback(bool enabled) {
-    audio_engine_set_dither(enabled);
+static void apply_dither_with_feedback(uint8_t mode) {
+    audio_engine_set_dither(mode);
     dspmax_runtime_config_t cfg;
     audio_engine_get_config(&cfg);
-    printf("%s\n", (!enabled && cfg.dither_enabled)
-                       ? "Note: TPDF dither stays ON for 2nd-order shaper."
-                       : (cfg.dither_enabled ? "OK: Dither = ON" : "OK: Dither = OFF"));
+    if (mode == DSPMAX_DITHER_OFF && cfg.dither_enabled != DSPMAX_DITHER_OFF) {
+        printf("Note: HP-TPDF dither stays ON for 2nd-5th order shaper.\n");
+    } else {
+        printf("OK: Dither = %s\n", dither_short(cfg.dither_enabled));
+    }
     g_oled_dirty = true;
 }
 
@@ -2389,13 +2438,14 @@ static void apply_dem_with_feedback(dspmax_dem_mode_t mode) {
 
 static void apply_dem_spread_with_feedback(dspmax_dem_spread_t spread) {
     audio_engine_set_dem_spread(spread);
-    printf("OK: Spread-DEM = %s (+/-10 Hz)\n", dem_spread_short(spread));
+    printf("OK: DEM Mode = %s (1 Hz Tri, <=384 kHz)\n", dem_spread_short(spread));
     g_oled_dirty = true;
 }
 
 /* Executes item `idx` (0-based) in the current menu state */
 static void menu_activate_item(uint8_t idx, bool echo_uart, float selected) {
-    const uint8_t last = (uint8_t)(menu_item_count(g_state) - 1u);
+    const uint8_t last = (g_state == MENU_STATE_DAC) ? (uint8_t)DP_COUNT
+                                                     : (uint8_t)(menu_item_count(g_state) - 1u);
     if (idx >= last) {
         menu_go_back(echo_uart);
         return;
@@ -2410,19 +2460,18 @@ static void menu_activate_item(uint8_t idx, bool echo_uart, float selected) {
 
     switch (g_state) {
         case MENU_STATE_MAIN: {
-            static const menu_state_t k_sub[11] = {
-                MENU_STATE_INPUT, MENU_STATE_FILTER, MENU_STATE_OSR,
-                MENU_STATE_VOLUME, MENU_STATE_SIGGEN, MENU_STATE_DAC,
-                MENU_STATE_AUDIO_OPTS, MENU_STATE_SAMPLERATE, MENU_STATE_CLOCKING,
-                MENU_STATE_SLEW, MENU_STATE_DISPLAY
+            static const menu_state_t k_sub[9] = {
+                MENU_STATE_INPUT, MENU_STATE_VOLUME, MENU_STATE_SIGGEN,
+                MENU_STATE_DAC, MENU_STATE_AUDIO_OPTS, MENU_STATE_SAMPLERATE,
+                MENU_STATE_CLOCKING, MENU_STATE_SLEW, MENU_STATE_DISPLAY
             };
             g_main_row = idx;
-            if (idx < 11u) {
+            if (idx < 9u) {
                 menu_transition(k_sub[idx], echo_uart);
-            } else if (idx == 11u) {
+            } else if (idx == 9u) {
                 do_save_config();
                 menu_transition(MENU_STATE_MAIN, echo_uart);
-            } else if (idx == 12u) {
+            } else if (idx == 10u) {
                 event_log_clear_alert();
                 g_scroll     = 0u;
                 g_state      = MENU_STATE_EVENTS;
@@ -2430,14 +2479,14 @@ static void menu_activate_item(uint8_t idx, bool echo_uart, float selected) {
                 if (echo_uart) {
                     event_log_print_uart();
                 }
-            } else if (idx == 13u) {
+            } else if (idx == 11u) {
                 g_pinout_page = 0u;
                 g_state       = MENU_STATE_PINOUT;
                 g_oled_dirty  = true;
                 if (echo_uart) {
                     print_uart_pinout();
                 }
-            } else if (idx == 14u) {
+            } else if (idx == 12u) {
                 print_uart_status();
                 menu_transition(MENU_STATE_IDLE, false);
             } else {
@@ -2561,6 +2610,19 @@ static void menu_activate_item(uint8_t idx, bool echo_uart, float selected) {
         case MENU_STATE_AUDIO_OPTS: {
             if (idx < 5u) {
                 apply_bits_with_feedback(echo_uart ? k_word_bits[idx] : (uint8_t)selected);
+            } else if (idx == OPT_FILTER) {
+                unsigned fi = (unsigned)selected;
+                if (fi < FILTER_PROFILE_COUNT) {
+                    audio_engine_set_filter(filter_profiles[fi].id);
+                    dspmax_runtime_config_t cfg;
+                    audio_engine_get_config(&cfg);
+                    char fname[24];
+                    format_filter_name(filter_profiles[fi].id, cfg.dac_mode, fname, sizeof(fname));
+                    printf("OK: Filter = %s\n", fname);
+                    g_oled_dirty = true;
+                }
+            } else if (idx == OPT_OSR) {
+                apply_osr_with_feedback((uint8_t)selected);
             } else if (idx == OPT_DAC_BITS) {
                 apply_bits_with_feedback((uint8_t)selected);
             } else if (idx == OPT_DAC_TYPE || idx == OPT_DAC_WIDTH ||
@@ -2579,7 +2641,7 @@ static void menu_activate_item(uint8_t idx, bool echo_uart, float selected) {
             } else if (idx == OPT_DEM_SPREAD) {
                 apply_dem_spread_with_feedback((dspmax_dem_spread_t)selected);
             } else if (idx == 5u) {
-                apply_dither_with_feedback((bool)selected);
+                apply_dither_with_feedback((uint8_t)selected);
             } else if (idx == 6u) {
                 apply_shaper_with_feedback((uint8_t)selected);
             } else if (idx == 7u) {
@@ -2709,7 +2771,7 @@ static void menu_activate_item(uint8_t idx, bool echo_uart, float selected) {
         }
 
         case MENU_STATE_DEM:
-            if (idx < 7u) {
+            if (idx < 5u) {
                 apply_dem_with_feedback(echo_uart ? (dspmax_dem_mode_t)idx : (dspmax_dem_mode_t)selected);
                 if (echo_uart) menu_transition(MENU_STATE_MAIN, true);
             } else {
@@ -2985,7 +3047,7 @@ static void handle_uart_cmd(const uart_cmd_t *cmd) {
             } else {
                 const uint8_t idx = (uint8_t)(cmd->arg.digit - 1u);
                 if (idx < (uint8_t)(menu_item_count(g_state) - 1u)) {
-                    menu_activate_item(idx, true, 0);
+                    menu_activate_item((g_state == MENU_STATE_DAC) ? gui_item(g_state, idx) : idx, true, 0);
                 }
             }
             break;
@@ -3016,7 +3078,7 @@ static void handle_uart_cmd(const uart_cmd_t *cmd) {
             apply_bits_with_feedback(cmd->arg.bits);
             break;
         case UART_CMD_SET_DITHER:
-            apply_dither_with_feedback(cmd->arg.flag);
+            apply_dither_with_feedback(cmd->arg.dither);
             break;
         case UART_CMD_SET_SHAPER:
             apply_shaper_with_feedback(cmd->arg.shaper);

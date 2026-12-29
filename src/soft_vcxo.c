@@ -48,6 +48,7 @@ void soft_vcxo_init(soft_vcxo_t *vcxo,
     vcxo->base_mclk_div    = base_mclk_div;
     vcxo->base_dac_div     = base_dac_div;
     vcxo->base_dem_div     = 65535.0f;
+    vcxo->dem_dac_ratio    = 0.0f;
     vcxo->dem_spread_scale = 1.0f;
     vcxo->mclk_pio         = mclk_pio;
     vcxo->mclk_sm          = mclk_sm;
@@ -92,17 +93,26 @@ void soft_vcxo_set_dac_dual_sm(soft_vcxo_t *vcxo, uint dac_sm_inv, bool enabled)
     }
 }
 
+static inline float __not_in_flash_func(compute_dem_div)(const soft_vcxo_t *vcxo, float scale) {
+    if (vcxo->dem_dac_ratio > 0.0f && vcxo->last_dac_fixed > 0u) {
+        /* Track actual quantized DAC PIO divider -> 0.000 Hz beat drift against WDCK/LE */
+        return ((float)vcxo->last_dac_fixed * (1.0f / 256.0f)) * vcxo->dem_dac_ratio;
+    }
+    return vcxo->base_dem_div * scale;
+}
+
 void soft_vcxo_set_dem(soft_vcxo_t *vcxo, PIO dem_pio, uint dem_sm,
-                       float base_dem_div, bool enabled) {
+                       float base_dem_div, float dem_dac_ratio, bool enabled) {
     vcxo->dem_pio          = dem_pio;
     vcxo->dem_sm           = dem_sm;
     vcxo->base_dem_div     = base_dem_div;
+    vcxo->dem_dac_ratio    = dem_dac_ratio;
     vcxo->dem_spread_scale = 1.0f;
     vcxo->dem_enabled      = enabled;
     vcxo->last_dem_fixed   = 0u;
     if (enabled) {
         const float scale = 1.0f - (vcxo->trim_ppm * 1e-6f);
-        apply_pio_div_fast(dem_pio, dem_sm, base_dem_div * scale, &vcxo->last_dem_fixed);
+        apply_pio_div_fast(dem_pio, dem_sm, compute_dem_div(vcxo, scale), &vcxo->last_dem_fixed);
     }
 }
 
@@ -111,7 +121,7 @@ void __not_in_flash_func(soft_vcxo_apply_dem_spread)(soft_vcxo_t *vcxo, float sp
     if (vcxo->dem_enabled) {
         const float scale = 1.0f - (vcxo->trim_ppm * 1e-6f);
         apply_pio_div_fast(vcxo->dem_pio, vcxo->dem_sm,
-                           vcxo->base_dem_div * scale * spread_scale,
+                           compute_dem_div(vcxo, scale) * spread_scale,
                            &vcxo->last_dem_fixed);
     }
 }
@@ -133,7 +143,7 @@ void __not_in_flash_func(soft_vcxo_reset)(soft_vcxo_t *vcxo) {
     }
     if (vcxo->dem_enabled) {
         apply_pio_div_fast(vcxo->dem_pio, vcxo->dem_sm,
-                           vcxo->base_dem_div * vcxo->dem_spread_scale,
+                           compute_dem_div(vcxo, 1.0f) * vcxo->dem_spread_scale,
                            &vcxo->last_dem_fixed);
     }
 }
@@ -173,7 +183,7 @@ float __not_in_flash_func(soft_vcxo_update)(soft_vcxo_t *vcxo, int32_t fifo_erro
     }
     if (vcxo->dem_enabled) {
         apply_pio_div_fast(vcxo->dem_pio, vcxo->dem_sm,
-                           vcxo->base_dem_div * scale * vcxo->dem_spread_scale,
+                           compute_dem_div(vcxo, scale) * vcxo->dem_spread_scale,
                            &vcxo->last_dem_fixed);
     }
 

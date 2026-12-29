@@ -15,7 +15,7 @@
  * 1. Messung der In-Band-SNR (0..20 kHz) fuer 14-Bit & 16-Bit Noise-Shaping
  *    bis 5. Ordnung Chebyshev Full-In Extreme bei 8x OSR (352,8 kHz)
  * ============================================================================ */
-static double measure_shaper_snr_db(uint8_t bits, uint8_t order, uint8_t osr) {
+static double measure_shaper_snr_db_d(uint8_t bits, uint8_t dither_mode, uint8_t order, uint8_t osr) {
     dspmax_channel_state_t ch;
     dspmax_channel_init(&ch, 0x13579BDFu);
     ch.vol_gain_q31 = INT32_MAX;
@@ -29,7 +29,7 @@ static double measure_shaper_snr_db(uint8_t bits, uint8_t order, uint8_t osr) {
     for (unsigned i = 0u; i < 512u; ++i) {
         double s = 0.5 * sin(2.0 * M_PI * (double)bin_sig * (double)i / (double)N);
         int32_t q29 = (int32_t)llround(s * 536870912.0);
-        (void)dspmax_quantize_dither(&ch, q29, bits, true, order, osr);
+        (void)dspmax_quantize_dither(&ch, q29, bits, dither_mode, order, osr);
     }
 
     static double re[16384];
@@ -37,7 +37,7 @@ static double measure_shaper_snr_db(uint8_t bits, uint8_t order, uint8_t osr) {
     for (unsigned i = 0u; i < N; ++i) {
         double s = 0.5 * sin(2.0 * M_PI * (double)bin_sig * (double)i / (double)N);
         int32_t q29 = (int32_t)llround(s * 536870912.0);
-        int32_t y24 = dspmax_quantize_dither(&ch, q29, bits, true, order, osr);
+        int32_t y24 = dspmax_quantize_dither(&ch, q29, bits, dither_mode, order, osr);
         /* 4-Term Blackman-Harris Fenster (-92 dB Nebenkeulen -> kein HF-Noise-Leakage!) */
         const double ph = 2.0 * M_PI * (double)i / (double)N;
         const double w  = 0.35875 - 0.48829 * cos(ph) + 0.14128 * cos(2.0 * ph) - 0.01168 * cos(3.0 * ph);
@@ -84,6 +84,10 @@ static double measure_shaper_snr_db(uint8_t bits, uint8_t order, uint8_t osr) {
     }
     /* +6.02 dB Korrektur da Testton bei -6 dBFS (0.5 FS) liegt -> SNR bezogen auf Full Scale */
     return 10.0 * log10(sig_pwr / (noise_pwr + 1e-30)) + 6.0206;
+}
+
+static double measure_shaper_snr_db(uint8_t bits, uint8_t order, uint8_t osr) {
+    return measure_shaper_snr_db_d(bits, DSPMAX_DITHER_HP_TPDF, order, osr);
 }
 
 /* ============================================================================
@@ -235,6 +239,12 @@ int main(void) {
     assert(snr14_4 > 140.0);
     assert(snr14_5 > 152.0);
     assert(snr16_5 > 162.0);
+    /* High-Pass TPDF must outperform white TPDF in-band (0-20 kHz) at 8x OSR */
+    {
+        const double snr_hp = measure_shaper_snr_db_d(14u, DSPMAX_DITHER_HP_TPDF, DSPMAX_SHAPER_OFF, 8u);
+        const double snr_wh = measure_shaper_snr_db_d(14u, DSPMAX_DITHER_TPDF,    DSPMAX_SHAPER_OFF, 8u);
+        assert(snr_hp > snr_wh + 3.0);
+    }
 
     /* 2. Full-Scale 0 dBFS Stabilitaetstest fuer 5th-Order Full-In bei 14 Bit (kein Clipping/Overflow) */
     {

@@ -5,7 +5,7 @@
 
 int main(void) {
     const unsigned rates[] = {44100,48000,88200,96000,176400,192000};
-    const unsigned widths[] = {24,16,18,18,20,24,32,18,20,18,18,16,16,16,14,16,32,20,18,16,18,16,16};
+    const unsigned widths[] = {24,16,18,18,20,24,32,18,20,18,18,16,16,16,14,16,32,20,18,16,18,16,16,20};
     assert(sizeof(widths)/sizeof(*widths)==DP_COUNT);
     assert(!dac_profile_matches(63, DSPMAX_DAC_BURRBROWN_24));
     assert(!dac_profile_matches(DP_PCM1702, DSPMAX_DAC_BURRBROWN_24));
@@ -37,5 +37,6 @@ int main(void) {
     }
     assert(dac_bb_cycles(20,DP_PCM1702,BCK_AUTO)==48);
     assert(dac_bb_cycles(24,DP_PCM1704,BCK_AUTO)==54);
+    assert(dac_bb_cycles(20,DP_SAA7350,BCK_AUTO)==60);
     return 0;
 }

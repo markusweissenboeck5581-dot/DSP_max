@@ -9,10 +9,10 @@
 // The value is local to the encoder until the second short press.
 // A float preserves fractional UART generator settings and all supported rates.
 typedef enum {
-    UI_BOOL, UI_POT, UI_CURVE, UI_POT_FILTER, UI_RAMP, UI_BITS, UI_SHAPER,
+    UI_BOOL, UI_DITHER, UI_POT, UI_CURVE, UI_POT_FILTER, UI_RAMP, UI_BITS, UI_SHAPER,
     UI_HDCD, UI_DEEMPH, UI_PHASE, UI_BALANCE, UI_WAVE, UI_FREQ, UI_DB,
     UI_CHANNEL, UI_CLOCK, UI_SYNC, UI_BW, UI_FIFO, UI_PROFILE, UI_DIM_TIME, UI_BURN, UI_MENU_HOLD,
-    UI_DAC_TYPE, UI_DAC_WIDTH, UI_DAC_BAL, UI_BRIGHT, UI_VOLUME, UI_SPREAD, UI_DEM, UI_RATE,
+    UI_DAC_TYPE, UI_DAC_WIDTH, UI_DAC_BAL, UI_FILTER, UI_OSR, UI_BRIGHT, UI_VOLUME, UI_SPREAD, UI_DEM, UI_RATE,
     UI_DAC_PROFILE, UI_DAC_BCK
 } ui_kind_t;
 

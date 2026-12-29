@@ -106,14 +106,15 @@ code += section(engine, "static bool supervise_tx(", "/* Supervisor: CPU-Last")
 code += r"""
 static void check_shaper(unsigned order) {
     dspmax_runtime_config_t g_cfg = DSPMAX_RUNTIME_CONFIG_DEFAULT;
-    bool g_user_dither_pref;
+    uint8_t g_user_dither_pref;
     g_cfg.shaper_order = order;
-    g_cfg.dither_enabled = false;
+    g_cfg.dither_enabled = DSPMAX_DITHER_OFF;
 """
 code += section(engine, "    if (g_cfg.shaper_order >", "    const uint8_t max_osr =")
 code += r"""
     assert(g_cfg.shaper_order == (order<=5 ? order : 1));
-    assert(!g_user_dither_pref && g_cfg.dither_enabled == (order>=2 && order<=5));
+    assert(g_user_dither_pref == DSPMAX_DITHER_OFF &&
+           g_cfg.dither_enabled == ((order>=2 && order<=5) ? DSPMAX_DITHER_HP_TPDF : DSPMAX_DITHER_OFF));
 }
 static void setup(bool bal) {
     static struct fake_pio fake;

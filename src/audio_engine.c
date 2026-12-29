@@ -63,7 +63,7 @@ lab_check_t lab_check;
  * Modul-interner Zustand
  * ============================================================================ */
 static dspmax_runtime_config_t g_cfg;
-static bool                    g_user_dither_pref = true; /* Merkt sich Nutzer-Wunsch vor 2nd-Order-Override */
+static uint8_t                 g_user_dither_pref = DSPMAX_DITHER_HP_TPDF; /* Merkt sich Nutzer-Wunsch vor 2nd-Order-Override */
 
 /* Explizite Multicore-Blockuebergabe (Core 0 -> Core 1, atomic release/acquire + SEV) */
 typedef struct {
@@ -250,11 +250,9 @@ static uint8_t         g_no_lrclk_polls     = 0u;
 static absolute_time_t g_next_ctrl_poll;
 static dspmax_clk_family_t g_active_clk_family = DSPMAX_CLK_FAMILY_44K;
 
-/* Spread-DEM (+/- 10 Hz sinusfoermige Modulation im Takt der Sample-Rate) */
-#define DEM_SPREAD_LUT_SIZE   256u
-#define DEM_SPREAD_DEVIAT_HZ  10.0f
-#define DEM_SPREAD_MOD_HZ     2.0f
-static float g_dem_sin_lut[DEM_SPREAD_LUT_SIZE];
+/* High-End Spread-DEM (glattes 1-Hz Dreieck, Hard-Cap <= 384 kHz) */
+#define DEM_MAX_HZ            384000.0f
+#define DEM_SPREAD_MOD_HZ     1.0f
 static float g_dem_base_hz      = 0.0f;
 static float g_dem_inv_fs       = 0.0f;
 static float g_dem_spread_phase = 0.0f;
@@ -695,11 +693,11 @@ static void __not_in_flash_func(audio_tx_block_fill_inner)(uint32_t *block, uint
         }
     }
 
-    /* 7. Spread-DEM (+/- 10 Hz SIN- oder COS-Modulation im Takt der Sample-Rate) */
+    /* 7. Stetiges 1-Hz Dreieck Spread-DEM (+/-3% oder +/-5%, Hard-Cap <= 384 kHz) */
     if (block_cfg.dem_spread != DSPMAX_DEM_SPREAD_OFF &&
         block_cfg.dem_mode   != DSPMAX_DEM_OFF &&
-        g_dem_base_hz > 20.0f &&
-        block_cfg.sample_rate_hz > 0u) {
+        g_dem_base_hz > 1000.0f &&
+        g_dem_inv_fs > 0.0f) {
 #if DSPMAX_ENABLE_PERF_DIAG
         const uint32_t t_dm0 = perf_diag_now_c0();
 #endif
@@ -707,16 +705,19 @@ static void __not_in_flash_func(audio_tx_block_fill_inner)(uint32_t *block, uint
         if (g_dem_spread_phase >= 1.0f) {
             g_dem_spread_phase -= 1.0f;
         }
-        const uint32_t base_idx = (uint32_t)(g_dem_spread_phase * (float)DEM_SPREAD_LUT_SIZE);
-        const uint32_t off      = (block_cfg.dem_spread == DSPMAX_DEM_SPREAD_COS)
-                                      ? (DEM_SPREAD_LUT_SIZE / 4u)
-                                      : 0u;
-        const uint32_t idx      = (base_idx + off) & (DEM_SPREAD_LUT_SIZE - 1u);
-        const float    delta_hz = DEM_SPREAD_DEVIAT_HZ * g_dem_sin_lut[idx];
-        const float    denom_hz = g_dem_base_hz + delta_hz;
-        if (denom_hz > 1.0f) {
-            const float scale = g_dem_base_hz / denom_hz;
-            soft_vcxo_apply_dem_spread(&g_vcxo, scale);
+        const float p     = g_dem_spread_phase;
+        const float tri   = (p < 0.5f) ? (4.0f * p - 1.0f) : (3.0f - 4.0f * p); /* [-1, +1] */
+        const float depth = (block_cfg.dem_spread == DSPMAX_DEM_SPREAD_5PCT) ? 0.05f : 0.03f;
+        float f_hi = g_dem_base_hz * (1.0f + depth);
+        float f_lo = g_dem_base_hz * (1.0f - depth);
+        if (f_hi > DEM_MAX_HZ) {
+            const float shift = f_hi - DEM_MAX_HZ;
+            f_hi = DEM_MAX_HZ;
+            f_lo -= shift;
+        }
+        const float f_target = 0.5f * (f_hi + f_lo) + 0.5f * (f_hi - f_lo) * tri;
+        if (f_target > 1000.0f) {
+            soft_vcxo_apply_dem_spread(&g_vcxo, g_dem_base_hz / f_target);
         }
 #if DSPMAX_ENABLE_PERF_DIAG
         const uint32_t t_dm1 = perf_diag_now_c0();
@@ -776,32 +777,37 @@ static void apply_pio_pad_settings(bool limited) {
  * ============================================================================ */
 static float dem_ratio_for_mode(dspmax_dem_mode_t mode) {
     switch (mode) {
-        case DSPMAX_DEM_DIV8: return 0.125f;
-        case DSPMAX_DEM_DIV4: return 0.25f;
-        case DSPMAX_DEM_DIV2: return 0.5f;
-        case DSPMAX_DEM_1X:   return 1.0f;
-        case DSPMAX_DEM_2X:   return 2.0f;
-        case DSPMAX_DEM_3X:   return 3.0f;
+        case DSPMAX_DEM_2X: return 2.0f;
+        case DSPMAX_DEM_4X: return 4.0f;
+        case DSPMAX_DEM_6X: return 6.0f;
+        case DSPMAX_DEM_8X: return 8.0f;
         case DSPMAX_DEM_OFF:
-        default:              return 0.0f;
+        default:            return 0.0f;
     }
 }
 
 static void update_dem_clock(dspmax_dem_mode_t mode, uint32_t fs_hz, bool enable_now) {
     const float ratio = dem_ratio_for_mode(mode);
-    if (ratio <= 0.0f) {
+    if (ratio <= 0.0f || fs_hz == 0u) {
         g_dem_base_hz = 0.0f;
+        g_dem_inv_fs  = 0.0f;
         pio_sm_set_enabled(g_dem_pio, g_sm_dem, false);
         pio_sm_exec(g_dem_pio, g_sm_dem, pio_encode_set(pio_pins, 0u));
-        soft_vcxo_set_dem(&g_vcxo, g_dem_pio, g_sm_dem, 65535.0f, false);
+        soft_vcxo_set_dem(&g_vcxo, g_dem_pio, g_sm_dem, 65535.0f, 0.0f, false);
         return;
     }
 
-    /* DEM-Takt richtet sich nach der eigentlichen Sample-Rate Fs (nicht OSR!) */
-    const float dem_hz = (float)fs_hz * ratio;
-    const float div    = (float)clock_get_hz(clk_sys) / (2.0f * dem_hz);
-    g_dem_base_hz      = dem_hz;
-    g_dem_inv_fs       = (fs_hz > 0u) ? (1.0f / (float)fs_hz) : 0.0f;
+    /* DEM-Takt richtet sich nach Fs, gedeckelt auf <= 384 kHz (Schutz der Bipolar-Switches) */
+    float dem_hz = (float)fs_hz * ratio;
+    if (dem_hz > DEM_MAX_HZ) dem_hz = DEM_MAX_HZ;
+    const float    div     = (float)clock_get_hz(clk_sys) / (2.0f * dem_hz);
+    const uint32_t dac_cyc = dac_mode_cycles_per_sample(g_cfg.dac_mode);
+    const float    eff_r   = dem_hz / (float)fs_hz;
+    const float    dac_rat = (eff_r > 0.0f && g_cfg.osr_factor > 0u)
+                                 ? (((float)dac_cyc * (float)g_cfg.osr_factor) / (2.0f * eff_r))
+                                 : 0.0f;
+    g_dem_base_hz          = dem_hz;
+    g_dem_inv_fs           = 1.0f / (float)fs_hz;
 
     /* Pads bleiben zwingend auf SLOW Slew + 2 mA Drive (unabhaengig von slew_limit) */
     gpio_set_slew_rate(DSPMAX_DEM_OUT1_PIN, GPIO_SLEW_RATE_SLOW);
@@ -809,7 +815,7 @@ static void update_dem_clock(dspmax_dem_mode_t mode, uint32_t fs_hz, bool enable
     gpio_set_drive_strength(DSPMAX_DEM_OUT1_PIN, GPIO_DRIVE_STRENGTH_2MA);
     gpio_set_drive_strength(DSPMAX_DEM_OUT2_PIN, GPIO_DRIVE_STRENGTH_2MA);
 
-    soft_vcxo_set_dem(&g_vcxo, g_dem_pio, g_sm_dem, div, true);
+    soft_vcxo_set_dem(&g_vcxo, g_dem_pio, g_sm_dem, div, dac_rat, true);
     if (enable_now) {
         pio_enable_sm_mask_in_sync(g_dem_pio, 1u << g_sm_dem);
     }
@@ -929,6 +935,24 @@ static void load_and_init_dac_pio(dspmax_dac_mode_t mode, uint32_t fs_hz, uint8_
         case DSPMAX_DAC_BURRBROWN_18_BAL:
         case DSPMAX_DAC_BURRBROWN_16:
         case DSPMAX_DAC_BURRBROWN_16_BAL:
+            if (g_cfg.dac_profile == DP_SAA7350) {
+                /* SAA7350 Fig. 7: WSI=1 during pause (>= 1/(32*fs)), 20 burst clocks, Two's Complement */
+                const uint32_t saa_cyc = dac_mode_cycles_per_sample(mode);
+                g_dac_prog     = &dac_out_tda_sim_program;
+                g_dac_prog_off = load_required_program(g_dac_pio, g_dac_prog);
+                dac_out_tda_sim_program_init_cycles(g_dac_pio, g_sm_dac, g_dac_prog_off,
+                                                    DSPMAX_DAC_OUT_DOL_PIN,
+                                                    DSPMAX_DAC_OUT_BCKO_PIN,
+                                                    bits, osr_fs_hz, saa_cyc);
+                if (use_inv) {
+                    g_dac_inv_prog = &dac_out_tda_sim_bal_n_program;
+                    g_dac_inv_off  = load_required_program(g_dac_pio, g_dac_inv_prog);
+                    dac_out_bal_n_program_init(g_dac_pio, g_sm_dac_inv, g_dac_inv_off,
+                                               DSPMAX_DAC_OUT_DOL_N_PIN,
+                                               bits, saa_cyc, osr_fs_hz);
+                }
+                break;
+            }
             g_dac_prog = dac_ad_latch(g_cfg.dac_profile) ? &dac_out_ad_program
                                                         : &dac_out_burrbrown_program;
             g_dac_prog_off = load_required_program(g_dac_pio, g_dac_prog);
@@ -1108,6 +1132,7 @@ void audio_engine_init(const dspmax_runtime_config_t *initial_cfg) {
         g_cfg.osr_factor = DSPMAX_OSR_8X;
     }
     if ((unsigned)g_cfg.dac_mode >= DSPMAX_DAC_MODE_COUNT) g_cfg.dac_mode = fallback.dac_mode;
+    if (g_cfg.dac_profile == DP_AD1852) g_cfg.dac_profile = DP_I2S24; /* Alias -> I2S 24/32 Generic */
     if (!dac_profile_matches(g_cfg.dac_profile, g_cfg.dac_mode)) g_cfg.dac_profile = DP_MANUAL;
     if (!dac_bck_selectable(g_cfg.dac_profile) || g_cfg.dac_bck > BCK_CONTINUOUS)
         g_cfg.dac_bck = BCK_AUTO;
@@ -1118,9 +1143,18 @@ void audio_engine_init(const dspmax_runtime_config_t *initial_cfg) {
     if (g_cfg.shaper_order > DSPMAX_SHAPER_5TH) {
         g_cfg.shaper_order = DSPMAX_SHAPER_1ST;
     }
+    if (g_cfg.dither_enabled >= DSPMAX_DITHER_COUNT) {
+        g_cfg.dither_enabled = DSPMAX_DITHER_HP_TPDF;
+    }
     g_user_dither_pref = g_cfg.dither_enabled;
-    if (g_cfg.shaper_order >= DSPMAX_SHAPER_2ND) {
-        g_cfg.dither_enabled = true;
+    if (g_cfg.shaper_order >= DSPMAX_SHAPER_2ND && g_cfg.dither_enabled == DSPMAX_DITHER_OFF) {
+        g_cfg.dither_enabled = DSPMAX_DITHER_HP_TPDF;
+    }
+    if ((unsigned)g_cfg.dem_mode > (unsigned)DSPMAX_DEM_8X) {
+        g_cfg.dem_mode = DSPMAX_DEM_OFF;
+    }
+    if ((unsigned)g_cfg.dem_spread > (unsigned)DSPMAX_DEM_SPREAD_5PCT) {
+        g_cfg.dem_spread = DSPMAX_DEM_SPREAD_OFF;
     }
 
     const uint8_t max_osr = audio_engine_max_osr_for(g_cfg.dac_mode, g_cfg.sample_rate_hz);
@@ -1132,9 +1166,7 @@ void audio_engine_init(const dspmax_runtime_config_t *initial_cfg) {
     siggen_lut_init();
     dac_pack_init();
     siggen_init(&g_siggen, g_cfg.sample_rate_hz);
-    for (uint32_t i = 0u; i < DEM_SPREAD_LUT_SIZE; ++i) {
-        g_dem_sin_lut[i] = sinf((2.0f * (float)M_PI * (float)i) / (float)DEM_SPREAD_LUT_SIZE);
-    }
+    /* Wideband PRNG Spread-DEM benoetigt keine Sinus-LUT */
 
     if ((unsigned)g_cfg.vol_curve > DSPMAX_VOL_CURVE_LIN) {
         g_cfg.vol_curve = DSPMAX_VOL_CURVE_PERC;
@@ -1299,11 +1331,19 @@ void audio_engine_set_dac_profile(dspmax_dac_mode_t mode, unsigned profile, unsi
     sleep_ms(16);
 
     audio_dma_stop_tx(&g_audio_dma);
-    g_cfg.output_bits = profile && profile != g_cfg.dac_profile ? dac_mode_default_bits(mode)
+    const unsigned prev_profile = g_cfg.dac_profile;
+    g_cfg.output_bits = profile && profile != prev_profile ? dac_mode_default_bits(mode)
                       : dac_bits_after_switch(mode, &g_cfg, dac_mode_default_bits(mode));
     g_cfg.dac_profile = profile;
     g_cfg.dac_bck = dac_bck_selectable(profile) ? bck : BCK_AUTO;
     g_cfg.dac_mode    = mode;
+    if (dac_no_shaper(profile)) {
+        g_cfg.shaper_order   = DSPMAX_SHAPER_OFF;
+        g_cfg.dither_enabled = g_user_dither_pref;
+        if (profile != prev_profile) {
+            g_cfg.filter_mode = DSPMAX_FILTER_MIN_SHARP; /* Westlake default: Audiophile (min-phase) */
+        }
+    }
     const uint8_t max_osr = audio_engine_max_osr_for(mode, g_cfg.sample_rate_hz);
     if (g_cfg.osr_factor > max_osr) {
         g_cfg.osr_factor = max_osr;
@@ -1355,20 +1395,26 @@ bool audio_engine_set_output_bits(uint8_t bits) {
     return true;
 }
 
-void audio_engine_set_dither(bool enabled) {
+void audio_engine_set_dither(uint8_t mode) {
+    if (mode >= DSPMAX_DITHER_COUNT) return;
     uint32_t save = save_and_disable_interrupts();
-    g_user_dither_pref = enabled;
+    g_user_dither_pref = mode;
     /* 2nd-Order-Noise-Shaper erzwingt TPDF-Dither vor dem Quantisierer (keine Idle Tones) */
-    g_cfg.dither_enabled = (g_cfg.shaper_order >= DSPMAX_SHAPER_2ND) ? true : g_user_dither_pref;
+    g_cfg.dither_enabled = (g_cfg.shaper_order >= DSPMAX_SHAPER_2ND && mode == DSPMAX_DITHER_OFF)
+                               ? DSPMAX_DITHER_HP_TPDF : mode;
     restore_interrupts(save);
 }
 
 void audio_engine_set_shaper_order(uint8_t order) {
     if (order <= DSPMAX_SHAPER_5TH) {
         uint32_t save = save_and_disable_interrupts();
+        if (dac_no_shaper(g_cfg.dac_profile)) {
+            order = DSPMAX_SHAPER_OFF;
+        }
         g_cfg.shaper_order   = order;
         /* Ab 2nd-Order TPDF erzwingen; beim Zurueckschalten Nutzer-Praeferenz wiederherstellen */
-        g_cfg.dither_enabled = (order >= DSPMAX_SHAPER_2ND) ? true : g_user_dither_pref;
+        g_cfg.dither_enabled = (order >= DSPMAX_SHAPER_2ND && g_user_dither_pref == DSPMAX_DITHER_OFF)
+                                   ? DSPMAX_DITHER_HP_TPDF : g_user_dither_pref;
         dspmax_channel_reset_shaper(&g_ch_left);
         g_reset_right = true;
         restore_interrupts(save);
@@ -1383,7 +1429,7 @@ void audio_engine_set_slew_limit(bool limited) {
 }
 
 void audio_engine_set_dem_mode(dspmax_dem_mode_t mode) {
-    if (mode <= DSPMAX_DEM_3X) {
+    if (mode <= DSPMAX_DEM_8X) {
         uint32_t save = save_and_disable_interrupts();
         g_cfg.dem_mode = mode;
         update_dem_clock(mode, g_cfg.sample_rate_hz, true);
@@ -1392,7 +1438,7 @@ void audio_engine_set_dem_mode(dspmax_dem_mode_t mode) {
 }
 
 void audio_engine_set_dem_spread(dspmax_dem_spread_t spread) {
-    if (spread <= DSPMAX_DEM_SPREAD_COS) {
+    if (spread <= DSPMAX_DEM_SPREAD_5PCT) {
         uint32_t save = save_and_disable_interrupts();
         g_cfg.dem_spread   = spread;
         g_dem_spread_phase = 0.0f;
@@ -1405,7 +1451,8 @@ void audio_engine_set_dem_spread(dspmax_dem_spread_t spread) {
 
 float audio_engine_get_dem_hz(void) {
     uint32_t save = save_and_disable_interrupts();
-    const float hz = (float)g_cfg.sample_rate_hz * dem_ratio_for_mode(g_cfg.dem_mode);
+    float hz = (float)g_cfg.sample_rate_hz * dem_ratio_for_mode(g_cfg.dem_mode);
+    if (hz > DEM_MAX_HZ) hz = DEM_MAX_HZ;
     restore_interrupts(save);
     return hz;
 }

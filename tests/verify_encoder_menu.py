@@ -208,56 +208,72 @@ static void check_hold(unsigned ticks) {
 }
 
 static void check_dac(void) {
-    /* 1. DAC Type (Main idx 5): scrollable *-list of all DP_COUNT profiles + Back */
+    /* 1. DAC Type (Main idx 3): strictly alphabetical scrollable *-list of all DAC_MENU_COUNT visible profiles + Back */
     reset();
-    g_cursor = 5; push();
-    assert(g_state == MENU_STATE_DAC && g_cursor == 0);
-    assert(gui_count(MENU_STATE_DAC) == DP_COUNT + 1u);
-    for (unsigned id = 1; id < DP_COUNT; ++id) {
-        g_cursor = id;
+    g_cursor = 3; push();
+    assert(g_state == MENU_STATE_DAC && g_cursor == current_row(MENU_STATE_DAC));
+    assert(gui_count(MENU_STATE_DAC) == DAC_MENU_COUNT + 1u);
+    for (unsigned r = 0; r + 1 < DAC_MENU_COUNT; ++r)
+        assert(strcmp(dac_profiles[gui_item(MENU_STATE_DAC, r)].name,
+                      dac_profiles[gui_item(MENU_STATE_DAC, r + 1)].name) < 0);
+    for (unsigned r = 0; r < DAC_MENU_COUNT; ++r) {
+        unsigned id = gui_item(MENU_STATE_DAC, r);
+        assert(id != DP_AD1852);
+        if (id == DP_MANUAL) continue;
+        g_cursor = r;
         oled_render_menu();
         assert(strstr(selected_text, dac_profiles[id].name));
         push();
-        assert(g_state == MENU_STATE_MAIN && g_cursor == 5);
+        assert(g_state == MENU_STATE_MAIN && g_cursor == 3);
         assert(model.dac_profile == id && model.dac_mode == dac_profiles[id].normal);
-        /* Verify DAC Options (Main idx 6) adapts dynamically to the selected DAC */
-        g_cursor = 6; push();
+        /* Verify DAC Options (Main idx 4) starts with Filter & OSR, then adapts dynamically */
+        g_cursor = 4; push();
         assert(g_state == MENU_STATE_AUDIO_OPTS);
         oled_render_menu();
-        unsigned first = gui_item(g_state, 0);
-        assert(first == (dac_bck_selectable(id) ? OPT_DAC_BCK : OPT_DAC_BALANCED));
+        assert(gui_item(g_state, 0) == OPT_FILTER);
+        assert(gui_item(g_state, 1) == OPT_OSR);
+        unsigned third = gui_item(g_state, 2);
+        assert(third == (dac_bck_selectable(id) ? OPT_DAC_BCK : OPT_DAC_BALANCED));
         if (dac_bck_selectable(id)) {
+            g_cursor = 2; oled_render_menu();
             assert(strstr(selected_text, "BCK"));
-            g_cursor = 0; push(); ccw(); push();
+            push(); ccw(); push();
             assert(model.dac_bck == BCK_CONTINUOUS);
-            g_cursor = 1; push(); cw(); push();
+            g_cursor = 3; push(); cw(); push();
             assert(model.dac_profile == id && model.dac_bck == BCK_CONTINUOUS);
             push(); cw(); push();
         }
-        /* DEM Clock & Spread must appear ONLY for TDA1541 / TDA1541A */
-        bool has_dem = false;
+        /* DEM Clock & Spread must appear ONLY for TDA1541 / TDA1541A / TDA1540;
+         * Shaper must be hidden for SAA7350 (Westlake: sole noise shaper in SAA7350). */
+        bool has_dem = false, has_shaper = false;
         unsigned n = gui_count(g_state);
-        for (unsigned r = 0; r < n; ++r) {
-            g_cursor = r;
+        for (unsigned row = 0; row < n; ++row) {
+            g_cursor = row;
             oled_render_menu();
-            if (gui_item(g_state, r) == OPT_DEM) {
+            if (gui_item(g_state, row) == OPT_DEM) {
                 has_dem = true;
                 assert(strstr(selected_text, "DEM"));
             }
+            if (gui_item(g_state, row) == 6u) has_shaper = true;
         }
-        assert(has_dem == (id == DP_TDA1541 || id == DP_TDA1541A));
+        assert(has_dem == (id == DP_TDA1541 || id == DP_TDA1541A || id == DP_TDA1540));
+        assert(has_shaper == !dac_no_shaper(id));
         hold();
-        assert(g_state == MENU_STATE_MAIN && g_cursor == 6);
-        g_cursor = 5; push();
-        assert(g_state == MENU_STATE_DAC && g_cursor == id);
+        assert(g_state == MENU_STATE_MAIN && g_cursor == 4);
+        g_cursor = 3; push();
+        assert(g_state == MENU_STATE_DAC && g_cursor == r);
         oled_render_menu();
         assert(selected_text[0] == '*' && strstr(selected_text, dac_profiles[id].name));
     }
-    /* Back to Manual (id=0): Format/Word/Balanced/DSP bits available in DAC Options */
-    g_cursor = 0; push();
+    /* Back to Manual (id=0): Filter, OSR, Format/Word/Balanced/DSP bits available in DAC Options */
+    unsigned manual_row = 0;
+    while (gui_item(MENU_STATE_DAC, manual_row) != DP_MANUAL) ++manual_row;
+    g_cursor = manual_row; push();
     assert(model.dac_profile == DP_MANUAL);
-    g_cursor = 6; push();
-    assert(gui_item(g_state, 0) == OPT_DAC_TYPE);
+    g_cursor = 4; push();
+    assert(gui_item(g_state, 0) == OPT_FILTER);
+    assert(gui_item(g_state, 1) == OPT_OSR);
+    assert(gui_item(g_state, 2) == OPT_DAC_TYPE);
     menu_activate_item(2, true, 0);
     assert(model.output_bits == 18);
 }
@@ -265,12 +281,11 @@ static void check_dac(void) {
 int main(void) {
     (void)apply_dac_with_feedback;
     check_dac();
-    const menu_state_t lists[] = { MENU_STATE_INPUT, MENU_STATE_OSR, MENU_STATE_FILTER,
-                                  MENU_STATE_SLEW, MENU_STATE_SIGGEN_PARAMS };
-    for (unsigned i=0; i<5; ++i) {
+    const menu_state_t lists[] = { MENU_STATE_INPUT, MENU_STATE_SLEW, MENU_STATE_SIGGEN_PARAMS };
+    for (unsigned i=0; i<3; ++i) {
         reset();
-        const unsigned parents[] = {0,2,1,9,5};
-        if (lists[i] == MENU_STATE_SIGGEN_PARAMS) { g_cursor=4; push(); }
+        const unsigned parents[] = {0,7,5};
+        if (lists[i] == MENU_STATE_SIGGEN_PARAMS) { g_cursor=2; push(); }
         g_cursor=parents[i];
         if (g_cursor >= 5) g_scroll=g_cursor-4;
         oled_render_menu();
@@ -296,15 +311,15 @@ int main(void) {
     reset();
     assert(model.menu_hold_100ms == 20);
     for (unsigned ticks=3; ticks<=50; ++ticks) check_hold(ticks);
-    const unsigned counts[] = {0,0,0,7,5,0,13,2,7,0,4};
-    for (unsigned main=0; main<11; ++main) {
+    const unsigned counts[] = {0,7,5,0,15,2,7,0,4};
+    for (unsigned main=0; main<9; ++main) {
         reset();
         g_cursor = main;
         push();
         menu_state_t page = g_state;
         assert(page != MENU_STATE_MAIN);
         unsigned n = gui_count(page);
-        assert(gui_item(page,n-1) == menu_item_count(page)-1);
+        assert(gui_item(page,n-1) == (page == MENU_STATE_DAC ? (unsigned)DP_COUNT : (unsigned)(menu_item_count(page)-1)));
         if (!counts[main]) {
             assert(g_cursor == current_row(page));
             cw();
@@ -351,23 +366,23 @@ int main(void) {
         }
     }
     reset();
-    g_cursor = 8; push(); g_cursor = 3; push(); ccw(); ccw();
+    g_cursor = 6; push(); g_cursor = 3; push(); ccw(); ccw();
     assert(g_edit.value == 1024 && !writes);
     push();
     assert(model.fifo_target_frames == 1024 && writes == 1);
     reset();
-    g_cursor = 4; push(); g_cursor = 2; push(); ccw();
+    g_cursor = 2; push(); g_cursor = 2; push(); ccw();
     assert(g_edit.value == 950 && !writes);
     cw(); push();
     assert(!writes);
     g_cursor = 5; push(); push();
     assert(g_state == MENU_STATE_SIGGEN && g_cursor == 5 && generator.freq_hz == 20);
     reset();
-    g_cursor = 3; push(); push(); cw(); model.volume_step = 30; push();
+    g_cursor = 1; push(); push(); cw(); model.volume_step = 30; push();
     assert(model.volume_step == 30 && !writes);
     reset();
     model.input_source = DSPMAX_INPUT_SPDIF;
-    g_cursor = 7; push(); push(); cw(); cw();
+    g_cursor = 5; push(); push(); cw(); cw();
     assert(g_edit.value == 44100 && !writes);
     hold(); hold(); hold();
     assert(g_state == MENU_STATE_IDLE);

@@ -221,6 +221,12 @@ typedef enum {
     DSPMAX_METER_SPECTRUM = 1   /* 28-Band Echtzeit-Spektrumanalyzer (256-pt FFT) */
 } dspmax_meter_mode_t;
 
+/* --- Dither-Modus (Standard: High-Pass / Out-of-Band TPDF) --- */
+#define DSPMAX_DITHER_OFF           0u      /* Kein Dither (reine Rundung) */
+#define DSPMAX_DITHER_HP_TPDF       1u      /* High-Pass TPDF (Out-of-Band, Standard) */
+#define DSPMAX_DITHER_TPDF          2u      /* Klassischer weisser TPDF */
+#define DSPMAX_DITHER_COUNT         3u
+
 /* --- Noise-Shaper-Ordnung (bei 1x NOS wird NS automatisch auf 0 umgangen) --- */
 #define DSPMAX_SHAPER_OFF           0u      /* Kein Noise-Shaping (nur TPDF / Rundung) */
 #define DSPMAX_SHAPER_1ST           1u      /* 1. Ordnung (YSF210B-Standard, 1 - z^-1) */
@@ -229,22 +235,27 @@ typedef enum {
 #define DSPMAX_SHAPER_4TH           4u      /* 4. Ordnung Chebyshev Optimal (14b: ~148 dB SNR @ 8x) */
 #define DSPMAX_SHAPER_5TH           5u      /* 5. Ordnung Full-In Extreme   (14b: ~163 dB SNR @ 8x) */
 
-/* --- DEM-Oszillator-Teiler / Multiplikator bezogen auf die Sample-Rate (Fs) --- */
+/* --- High-End Dual-DEM-Oszillator fuer TDA1540 (OSC1/2 Pins 8/9) & TDA1541/A (Pins 16/17) ---
+ * Nur Ultraschall-Frequenzen (keine Hoerband-Teiler Fs/8..Fs/2):
+ *   - 2x Fs ( 88.2 /  96 kHz): sanft fuer TDA1540 / Test-Option fuer TDA1541(A)
+ *   - 4x Fs (176.4 / 192 kHz): klassischer TDA1540/TDA1541 Sweet Spot (Sync-4x)
+ *   - 6x Fs (264.6 / 288 kHz): hoher TDA1541A Sweet Spot
+ *   - 8x Fs (352.8 / 384 kHz): Sync-8x fuer TDA1541A (Hard-Cap <= 384 kHz) */
 typedef enum {
-    DSPMAX_DEM_OFF  = 0,    /* Aus (beide Ausgaenge ruhig auf LOW) */
-    DSPMAX_DEM_DIV8 = 1,    /* 1/8 Fs */
-    DSPMAX_DEM_DIV4 = 2,    /* 1/4 Fs */
-    DSPMAX_DEM_DIV2 = 3,    /* 1/2 Fs */
-    DSPMAX_DEM_1X   = 4,    /* 1x  Fs */
-    DSPMAX_DEM_2X   = 5,    /* 2x  Fs */
-    DSPMAX_DEM_3X   = 6     /* 3x  Fs */
+    DSPMAX_DEM_OFF = 0,     /* Aus (beide Ausgaenge ruhig auf LOW) */
+    DSPMAX_DEM_2X  = 1,     /* 2x Fs ( 88.2 /  96 kHz) */
+    DSPMAX_DEM_4X  = 2,     /* 4x Fs (176.4 / 192 kHz, Sync-4x) */
+    DSPMAX_DEM_6X  = 3,     /* 6x Fs (264.6 / 288 kHz) */
+    DSPMAX_DEM_8X  = 4      /* 8x Fs (352.8 / 384 kHz, Sync-8x) */
 } dspmax_dem_mode_t;
 
-/* --- Spread-DEM Modus (+/- 10 Hz Modulation im Takt der Sample-Rate) --- */
+/* --- Wideband Spread-Spectrum DEM (glattes 1-Hz Dreieck, Hard-Cap <= 384 kHz) ---
+ * Keine zufaelligen Block-Spruenge im Hoerband; loest diskrete DEM-Spurs
+ * im Ultraschallbereich sub-audibel und stetig auf. */
 typedef enum {
-    DSPMAX_DEM_SPREAD_OFF = 0,
-    DSPMAX_DEM_SPREAD_SIN = 1,  /* Sinus-Modulation   (Start bei  0 Hz) */
-    DSPMAX_DEM_SPREAD_COS = 2   /* Cosinus-Modulation (Start bei +10 Hz, 90 deg) */
+    DSPMAX_DEM_SPREAD_OFF  = 0, /* Starr phasensynchron zu DAC WDCK/LE */
+    DSPMAX_DEM_SPREAD_3PCT = 1, /* Stetiger Dreieck-Spread (+/- 3%, 1 Hz) */
+    DSPMAX_DEM_SPREAD_5PCT = 2  /* Stetiger Dreieck-Spread (+/- 5%, 1 Hz) */
 } dspmax_dem_spread_t;
 
 /* --- Dual-TCXO Taktfamilien & Taktdomaenen-Kopplung --- */
@@ -292,12 +303,12 @@ typedef struct {
     dspmax_dac_mode_t     dac_mode;
     uint8_t               osr_factor;     /* 1, 2, 4, 8 oder 16 */
     uint8_t               output_bits;    /* 24, 20, 18, 16, oder 14 */
-    bool                  dither_enabled; /* TPDF Dither ein/aus */
+    uint8_t               dither_enabled; /* DSPMAX_DITHER_OFF / HP_TPDF (Default) / TPDF */
     uint8_t               shaper_order;   /* 0 = off, 1..5 = order, bypass at 1x */
     dspmax_hdcd_mode_t    hdcd_mode;      /* HDCD-Decoder (OFF / AUTO pegelangepasst / PMD100) */
     bool                  slew_limit;     /* false = OFF (FAST/12mA), true = LIM (SLOW 2/4mA) */
-    dspmax_dem_mode_t     dem_mode;       /* Dual-DEM-Takt (OFF, 1/8 .. 3x Fs) */
-    dspmax_dem_spread_t   dem_spread;     /* Spread-DEM (OFF / SIN / COS, +/- 10 Hz) */
+    dspmax_dem_mode_t     dem_mode;       /* Dual-DEM-Takt (OFF, 2x/4x/6x/8x Fs, <=384kHz) */
+    dspmax_dem_spread_t   dem_spread;     /* Spread-DEM (Sync / +-3% Tri / +-5% Tri, <=384kHz) */
     dspmax_clk_source_t   clk_source;     /* AUTO / INTERNAL (Int-PLL) / EXT_TCXO */
     dspmax_clk_mode_t     clk_mode;       /* ASYNC (Soft-VCXO) vs. SYNC (fester Ganzzahl-Teiler) */
     dspmax_vcxo_bw_t      vcxo_bw;        /* Soft-VCXO PI-Regelbandbreite (SLOW/NORMAL/FAST) */
@@ -336,7 +347,7 @@ typedef struct {
     .dac_mode           = DSPMAX_DAC_BURRBROWN_24,       \
     .osr_factor         = DSPMAX_OSR_8X,                 \
     .output_bits        = 24u,                           \
-    .dither_enabled     = true,                          \
+    .dither_enabled     = DSPMAX_DITHER_HP_TPDF,         \
     .shaper_order       = DSPMAX_SHAPER_1ST,             \
     .hdcd_mode          = DSPMAX_HDCD_AUTO,              \
     .slew_limit         = true,                          \

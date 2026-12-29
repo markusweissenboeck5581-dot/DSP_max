@@ -16,6 +16,7 @@ typedef struct {
     float    base_mclk_div;
     float    base_dac_div;
     float    base_dem_div;
+    float    dem_dac_ratio;     /* >0: track quantized last_dac_fixed for 0.000 Hz drift */
     float    dem_spread_scale;
     uint32_t last_mclk_fixed;   /* Cached 16.8 divider to avoid redundant PIO writes */
     uint32_t last_dac_fixed;
@@ -47,9 +48,9 @@ void  soft_vcxo_set_bandwidth(soft_vcxo_t *vcxo, uint8_t bw_mode);
 /* Aktiviert synchrones Mit-Trimmen der 2. DAC-SM (PIO1 SM1 bei TDA1541_SIM_BAL) */
 void  soft_vcxo_set_dac_dual_sm(soft_vcxo_t *vcxo, uint dac_sm_inv, bool enabled);
 
-/* Synchronisiert optional den Dual-DEM-Takt (PIO2 SM0) mit dem Soft-VCXO */
+/* Synchronisiert optional den Dual-DEM-Takt (PIO2 SM0) mit dem quantisierten DAC-Teiler */
 void  soft_vcxo_set_dem(soft_vcxo_t *vcxo, PIO dem_pio, uint dem_sm,
-                        float base_dem_div, bool enabled);
+                        float base_dem_div, float dem_dac_ratio, bool enabled);
 
 /* Wendet einen momentanen Spread-DEM-Skalierungsfaktor auf PIO2 SM0 an (im RAM) */
 void  soft_vcxo_apply_dem_spread(soft_vcxo_t *vcxo, float spread_scale);

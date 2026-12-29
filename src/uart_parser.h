@@ -94,6 +94,7 @@ typedef struct {
         uint8_t               bits;
         uint8_t               osr;
         uint8_t               shaper;
+        uint8_t               dither;
         uint8_t               vol_step;
         uint8_t               vol_ramp_ms;
         uint16_t              fifo_frames;

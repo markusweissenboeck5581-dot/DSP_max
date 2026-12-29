@@ -56,7 +56,7 @@ void    audio_engine_set_dac_mode(dspmax_dac_mode_t mode);
 void    audio_engine_set_dac_profile(dspmax_dac_mode_t mode, unsigned profile, unsigned bck);
 bool    audio_engine_set_osr(uint8_t osr_factor);
 bool    audio_engine_set_output_bits(uint8_t bits);
-void    audio_engine_set_dither(bool enabled);
+void    audio_engine_set_dither(uint8_t mode);
 void    audio_engine_set_shaper_order(uint8_t order);
 void    audio_engine_set_hdcd_mode(dspmax_hdcd_mode_t mode);
 void    audio_engine_set_deemph_mode(dspmax_deemph_mode_t mode);
