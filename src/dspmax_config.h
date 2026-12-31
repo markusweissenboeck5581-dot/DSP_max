@@ -112,6 +112,10 @@ static inline uint32_t dspmax_period_44_q8(uint32_t sys_hz) {
 #define DSPMAX_ISO_HEADROOM_DB      (-4.0f)  /* Hard-wired Intersample-Over Headroom at 4x/8x OSR */
 #define DSPMAX_VOL_RAMP_DEFAULT_MS  12u      /* Default gain smoother time constant (ms) */
 
+/* Passive GP20 input by default. Local OE is a board population choice. */
+#ifndef DSPMAX_LOCAL_TCXO
+#define DSPMAX_LOCAL_TCXO 0
+#endif
 /* --- Dual-TCXO (512x Fs_base, Low-Noise-LDO, Tri-State OE Break-Before-Make) ---
  *   - 22,5792 MHz (512x 44,1 kHz): 44,1 / 88,2 / 176,4 kHz -> 352,8 kHz Zielrate
  *   - 24,5760 MHz (512x 48,0 kHz): 48,0 / 96,0 / 192,0 kHz -> 384,0 kHz Zielrate
@@ -192,6 +196,16 @@ typedef enum {
     DSPMAX_DAC_TDA1540_BAL     = 16  /* [17] TDA1540   14-Bit Dual-Mono Balanced (4x TDA1540) */
 } dspmax_dac_mode_t;
 
+/* Stable flash IDs. Zero keeps the legacy UART format and wiring. */
+enum {
+    DP_MANUAL, DP_PCM56, DP_PCM58, DP_PCM61, DP_PCM1702, DP_PCM1704,
+    DP_AD1852, DP_AD1860, DP_AD1862, DP_AD1864, DP_AD1865,
+    DP_TDA1387, DP_TDA1541, DP_TDA1541A, DP_TDA1540, DP_I2S16, DP_I2S24,
+    DP_PCM63, DP_PCM1700, DP_AD1856, DP_AD1861, DP_TDA1543, DP_TDA1545A,
+    DP_SAA7350,
+    DP_COUNT
+};
+
 #define DSPMAX_DAC_MODE_COUNT       17u
 
 /* --- Input Sources --- */
@@ -258,6 +272,10 @@ typedef enum {
     DSPMAX_DEM_SPREAD_5PCT = 2  /* Stetiger Dreieck-Spread (+/- 5%, 1 Hz) */
 } dspmax_dem_spread_t;
 
+/* Passive GP20 input by default. Local OE is a board population choice. */
+#ifndef DSPMAX_LOCAL_TCXO
+#define DSPMAX_LOCAL_TCXO 0
+#endif
 /* --- Dual-TCXO Taktfamilien & Taktdomaenen-Kopplung --- */
 typedef enum {
     DSPMAX_CLK_FAMILY_44K = 0,  /* 22,5792 MHz (44,1 / 88,2 / 176,4 kHz -> 352,8 kHz) */
@@ -266,13 +284,15 @@ typedef enum {
 
 typedef enum {
     DSPMAX_CLK_ASYNC_VCXO = 0,  /* Asynchrone Quelle: Soft-VCXO PI-Regelung auf 64-Frame-FIFO */
-    DSPMAX_CLK_SYNC_SLAVE = 1   /* Synchron/Slave-Quelle: fester Ganzzahl-Teiler (0 ppm, 0 Frac-Jitter) */
+    DSPMAX_CLK_SYNC_SLAVE = 1   /* Legacy fixed divider, migrated to ASYNC */
 } dspmax_clk_mode_t;
 
 typedef enum {
     DSPMAX_CLK_SRC_AUTO     = 0, /* Auto: ext. Dual-TCXO falls vorhanden, sonst Int-PLL/VCXO */
     DSPMAX_CLK_SRC_INTERNAL = 1, /* Nur interne RP2350-PLL + Soft-VCXO (TCXO-OEs dauerhaft AUS) */
-    DSPMAX_CLK_SRC_EXT_TCXO = 2  /* Externer Dual-TCXO bevorzugt (Warnung falls fehlend) */
+    DSPMAX_CLK_SRC_EXT_TCXO = 2, /* Externer Dual-TCXO bevorzugt (Warnung falls fehlend) */
+    DSPMAX_CLK_SRC_EXT_MCLK = 3, /* Board-selected GP20 reference */
+    DSPMAX_CLK_SRC_BCLK     = 4  /* GP11, 64 clocks per I2S frame */
 } dspmax_clk_source_t;
 
 typedef enum {
@@ -309,8 +329,8 @@ typedef struct {
     bool                  slew_limit;     /* false = OFF (FAST/12mA), true = LIM (SLOW 2/4mA) */
     dspmax_dem_mode_t     dem_mode;       /* Dual-DEM-Takt (OFF, 2x/4x/6x/8x Fs, <=384kHz) */
     dspmax_dem_spread_t   dem_spread;     /* Spread-DEM (Sync / +-3% Tri / +-5% Tri, <=384kHz) */
-    dspmax_clk_source_t   clk_source;     /* AUTO / INTERNAL (Int-PLL) / EXT_TCXO */
-    dspmax_clk_mode_t     clk_mode;       /* ASYNC (Soft-VCXO) vs. SYNC (fester Ganzzahl-Teiler) */
+    dspmax_clk_source_t   clk_source;     /* INTERNAL / EXT_MCLK / BCLK, legacy AUTO and TCXO */
+    dspmax_clk_mode_t     clk_mode;       /* ASYNC or legacy fixed divider */
     dspmax_vcxo_bw_t      vcxo_bw;        /* Soft-VCXO PI-Regelbandbreite (SLOW/NORMAL/FAST) */
     bool                  mclk_out_enabled; /* MCLK-Ausgang auf GPIO 13 ein/aus */
     uint8_t               dac_profile : 6; /* V4: former ARM padding byte */
@@ -345,7 +365,8 @@ typedef struct {
     .input_source       = DSPMAX_INPUT_I2S_SLAVE,        \
     .filter_mode        = DSPMAX_FILTER_SHARP,           \
     .dac_mode           = DSPMAX_DAC_BURRBROWN_24,       \
-    .osr_factor         = DSPMAX_OSR_8X,                 \
+    .dac_profile        = DP_PCM1704,                    \
+    .osr_factor         = DSPMAX_OSR_16X,                \
     .output_bits        = 24u,                           \
     .dither_enabled     = DSPMAX_DITHER_HP_TPDF,         \
     .shaper_order       = DSPMAX_SHAPER_1ST,             \
@@ -353,7 +374,7 @@ typedef struct {
     .slew_limit         = true,                          \
     .dem_mode           = DSPMAX_DEM_OFF,                \
     .dem_spread         = DSPMAX_DEM_SPREAD_OFF,         \
-    .clk_source         = DSPMAX_CLK_SRC_INTERNAL,       \
+    .clk_source         = DSPMAX_CLK_SRC_EXT_MCLK,       \
     .clk_mode           = DSPMAX_CLK_ASYNC_VCXO,         \
     .vcxo_bw            = DSPMAX_VCXO_BW_NORMAL,         \
     .mclk_out_enabled   = true,                          \

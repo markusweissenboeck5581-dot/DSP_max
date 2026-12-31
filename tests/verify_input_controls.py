@@ -22,7 +22,13 @@ stub = r"""
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
-#include "dspmax_config.h"
+#include "york_sync.h"
+static unsigned g_osr_target=16, g_saved_target;
+static bool g_resume_i2s;
+static dspmax_runtime_config_t g_saved_i2s;
+static dspmax_input_source_t g_before_generator;
+static dspmax_clk_source_t g_preferred_sync;
+static ext_mclk_sync_t g_ext_mclk;
 #define __not_in_flash_func(x) x
 #define SIGGEN_WAVE_OFF 0
 #define SIGGEN_WAVE_SINE 1
@@ -49,8 +55,18 @@ static int32_t g_xfeed_lp_l, g_xfeed_lp_r;
 static void spdif_rx_set_enabled(bool on) { assert(!pin && depth); enabled = on; }
 static unsigned save_and_disable_interrupts(void) { return depth++; }
 static void restore_interrupts(unsigned n) { assert(--depth == n); }
+#define sleep_ms(ms) assert(!depth)
+#define tcxo_gpin_finish() 0
+#define audio_dma_stop_tx(dma) assert(!depth)
+static void apply_dac_and_dma_reconfig_stopped(bool change) {
+    assert(change && !depth);
+    gp20_normalize(&g_cfg);
+}
 """
+stub += function("static bool word_sync_selected(")
+stub += section("static bool dac_mode_supports_16x", "static audio_plan_t g_plan;")
 stub += function("static void __not_in_flash_func(relay_drop)")
+stub += function("void audio_engine_set_clk_source(")
 stub += function("void audio_engine_set_input(")
 stub += function("void audio_engine_set_siggen_wave(")
 stub += section("#define RELAY_RELEASE_DELAY_MS", "\n") + "\n"
@@ -59,6 +75,7 @@ stub += section("    const bool siggen_on = (g_cfg.input_source", "    /* 1. FIF
 stub += function("    /* 3. Relais:")
 stub += r"""
 int main(void) {
+    g_cfg.clk_source = DSPMAX_CLK_SRC_INTERNAL; // Exercise the fallback's input selector.
     for (unsigned i=0; i<100; ++i) {
         audio_engine_set_input(DSPMAX_INPUT_SPDIF);
         assert(enabled && !pin && !g_rx_locked);
@@ -84,7 +101,10 @@ int main(void) {
         audio_engine_set_siggen_wave(SIGGEN_WAVE_SINE);
         assert(!enabled && !pin);
         audio_engine_set_siggen_wave(SIGGEN_WAVE_OFF);
+        assert(g_cfg.input_source == DSPMAX_INPUT_SPDIF && enabled && !depth);
+        audio_engine_set_input(DSPMAX_INPUT_I2S_SLAVE);
         assert(g_cfg.input_source == DSPMAX_INPUT_I2S_SLAVE && !enabled && !depth);
+        assert(g_cfg.clk_source==DSPMAX_CLK_SRC_INTERNAL);
         g_rx_locked = true;
         g_muted = true;
         supervise();
@@ -92,6 +112,28 @@ int main(void) {
         supervise();
         assert(!pin);
         g_muted = false;
+    }
+    g_cfg.clk_source = DSPMAX_CLK_SRC_EXT_MCLK;
+    audio_engine_set_input(DSPMAX_INPUT_SPDIF);
+    assert(g_cfg.input_source == DSPMAX_INPUT_SPDIF && g_cfg.clk_source == DSPMAX_CLK_SRC_INTERNAL && enabled && !depth);
+    audio_engine_set_input(DSPMAX_INPUT_I2S_SLAVE);
+    assert(g_cfg.input_source == DSPMAX_INPUT_I2S_SLAVE && g_cfg.clk_source == DSPMAX_CLK_SRC_EXT_MCLK && !enabled && !depth);
+    audio_engine_set_siggen_wave(SIGGEN_WAVE_SINE);
+    assert(g_cfg.input_source == DSPMAX_INPUT_SIGGEN && g_cfg.clk_source == DSPMAX_CLK_SRC_INTERNAL && !enabled && !depth);
+    audio_engine_set_siggen_wave(SIGGEN_WAVE_OFF);
+    assert(g_cfg.clk_source==DSPMAX_CLK_SRC_EXT_MCLK);
+    g_cfg.dac_profile=DP_TDA1541A;
+    g_cfg.dac_mode=DSPMAX_DAC_TDA1541_SIM_BAL;
+    g_cfg.dem_mode=DSPMAX_DEM_4X;
+    g_cfg.dem_spread=DSPMAX_DEM_SPREAD_3PCT;
+    g_cfg.osr_factor=g_osr_target=8;
+    audio_engine_set_clk_source(DSPMAX_CLK_SRC_BCLK);
+    for(unsigned n=0;n<3;n++) {
+        audio_engine_set_siggen_wave(SIGGEN_WAVE_SINE);
+        assert(g_cfg.dac_mode==DSPMAX_DAC_TDA1541_SIM && !g_cfg.dem_mode && g_cfg.osr_factor==4);
+        audio_engine_set_siggen_wave(SIGGEN_WAVE_OFF);
+        assert(g_cfg.clk_source==DSPMAX_CLK_SRC_BCLK && g_cfg.dac_mode==DSPMAX_DAC_TDA1541_SIM_BAL);
+        assert(g_cfg.osr_factor==8 && g_cfg.dem_mode==DSPMAX_DEM_4X && g_cfg.dem_spread==DSPMAX_DEM_SPREAD_3PCT);
     }
     dspmax_runtime_config_t block_cfg = g_cfg;
     block_cfg.crossfeed = true;

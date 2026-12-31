@@ -22,8 +22,10 @@
 .program dac_out_tda_sim
 .side_set 2
 
+public ext_sync:
+    wait 1 irq 4         side 0b10
 .wrap_target
-latch_loop:
+public latch_loop:
     jmp x-- latch_loop   side 0b10      ; (Y + 1) Takte: LE=1 (steigende Flanke latcht!), BCK=0
     mov x, isr           side 0b10      ; 1 Takt:  LE=1, BCK=0 -> LE HIGH gesamt = Y + 2 Takte
 bitloop:
@@ -45,7 +47,7 @@ static inline uint32_t dac_out_tda_sim_cycles_per_sample(uint8_t bits) {
 static inline void dac_out_tda_sim_program_init_cycles(PIO pio, uint sm, uint offset,
                                                        uint dol_pin, uint bcko_pin,
                                                        uint8_t bits, uint32_t osr_fs_hz,
-                                                       uint32_t total_cycles) {
+                                                       uint32_t total_cycles, bool ext_mclk) {
     pio_sm_config c = dac_out_tda_sim_program_get_default_config(offset);
 
     sm_config_set_out_pins(&c, dol_pin, 2);           /* DATA_L, DATA_R */
@@ -61,10 +63,18 @@ static inline void dac_out_tda_sim_program_init_cycles(PIO pio, uint sm, uint of
     pio_sm_set_consecutive_pindirs(pio, sm, bcko_pin, 2, true);
 
     const uint32_t latch_cycles = total_cycles - (2u * (uint32_t)bits);
-    float div = (float)clock_get_hz(clk_sys) / ((float)total_cycles * (float)osr_fs_hz);
+    uint entry = offset + dac_out_tda_sim_offset_latch_loop;
+    if (ext_mclk) {
+        entry = offset + dac_out_tda_sim_offset_ext_sync;
+        sm_config_set_wrap(&c, entry, offset + dac_out_tda_sim_wrap);
+    }
+    float div = ext_mclk
+        ? (((float)clock_get_hz(clk_sys) / ((float)(total_cycles + 2u) * (float)osr_fs_hz)) * 0.985f)
+        : ((float)clock_get_hz(clk_sys) / ((float)total_cycles * (float)osr_fs_hz));
+    if (div < 1.0f) div = 1.0f;
     sm_config_set_clkdiv(&c, div);
 
-    if (pio_sm_init(pio, sm, offset, &c) != PICO_OK) panic("PIO init failed: dac_out_tda_sim");
+    if (pio_sm_init(pio, sm, entry, &c) != PICO_OK) panic("PIO init failed: dac_out_tda_sim");
 
     /* ISR = (bits - 2), Y = (latch_cycles - 2), X = Y (OSR bleibt leer fuer Autopull) */
     pio_sm_exec(pio, sm, pio_encode_set(pio_x, (uint)(bits - 2u)));
@@ -75,9 +85,11 @@ static inline void dac_out_tda_sim_program_init_cycles(PIO pio, uint sm, uint of
 
 static inline void dac_out_tda_sim_program_init(PIO pio, uint sm, uint offset,
                                                 uint dol_pin, uint bcko_pin,
-                                                uint8_t bits, uint32_t osr_fs_hz) {
+                                                uint8_t bits, uint32_t osr_fs_hz,
+                                                bool ext_mclk) {
     dac_out_tda_sim_program_init_cycles(pio, sm, offset, dol_pin, bcko_pin,
                                         bits, osr_fs_hz,
-                                        dac_out_tda_sim_cycles_per_sample(bits));
+                                        dac_out_tda_sim_cycles_per_sample(bits),
+                                        ext_mclk);
 }
 %}

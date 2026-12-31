@@ -26,8 +26,10 @@
 
 public entry_point:
     set x, 14            side 0b01      ; Start-Sync (einmalig)
+public ext_sync:
+    wait 1 irq 4         side 0b01
 .wrap_target
-even_bits:                              ; Gerade OSR-Samples L[2n]/R[2n], Bit 15..1, WS=0
+public even_bits:                       ; Gerade OSR-Samples L[2n]/R[2n], Bit 15..1, WS=0
     out pins, 2          side 0b00      ; BCK=0, WS=0, Bitpaar an DATAL/DATAR anlegen
     jmp x-- even_bits    side 0b01      ; BCK=1, WS=0 (15 steigende Flanken)
     out pins, 2          side 0b10      ; BCK=0, WS=1 (1 BCK vor odd MSB!), LSB anlegen
@@ -47,7 +49,7 @@ odd_bits:                               ; Ungerade OSR-Samples L[2n+1]/R[2n+1], 
 
 static inline void dac_out_tda1541_staggered_program_init(PIO pio, uint sm, uint offset,
                                                           uint dol_pin, uint bcko_pin,
-                                                          uint32_t osr_fs_hz) {
+                                                          uint32_t osr_fs_hz, bool ext_mclk) {
     pio_sm_config c = dac_out_tda1541_staggered_program_get_default_config(offset);
 
     sm_config_set_out_pins(&c, dol_pin, 2);           /* DATAL (Chip 1), DATAR (Chip 2) */
@@ -62,10 +64,20 @@ static inline void dac_out_tda1541_staggered_program_init(PIO pio, uint sm, uint
     pio_sm_set_consecutive_pindirs(pio, sm, dol_pin, 2, true);
     pio_sm_set_consecutive_pindirs(pio, sm, bcko_pin, 2, true);
 
-    float div = (float)clock_get_hz(clk_sys) /
-                ((float)DAC_OUT_TDA1541_STAGGERED_CYCLES_PER_SAMPLE * (float)osr_fs_hz);
+    const uint entry = offset + (ext_mclk ? dac_out_tda1541_staggered_offset_entry_point
+                                          : dac_out_tda1541_staggered_offset_even_bits);
+    if (ext_mclk) {
+        sm_config_set_wrap(&c, offset + dac_out_tda1541_staggered_offset_ext_sync,
+                           offset + dac_out_tda1541_staggered_wrap);
+    }
+    float div = ext_mclk
+        ? (((float)clock_get_hz(clk_sys) / (33.0f * (float)osr_fs_hz)) * 0.985f)
+        : ((float)clock_get_hz(clk_sys) /
+           ((float)DAC_OUT_TDA1541_STAGGERED_CYCLES_PER_SAMPLE * (float)osr_fs_hz));
+    if (div < 1.0f) div = 1.0f;
     sm_config_set_clkdiv(&c, div);
 
-    if (pio_sm_init(pio, sm, offset + dac_out_tda1541_staggered_offset_entry_point, &c) != PICO_OK) panic("PIO init failed: dac_out_tda1541_staggered");
+    if (pio_sm_init(pio, sm, entry, &c) != PICO_OK) panic("PIO init failed: dac_out_tda1541_staggered");
+    if (!ext_mclk) pio_sm_exec(pio, sm, pio_encode_set(pio_x, 14u));
 }
 %}

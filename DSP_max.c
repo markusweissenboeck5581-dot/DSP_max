@@ -31,6 +31,12 @@
 
 #include "src/dspmax_config.h"
 #include "src/audio_engine.h"
+#include "src/york_sync.h"
+#ifdef DSPMAX_SSD1322
+#include "src/pio_resources.h"
+#else
+#include "hardware/i2c.h"
+#endif
 #include "src/oled.h"
 #include "src/rotary_encoder.h"
 #include "src/volume_pot.h"
@@ -49,6 +55,29 @@ static oled_t        g_oled;
 static rotary_encoder_t g_encoder;
 static volume_pot_t     g_vol_pot;
 static uart_parser_t    g_uart_parser;
+static uint32_t pll_changed_ms;
+
+// Called only with audio quiescent. All three primary profiles use 1.50 V
+// and QSPI /7. clk_peri stays on the USB PLL (48 MHz) in this SDK build.
+void board_switch_audio_pll(uint32_t hz) {
+    if (hz == clock_get_hz(clk_sys)) return;
+    if (DSPMAX_CLOCK_MHZ != 512 || clock_get_hz(clk_sys) == DSPMAX_FB_SYS_CLOCK_HZ ||
+        (hz != 508000000u && hz != 480000000u && hz != 512000000u))
+        panic("Invalid ext MCLK PLL transition");
+    watchdog_update();
+    watchdog_hw->scratch[0] = DSPMAX_BOOT_MAGIC_PRIMARY;
+    const uint32_t state = save_and_disable_interrupts();
+    set_sys_clock_pll(hz * 3u, 3u, 1u);
+    restore_interrupts(state);
+    if (clock_get_hz(clk_sys) != hz) panic("ext MCLK PLL frequency");
+#ifdef DSPMAX_SSD1322
+    if (g_oled.present)
+        pio_sm_set_clkdiv(DSPMAX_AUX_PIO, SM_OLED, (float)hz / 10000000.0f);
+#else
+    i2c_set_baudrate(DSPMAX_I2C_PORT, DSPMAX_I2C_BAUD_HZ);
+#endif
+    pll_changed_ms = to_ms_since_boot(get_absolute_time());
+}
 
 /* ============================================================================
  * Sicherer QMI-Flash-Teiler-Wechsel im RAM vor dem Hochtakten auf 512 MHz
@@ -180,7 +209,9 @@ static bool factory_reset_requested(bool oled_ok) {
 
 /* Power-On Self-Test: results go to Event Log (OLED '!' + UART 'log') */
 static void run_post(bool oled_ok, const dspmax_runtime_config_t *cfg, const audio_engine_status_t *st) {
-    if (cfg->clk_source == DSPMAX_CLK_SRC_INTERNAL) {
+    if (word_sync_source(cfg->clk_source)) {
+        // GP20 is checked passively once RX DMA and the foreground are running.
+    } else if (cfg->clk_source == DSPMAX_CLK_SRC_INTERNAL) {
         event_log_push(EVT_INFO, EVT_POST_TCXO_FALLBACK, 0u);
     } else if (st->ext_tcxo_detected) {
         event_log_push(EVT_INFO, EVT_POST_TCXO_OK, (uint16_t)(st->measured_tcxo_khz / 10u));
@@ -222,6 +253,14 @@ static void lab_poll(void) {
     static siggen_config_t gen;
     static dspmax_runtime_config_t saved;
     static audio_engine_status_t before;
+    if (lab_request && !phase && !matrix_phase) {
+        audio_engine_get_config(&saved);
+        if (word_sync_source(saved.clk_source)) {
+            lab_request = 0;
+            lab_result[0] = 4;
+            return;
+        }
+    }
     if (matrix_phase || (!phase && lab_request==0x44535039u)) {
         matrix_poll();
         return;
@@ -398,7 +437,7 @@ int main(void) {
     printf("sys_clk: %lu Hz (%s) | UART0: GPIO%u/%u | OLED: %s\n",
            (unsigned long)clock_get_hz(clk_sys),
            use_fallback ? "FALLBACK 1.20V Flash/4" :
-               (DSPMAX_CLOCK_MHZ == 512 ? "512MHz 1.50V Flash/7" :
+               (DSPMAX_CLOCK_MHZ == 512 ? "1.50V Flash/7" :
                 DSPMAX_CLOCK_MHZ == 381 ? "381MHz 1.25V Flash/5" : "LAB 1.25V Flash/6"),
            (unsigned)DSPMAX_UART_TX_PIN,
            (unsigned)DSPMAX_UART_RX_PIN,
@@ -410,7 +449,11 @@ int main(void) {
            (unsigned)DSPMAX_VOL_POT_PIN,
            (unsigned)DSPMAX_VOL_POT_ADC_CH,
            start_cfg.vol_pot_enabled ? "ON" : "OFF");
-    printf("Dual-TCXO: OE44k=GPIO%u OE48k=GPIO%u GPIN0=GPIO%u (%s, %lu kHz, MCLK via %s)\n",
+    if (start_cfg.clk_source == DSPMAX_CLK_SRC_BCLK)
+        printf("BCLK Sync: waiting for GP11 and 64x I2S, both OE low, GP13 off\n");
+    else if (start_cfg.clk_source == DSPMAX_CLK_SRC_EXT_MCLK)
+        printf("ext MCLK: GP20 waiting, %s, GP13 off\n", DSPMAX_LOCAL_TCXO ? "local TCXO" : "both OE low");
+    else printf("Dual-TCXO: OE44k=GPIO%u OE48k=GPIO%u GPIN0=GPIO%u (%s, %lu kHz, MCLK via %s)\n",
            (unsigned)DSPMAX_TCXO_44K_OE_PIN,
            (unsigned)DSPMAX_TCXO_48K_OE_PIN,
            (unsigned)DSPMAX_EXT_MCLK_GPIN0_PIN,
@@ -425,12 +468,12 @@ int main(void) {
     printf("Control: Rotary encoder + pushbutton or USART ('menu' / 'help' / 'log')\n");
 
     /* 9. Hauptschleife (Audio laeuft deterministisch im DMA_IRQ_0 + Core 1) */
-    bool boot_confirmed = (DSPMAX_CLOCK_MHZ != 512 && DSPMAX_CLOCK_MHZ != 381);
     while (true) {
         watchdog_update();
-        if (!boot_confirmed && to_ms_since_boot(get_absolute_time()) >= 5000u) {
+        if ((DSPMAX_CLOCK_MHZ == 512 || DSPMAX_CLOCK_MHZ == 381) &&
+            watchdog_hw->scratch[0] != 0u &&
+            (uint32_t)(to_ms_since_boot(get_absolute_time()) - pll_changed_ms) >= 5000u) {
             watchdog_hw->scratch[0] = 0u;
-            boot_confirmed          = true;
         }
         ui_menu_poll();
 #if DSPMAX_CLOCK_MHZ == 512 && DSPMAX_ENABLE_PERF_DIAG

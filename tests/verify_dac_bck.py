@@ -18,7 +18,7 @@ def simulate(name, bits, cycles):
             op, _, side = line.partition("side")
             ops.append((op.strip(), int(side or "0", 0)))
     pause = cycles - 2*bits
-    entry = 0 if pause else labels["bitloop" if inv else "msb"]
+    entry = labels["pause" if ad else "latch_loop"] if pause else labels["bitloop" if inv else "msb"]
     isr = bits - (2 if inv or ad else 4)
     x = y = pause-2 if pause else (bits-2 if inv else 0)
     pc = entry

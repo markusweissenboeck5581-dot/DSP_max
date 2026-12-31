@@ -11,9 +11,11 @@
 #define DSPMAX_AUX_PIO pio2
 enum {
     SM_I2S = 0, SM_MCLK = 1,
-    SM_DAC = 0, SM_INVERSE = 1,
-    SM_DEM = 0, SM_LRCLK = 1, SM_OLED = 2, SM_SPDIF = 3
+    SM_DAC = 0, SM_INVERSE = 1, SM_EXT_MCLK = 2,
+    SM_DEM = 3, SM_LRCLK = 1, SM_OLED = 2, SM_SPDIF = 3
 };
-_Static_assert(((1u << SM_DEM) | (1u << SM_LRCLK) | (1u << SM_OLED) |
-                (1u << SM_SPDIF)) == 15u, "PIO2 ownership conflict");
-_Static_assert(SM_I2S != SM_MCLK && SM_DAC != SM_INVERSE, "PIO ownership conflict");
+_Static_assert(((1u << SM_LRCLK) | (1u << SM_OLED) |
+                (1u << SM_SPDIF)) == 14u, "PIO2 ownership conflict");
+_Static_assert(SM_I2S != SM_MCLK && SM_DEM != SM_DAC && SM_DEM != SM_INVERSE &&
+               SM_DEM != SM_EXT_MCLK && SM_DAC != SM_INVERSE &&
+               SM_DAC != SM_EXT_MCLK && SM_INVERSE != SM_EXT_MCLK, "PIO ownership conflict");

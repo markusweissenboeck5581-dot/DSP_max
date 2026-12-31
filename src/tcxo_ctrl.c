@@ -31,6 +31,25 @@ uint32_t tcxo_nominal_hz_for_family(dspmax_clk_family_t family) {
 }
 
 /* Misst GPIN0 (GPIO 20) ueber den RP2350-Hardware-Frequenzzaehler FC0 mit Timeout-Schutz */
+void tcxo_gpin_start(void) {
+    fc_hw_t *fc = &clocks_hw->fc0;
+    fc->src = CLOCKS_FC0_SRC_VALUE_NULL;
+    fc->ref_khz = clock_get_hz(clk_ref) / 1000u;
+    fc->interval = 10u;
+    fc->min_khz = 0u;
+    fc->max_khz = 0x01ffffffu;
+    fc->src = CLOCKS_FC0_SRC_VALUE_CLKSRC_GPIN0;
+}
+
+uint32_t tcxo_gpin_finish(void) {
+    fc_hw_t *fc = &clocks_hw->fc0;
+    const bool done = fc->src == CLOCKS_FC0_SRC_VALUE_CLKSRC_GPIN0 &&
+                      (fc->status & CLOCKS_FC0_STATUS_DONE_BITS);
+    uint32_t khz = done ? fc->result >> CLOCKS_FC0_RESULT_KHZ_LSB : 0u;
+    fc->src = CLOCKS_FC0_SRC_VALUE_NULL;
+    return khz;
+}
+
 static uint32_t measure_gpin0_khz_safe(void) {
     fc_hw_t *fc = &clocks_hw->fc0;
     absolute_time_t deadline = make_timeout_time_ms(5);
@@ -42,11 +61,7 @@ static uint32_t measure_gpin0_khz_safe(void) {
         tight_loop_contents();
     }
 
-    fc->ref_khz  = clock_get_hz(clk_ref) / 1000u;
-    fc->interval = 10u; /* ~1 ms Messfenster -> +-1 kHz Genauigkeit */
-    fc->min_khz  = 0u;
-    fc->max_khz  = 0x01ffffffu;
-    fc->src      = CLOCKS_FC0_SRC_VALUE_CLKSRC_GPIN0;
+    tcxo_gpin_start();
 
     deadline = make_timeout_time_ms(5);
     while ((fc->status & CLOCKS_FC0_STATUS_DONE_BITS) == 0u) {
@@ -57,7 +72,7 @@ static uint32_t measure_gpin0_khz_safe(void) {
         tight_loop_contents();
     }
 
-    return fc->result >> CLOCKS_FC0_RESULT_KHZ_LSB;
+    return tcxo_gpin_finish();
 }
 
 void tcxo_ctrl_init(void) {

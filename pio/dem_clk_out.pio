@@ -1,54 +1,38 @@
 ; SPDX-FileCopyrightText: 2026 Markus Weissenböck
 ; SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial
-
-; =============================================================================
-; DSPMax - Synchroner Dual-DEM-Oszillator (PIO2 SM0, fuer 1x oder 2x TDA1541A)
-;
-; Treibt 2 benachbarte Ausgaenge (GPIO 8 = DEM1, GPIO 9 = DEM2) exakt
-; synchron mit 50 % Tastverhaeltnis.
-;
-; Beide Pads werden fest auf langsamste Slew-Rate (GPIO_SLEW_RATE_SLOW) und
-; minimale Treiberstaerke (GPIO_DRIVE_STRENGTH_2MA) gesetzt, um DEM-Einkopplung
-; in die analogen Stromquellen der TDA1541A zu minimieren.
-;
-; Frequenz = clk_sys / (2 * clkdiv) -> synchron vom Soft-VCXO nachgefuehrt.
-; =============================================================================
-
+; PIO1 SM3. Six 5-bit half-period counts (minus one), LSB first.
+; X repeats the last pattern if no new spread setting is pending.
 .program dem_clk_out
-
 .wrap_target
-    set pins, 0b11
-    set pins, 0b00
+    pull noblock
+    mov x, osr
+half:
+    out y, 5
+pulse:
+    wait 0 gpio 11
+    wait 1 gpio 11
+    jmp y-- pulse
+    mov pins, ~isr
+    mov isr, ~isr
+    jmp !osre half
 .wrap
 
 % c-sdk {
-#include "hardware/pio.h"
-#include "hardware/gpio.h"
-#include "hardware/clocks.h"
-
-static inline void dem_clk_out_program_init(PIO pio, uint sm, uint offset,
-                                            uint dem1_pin, float dem_hz) {
+static inline void dem_clk_out_program_init(PIO pio, uint sm, uint offset, uint pin) {
+    _Static_assert(DSPMAX_I2S_IN_BCK_PIN == 11u, "DEM expects I2S BCLK on GP11");
     pio_sm_config c = dem_clk_out_program_get_default_config(offset);
-
-    sm_config_set_set_pins(&c, dem1_pin, 2);
-    pio_gpio_init(pio, dem1_pin);
-    pio_gpio_init(pio, dem1_pin + 1u);
-
-    /* Zwingend langsamste Slew-Rate + 2 mA Drive auf beiden DEM-Ausgaengen */
-    gpio_set_slew_rate(dem1_pin,      GPIO_SLEW_RATE_SLOW);
-    gpio_set_slew_rate(dem1_pin + 1u, GPIO_SLEW_RATE_SLOW);
-    gpio_set_drive_strength(dem1_pin,      GPIO_DRIVE_STRENGTH_2MA);
-    gpio_set_drive_strength(dem1_pin + 1u, GPIO_DRIVE_STRENGTH_2MA);
-
-    pio_sm_set_consecutive_pindirs(pio, sm, dem1_pin, 2, true);
-
-    float div = (dem_hz > 1.0f)
-                    ? ((float)clock_get_hz(clk_sys) / (2.0f * dem_hz))
-                    : 65535.0f;
-    if (div < 1.0f)     div = 1.0f;
-    if (div > 65535.0f) div = 65535.0f;
-    sm_config_set_clkdiv(&c, div);
-
-    if (pio_sm_init(pio, sm, offset, &c) != PICO_OK) panic("PIO init failed: dem_clk_out");
+    sm_config_set_out_pins(&c, pin, 2);
+    sm_config_set_set_pins(&c, pin, 2);
+    sm_config_set_out_shift(&c, true, false, 30);
+    sm_config_set_clkdiv(&c, 1.0f);
+    if (pio_sm_init(pio, sm, offset, &c) != PICO_OK) panic("DEM PIO init");
+    pio_sm_exec(pio, sm, pio_encode_set(pio_pins, 0));
+    pio_sm_exec(pio, sm, pio_encode_mov(pio_isr, pio_null));
+    pio_sm_set_consecutive_pindirs(pio, sm, pin, 2, true);
+    for (uint i = pin; i < pin + 2; ++i) {
+        gpio_set_slew_rate(i, GPIO_SLEW_RATE_SLOW);
+        gpio_set_drive_strength(i, GPIO_DRIVE_STRENGTH_2MA);
+        pio_gpio_init(pio, i);
+    }
 }
 %}

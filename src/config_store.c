@@ -18,6 +18,11 @@
 #include "pico/stdlib.h"
 #include "hardware/flash.h"
 #include "hardware/sync.h"
+#ifdef PICO_RP2350
+#include "hardware/structs/clocks.h"
+#include "hardware/structs/qmi.h"
+#include "hardware/watchdog.h"
+#endif
 
 #define CONFIG_STORE_MAGIC    0x44535031u /* "DSP1" */
 #define CONFIG_STORE_VERSION  5u
@@ -58,13 +63,35 @@ static uint32_t calc_crc32(const void *data, size_t len) {
     return ~crc;
 }
 
-/* Erase (+ optional Program) mit gesperrten Core-0-Interrupts; SDK-Routinen liegen im RAM */
-static void flash_write_sector(const uint8_t *page_or_null) {
+/* Erase (+ optional Program) aus dem SRAM mit gesperrten Core-0-Interrupts.
+ * RP2350 BootROM erwartet bei flash_range_erase/program clk_sys <= 150 MHz:
+ * clk_sys fuer die Flash-Operation kurz auf clk_ref (12 MHz) umschalten,
+ * QMI->m[0].timing (Teiler /7) wiederherstellen und dann zurueck auf PLL_SYS! */
+static void __not_in_flash_func(flash_write_sector)(const uint8_t *page_or_null) {
     const uint32_t irq = save_and_disable_interrupts();
+#ifdef PICO_RP2350
+    watchdog_update();
+    const uint32_t qmi_timing = qmi_hw->m[0].timing;
+    const uint32_t clk_ctrl   = clocks_hw->clk[clk_sys].ctrl;
+    hw_clear_bits(&clocks_hw->clk[clk_sys].ctrl, CLOCKS_CLK_SYS_CTRL_SRC_BITS);
+    while (!(clocks_hw->clk[clk_sys].selected & 1u)) {
+        tight_loop_contents();
+    }
+#endif
     flash_range_erase(CONFIG_FLASH_OFFSET, FLASH_SECTOR_SIZE);
     if (page_or_null) {
         flash_range_program(CONFIG_FLASH_OFFSET, page_or_null, FLASH_PAGE_SIZE);
     }
+#ifdef PICO_RP2350
+    qmi_hw->m[0].timing = qmi_timing;
+    if (clk_ctrl & CLOCKS_CLK_SYS_CTRL_SRC_BITS) {
+        hw_set_bits(&clocks_hw->clk[clk_sys].ctrl, CLOCKS_CLK_SYS_CTRL_SRC_BITS);
+        while (!(clocks_hw->clk[clk_sys].selected & 2u)) {
+            tight_loop_contents();
+        }
+    }
+    watchdog_update();
+#endif
     restore_interrupts(irq);
 }
 

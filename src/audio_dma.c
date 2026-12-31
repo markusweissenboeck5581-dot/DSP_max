@@ -7,6 +7,7 @@
  * ============================================================================ */
 
 #include "audio_dma.h"
+#include "pio_resources.h"
 #include "rt02.h"
 #include "audio_plan.h"
 #include "hardware/sync.h"
@@ -62,7 +63,9 @@ static void __isr __not_in_flash_func(produce_audio)(void) {
 }
 
 static inline uint32_t tx_sm_mask(const audio_dma_t *dma) {
-    return (1u << dma->sm_dac_out) | (dma->tx_inv_enabled ? 1u << dma->sm_dac_inv : 0u);
+    return (1u << dma->sm_dac_out) |
+           (dma->tx_inv_enabled ? (1u << dma->sm_dac_inv) : 0u) |
+           (dma->ext_mclk_counter ? (1u << SM_EXT_MCLK) : 0u);
 }
 
 // Keep the fault path in SRAM. Retry only when the low word rolls over.
@@ -144,7 +147,9 @@ static inline void __not_in_flash_func(check_pio_txstall_flags)(audio_dma_t *dma
     dma->tx_pio->fdebug = stalled; // W1C only owned state machines
     perf_diag_record_pio_txstall();
     const uint64_t now = tx_now_us();
-    tx_fault_t fault = tx_guard_stall(&dma->guard, stalled, mask, now);
+    // A missed BCK slot breaks frame alignment. Requalify immediately.
+    tx_fault_t fault = dma->ext_mclk_counter ? TX_STALL_BURST :
+                       tx_guard_stall(&dma->guard, stalled, mask, now);
     if (fault != TX_OK) stop_on_fault(dma, fault, stalled);
     else trace_tx(dma, TX_OK, stalled, now);
 }
@@ -344,6 +349,16 @@ void audio_dma_init(audio_dma_t *dma,
     configure_tx_channels(dma, tx_pio, sm_dac_out, sm_dac_inv, initial_tx_words, enable_inv);
 }
 
+// RX SM stopped and FIFO cleared. Re-base both ring address and transfer
+// counter together so the first post-PLL stereo pair starts on an even word.
+void audio_dma_restart_rx(audio_dma_t *dma) {
+    dma_channel_abort(dma->rx_chan);
+    dma->rx_read_frame = 0;
+    dma_channel_set_write_addr(dma->rx_chan, g_rx_ring_buf, false);
+    dma_channel_set_trans_count(dma->rx_chan,
+        dma_encode_transfer_count_with_self_trigger(RX_RELOAD_WORDS), true);
+}
+
 static void prime_tx_buffers(audio_dma_t *dma) {
     queue.released = queue.produced = queue.write = 0;
     queue.read = 2;
@@ -453,6 +468,10 @@ tx_fault_t audio_dma_poll_tx(audio_dma_t *dma) {
 static inline uint32_t __not_in_flash_func(rx_producer)(const audio_dma_t *dma) {
     const uint32_t remaining = dma_hw->ch[dma->rx_chan].transfer_count;
     return rx_completed_frames(remaining & DMA_CH0_TRANS_COUNT_COUNT_BITS);
+}
+
+uint32_t audio_dma_rx_producer(const audio_dma_t *dma) {
+    return rx_producer(dma);
 }
 
 uint32_t __not_in_flash_func(audio_dma_rx_level_frames)(const audio_dma_t *dma) {

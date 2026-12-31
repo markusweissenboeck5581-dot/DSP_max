@@ -14,8 +14,10 @@
 
 .program dac_out_tda_sim_bal_n
 
+public ext_sync:
+    wait 1 irq 4
 .wrap_target
-latch_loop:
+public latch_loop:
     jmp x-- latch_loop                  ; (Y + 1) Takte (synchron zu LE=1 auf SM0)
     mov x, isr                          ; 1 Takt  (synchron zu LE=1 auf SM0)
 public bitloop:
@@ -31,7 +33,8 @@ public bitloop:
 
 static inline void dac_out_bal_n_program_init(PIO pio, uint sm, uint offset,
                                               uint dol_n_pin, uint8_t bits,
-                                              uint32_t total_cycles, uint32_t osr_fs_hz) {
+                                              uint32_t total_cycles, uint32_t osr_fs_hz,
+                                              bool ext_mclk) {
     pio_sm_config c = dac_out_tda_sim_bal_n_program_get_default_config(offset);
 
     sm_config_set_out_pins(&c, dol_n_pin, 2);         /* !DATA_L, !DATA_R */
@@ -43,12 +46,18 @@ static inline void dac_out_bal_n_program_init(PIO pio, uint sm, uint offset,
     pio_sm_set_consecutive_pindirs(pio, sm, dol_n_pin, 2, true);
 
     const uint32_t latch_cycles = total_cycles - (2u * (uint32_t)bits);
-    float div = (float)clock_get_hz(clk_sys) / ((float)total_cycles * (float)osr_fs_hz);
+    float div = ext_mclk
+        ? (((float)clock_get_hz(clk_sys) / ((float)(total_cycles + 2u) * (float)osr_fs_hz)) * 0.985f)
+        : ((float)clock_get_hz(clk_sys) / ((float)total_cycles * (float)osr_fs_hz));
+    if (div < 1.0f) div = 1.0f;
     sm_config_set_clkdiv(&c, div);
 
-    uint entry = offset;
-    if (!latch_cycles) {
-        entry += dac_out_tda_sim_bal_n_offset_bitloop;
+    uint entry = offset + dac_out_tda_sim_bal_n_offset_latch_loop;
+    if (ext_mclk) {
+        entry = offset + dac_out_tda_sim_bal_n_offset_ext_sync;
+        sm_config_set_wrap(&c, entry, offset + dac_out_tda_sim_bal_n_wrap);
+    } else if (!latch_cycles) {
+        entry = offset + dac_out_tda_sim_bal_n_offset_bitloop;
         sm_config_set_wrap(&c, entry, offset + dac_out_tda_sim_bal_n_wrap);
     }
     if (pio_sm_init(pio, sm, entry, &c) != PICO_OK) panic("PIO init failed: dac_out_tda_sim_bal_n");
@@ -61,8 +70,8 @@ static inline void dac_out_bal_n_program_init(PIO pio, uint sm, uint offset,
 
 static inline void dac_out_tda_sim_bal_n_program_init(PIO pio, uint sm, uint offset,
                                                       uint dol_n_pin, uint8_t bits,
-                                                      uint32_t osr_fs_hz) {
+                                                      uint32_t osr_fs_hz, bool ext_mclk) {
     const uint32_t total_cycles = (bits >= 16u) ? 40u : 32u;
-    dac_out_bal_n_program_init(pio, sm, offset, dol_n_pin, bits, total_cycles, osr_fs_hz);
+    dac_out_bal_n_program_init(pio, sm, offset, dol_n_pin, bits, total_cycles, osr_fs_hz, ext_mclk);
 }
 %}

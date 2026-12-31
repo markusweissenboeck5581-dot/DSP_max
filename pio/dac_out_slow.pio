@@ -1,0 +1,41 @@
+; SPDX-FileCopyrightText: 2026 Markus Weissenböck
+; SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial
+; PCM56/1700. As in pcm_burst, keep LE low during the first two bits.
+; X delay loops allow longer BCK periods while SM0 stays at clk_sys.
+.program pcm_slow
+.side_set 2
+.wrap_target
+    wait 1 irq 4       side 0
+    set y, 1           side 0
+first:
+    out x, 2           side 0
+    mov isr, x         side 0
+    in x, 2            side 0
+    mov pins, isr      side 0
+public first_low:
+    set x, 0           side 0
+lo:
+    jmp x-- lo         side 0 [1]
+public first_high:
+    set x, 0           side 1
+hi:
+    jmp x-- hi         side 1 [1]
+    jmp !y body        side 1
+    jmp y-- first      side 1
+public body:
+    set y, 13          side 1
+more:
+    out x, 2           side 2
+    mov isr, x         side 2
+    in x, 2            side 2
+    mov pins, isr      side 2
+public more_low:
+    set x, 0           side 2
+slow_lo:
+    jmp x-- slow_lo    side 2 [1]
+public more_high:
+    set x, 0           side 3
+slow_hi:
+    jmp x-- slow_hi    side 3 [1]
+    jmp y-- more       side 3
+.wrap

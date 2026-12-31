@@ -28,6 +28,7 @@ endif()
 # ====================================================================================
 set(PICO_BOARD pico2 CACHE STRING "Board type")
 
+option(DSPMAX_LOCAL_TCXO "GP20 is driven exclusively by the two onboard OE-controlled oscillators" OFF)
 option(DSPMAX_ENABLE_PERF_DIAG "Enable detailed RT-01 real-time cycle profiling" ON)
 
 # Pull in Raspberry Pi Pico SDK (must be before project)
@@ -94,6 +95,10 @@ function(dspmax_firmware display)
     pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/spdif_rx.pio OUTPUT_DIR ${pio_dir})
     pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/mclk_out.pio OUTPUT_DIR ${pio_dir})
     pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/dac_out_burrbrown.pio OUTPUT_DIR ${pio_dir})
+    pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/dac_out_burst.pio OUTPUT_DIR ${pio_dir})
+    pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/bclk_frame.pio OUTPUT_DIR ${pio_dir})
+    pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/dac_out_slow.pio OUTPUT_DIR ${pio_dir})
+    pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/dac_out_york.pio OUTPUT_DIR ${pio_dir})
     pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/dac_out_i2s_stereo.pio OUTPUT_DIR ${pio_dir})
     pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/dac_out_i2s_bal.pio OUTPUT_DIR ${pio_dir})
     pico_generate_pio_header(${target} ${CMAKE_CURRENT_LIST_DIR}/pio/dac_out_tda_sim.pio OUTPUT_DIR ${pio_dir})
@@ -112,6 +117,7 @@ function(dspmax_firmware display)
     #   (keine XIP-Flash-Stalls waehrend der 64-Bit-FIR-Berechnung im DMA_IRQ_0)
     # - UART0 GPIO 0/1
     target_compile_definitions(${target} PRIVATE
+            DSPMAX_LOCAL_TCXO=$<BOOL:${DSPMAX_LOCAL_TCXO}>
             DSPMAX_CLOCK_MHZ=${DSPMAX_CLOCK_MHZ}
             PICO_FLASH_SPI_CLKDIV=${DSPMAX_QMI_DIV}
             PICO_STACK_SIZE=0x1000

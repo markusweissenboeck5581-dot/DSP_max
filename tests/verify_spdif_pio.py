@@ -26,8 +26,11 @@ def size(name):
 
 assert size("i2s_slave_in") + size("mclk_out") <= 32
 for display in [0, size("oled_spi")]:
-    used = size("dem_clk_out") + size("lrclk_measure") + display + size("spdif_rx")
+    used = size("lrclk_measure") + display + size("spdif_rx")
     assert used <= 32, used
+# PIO1 contains one serializer, optionally inverse and the GP20 counter.
+assert size("dem_clk_out") + 5 + 11 + size("dac_out_tda_sim_bal_n") <= 32
+assert size("dem_clk_out") + size("dac_out_york") <= 32
 for path in (root / "pio").glob("dac_out*.pio"):
     used = size(path.stem)
     if path.stem in ("dac_out_burrbrown", "dac_out_tda_sim"):

@@ -17,8 +17,10 @@
 .program dac_out_burrbrown
 .side_set 2
 
+public ext_sync:
+    wait 1 irq 4         side 0b00
 .wrap_target
-latch_loop:
+public latch_loop:
     jmp x-- latch_loop   side 0b00      ; (Y + 1) Takte: WCKO=0, BCKO=0 (Latch-Phase)
     nop                  side 0b00
 public msb:
@@ -36,8 +38,11 @@ bitloop:
 ; AD186x: complete the active-low latch pulse before the next MSB.
 .program dac_out_ad
 .side_set 2
+
+public ext_sync:
+    wait 1 irq 4         side 0b00
 .wrap_target
-pause:
+public pause:
     jmp x-- pause        side 0b00
     mov x, isr           side 0b10
 data_loop:
@@ -54,7 +59,8 @@ data_loop:
 static inline void dac_out_burrbrown_program_init(PIO pio, uint sm, uint offset,
                                                   uint dol_pin, uint bcko_pin,
                                                   uint8_t bits, uint32_t osr_fs_hz,
-                                                  unsigned total_cycles, bool ad) {
+                                                  unsigned total_cycles, bool ad,
+                                                  bool ext_mclk) {
     pio_sm_config c = ad ? dac_out_ad_program_get_default_config(offset)
                          : dac_out_burrbrown_program_get_default_config(offset);
 
@@ -71,12 +77,19 @@ static inline void dac_out_burrbrown_program_init(PIO pio, uint sm, uint offset,
     pio_sm_set_consecutive_pindirs(pio, sm, bcko_pin, 2, true);
 
     const uint32_t latch_cycles = total_cycles - (2u * (uint32_t)bits);
-    uint entry = offset;
-    if (!latch_cycles) {
-        entry += dac_out_burrbrown_offset_msb;
-        sm_config_set_wrap(&c, entry, offset + dac_out_burrbrown_wrap);
+    uint entry = offset + (ad ? dac_out_ad_offset_pause : dac_out_burrbrown_offset_latch_loop);
+    const uint wrap_end = offset + (ad ? dac_out_ad_wrap : dac_out_burrbrown_wrap);
+    if (ext_mclk) {
+        entry = offset + (ad ? dac_out_ad_offset_ext_sync : dac_out_burrbrown_offset_ext_sync);
+        sm_config_set_wrap(&c, entry, wrap_end);
+    } else if (!latch_cycles) {
+        entry = offset + dac_out_burrbrown_offset_msb;
+        sm_config_set_wrap(&c, entry, wrap_end);
     }
-    float div = (float)clock_get_hz(clk_sys) / ((float)total_cycles * (float)osr_fs_hz);
+    float div = ext_mclk
+        ? (((float)clock_get_hz(clk_sys) / ((float)(total_cycles + 2u) * (float)osr_fs_hz)) * 0.985f)
+        : ((float)clock_get_hz(clk_sys) / ((float)total_cycles * (float)osr_fs_hz));
+    if (div < 1.0f) div = 1.0f;
     sm_config_set_clkdiv(&c, div);
 
     if (pio_sm_init(pio, sm, entry, &c) != PICO_OK) panic("PIO init failed: dac_out_burrbrown");

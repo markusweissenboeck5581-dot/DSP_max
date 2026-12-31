@@ -17,8 +17,10 @@
 .program dac_out_i2s_bal
 .side_set 2
 
+public ext_sync:
+    wait 1 irq 4         side 0b01
 .wrap_target
-pos_bits:                               ; +L / +R, MSB..Bit1, WS=0
+public pos_bits:                        ; +L / +R, MSB..Bit1, WS=0
     out pins, 2          side 0b00      ; BCK=0, WS=0
     jmp x-- pos_bits     side 0b01      ; BCK=1, WS=0
     out pins, 2          side 0b10      ; BCK=0, WS=1 (1 BCK vor !MSB), LSB
@@ -36,7 +38,8 @@ neg_bits:                               ; -L / -R, MSB..Bit1, WS=1
 
 static inline void dac_out_i2s_bal_program_init(PIO pio, uint sm, uint offset,
                                                 uint dol_pin, uint bcko_pin,
-                                                uint8_t bits_per_ch, uint32_t osr_fs_hz) {
+                                                uint8_t bits_per_ch, uint32_t osr_fs_hz,
+                                                bool ext_mclk) {
     pio_sm_config c = dac_out_i2s_bal_program_get_default_config(offset);
 
     sm_config_set_out_pins(&c, dol_pin, 2);           /* DATA_L, DATA_R */
@@ -52,10 +55,18 @@ static inline void dac_out_i2s_bal_program_init(PIO pio, uint sm, uint offset,
     pio_sm_set_consecutive_pindirs(pio, sm, bcko_pin, 2, true);
 
     const uint32_t total_cycles = 4u * (uint32_t)bits_per_ch;
-    float div = (float)clock_get_hz(clk_sys) / ((float)total_cycles * (float)osr_fs_hz);
+    uint entry = offset + dac_out_i2s_bal_offset_pos_bits;
+    if (ext_mclk) {
+        entry = offset + dac_out_i2s_bal_offset_ext_sync;
+        sm_config_set_wrap(&c, entry, offset + dac_out_i2s_bal_wrap);
+    }
+    float div = ext_mclk
+        ? (((float)clock_get_hz(clk_sys) / ((float)(total_cycles + 2u) * (float)osr_fs_hz)) * 0.985f)
+        : ((float)clock_get_hz(clk_sys) / ((float)total_cycles * (float)osr_fs_hz));
+    if (div < 1.0f) div = 1.0f;
     sm_config_set_clkdiv(&c, div);
 
-    if (pio_sm_init(pio, sm, offset, &c) != PICO_OK) panic("PIO init failed: dac_out_i2s_bal");
+    if (pio_sm_init(pio, sm, entry, &c) != PICO_OK) panic("PIO init failed: dac_out_i2s_bal");
     pio_sm_exec(pio, sm, pio_encode_set(pio_x, (uint)(bits_per_ch - 2u)));
     pio_sm_exec(pio, sm, pio_encode_mov(pio_isr, pio_x));
 }

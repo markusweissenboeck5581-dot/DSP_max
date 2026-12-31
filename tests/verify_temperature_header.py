@@ -22,6 +22,11 @@ code = r"""
 typedef unsigned uint;
 static oled_t panel, reference;
 static oled_t *g_oled = &panel;
+static bool configured, ready;
+static bool bclk;
+#define clock_warning() (bclk ? "!BCLK" : "!MCLK")
+#define word_sync_menu() configured
+#define audio_engine_sync_ready() ready
 static unsigned channel = 2, reads, now, raw;
 enum { ADC_TEMPERATURE_CHANNEL_NUM = 4 };
 static uint adc_get_selected_input(void) { return channel; }
@@ -89,6 +94,27 @@ int main(void) {
     check(99, "99");
     check(105, "HI");
     check(-4, "LO");
+    configured=true;
+    for (unsigned src=0;src<2;src++) for (unsigned i=0;i<2;i++) {
+        bclk=src;
+        ready=i;
+        oled_clear(&panel);
+        oled_clear(&reference);
+#ifdef DSPMAX_SSD1322
+        wide_header("Clocking","1/5");
+        oled_text(&reference,100,2,ready ? "1/5" : (src ? "!BCLK" : "!MCLK"),ready ? 10 : 15,0);
+        for(unsigned y=2;y<10;y++) for(unsigned x=100;x<130;x+=2)
+            assert(panel.fb[(y*OLED_WIDTH+x)/2]==reference.fb[(y*OLED_WIDTH+x)/2]);
+#else
+        compact_header("Clocking",true);
+        oled_fill_rect(&reference,0,0,OLED_WIDTH,10,true);
+        oled_draw_str(&reference,84,1,ready ? "-99.9dB" : (src ? "!BCLK" : "!MCLK"),true);
+        for(unsigned x=84;x<128;x++) {
+            assert(panel.fb[x]==reference.fb[x]);
+            assert(panel.fb[x+128]==reference.fb[x+128]);
+        }
+#endif
+    }
 }
 """
 with tempfile.TemporaryDirectory() as tmp:

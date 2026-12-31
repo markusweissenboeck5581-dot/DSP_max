@@ -75,6 +75,8 @@ void spdif_rx_set_enabled(bool enabled) {
     active = enabled;
     stream = (spdif_stream_t){0};
     if (active) {
+        // The build clock can have been restored after an ext MCLK boot.
+        pio_sm_set_clkdiv(port, machine, (float)clock_get_hz(clk_sys) / (46000 * 128 * 16));
         dma_channel_set_write_addr(channel, raw, false);
         dma_channel_set_trans_count(channel,
             dma_encode_transfer_count_with_self_trigger(SPDIF_RELOAD), true);

@@ -9,10 +9,22 @@ int main(void) {
     const char *commands[] = {"filter reference", "filter audiophile", "filter legacy"};
     assert(FILTER_PROFILE_COUNT == 3);
     uart_cmd_t cmd;
+    parse_line("clk src bclk", &cmd);
+    assert(cmd.id == UART_CMD_SET_CLK_SOURCE && cmd.arg.clk_source == DSPMAX_CLK_SRC_BCLK);
+    parse_line("clk src extmclk", &cmd);
+    assert(cmd.id == UART_CMD_SET_CLK_SOURCE && cmd.arg.clk_source == DSPMAX_CLK_SRC_EXT_MCLK);
+    parse_line("clk src york", &cmd);
+    assert(cmd.id == UART_CMD_SET_CLK_SOURCE && cmd.arg.clk_source == DSPMAX_CLK_SRC_EXT_MCLK);
+    parse_line("clk sync", &cmd);
+    assert(cmd.id == UART_CMD_SET_CLK_MODE && cmd.arg.clk_mode == DSPMAX_CLK_SYNC_SLAVE);
     for (unsigned id=1; id<DP_COUNT; ++id) {
         char line[64];
         snprintf(line,sizeof(line),"dac %s bal",dac_profiles[id].token);
         parse_line(line,&cmd);
+        if (id == DP_PCM1704) {
+            assert(cmd.id == UART_CMD_UNKNOWN);
+            continue;
+        }
         assert(cmd.id==UART_CMD_SET_DAC && cmd.dac_profile==id);
         assert(cmd.arg.dac_mode==dac_format_for(dac_profiles[id].normal)->balanced);
     }

@@ -1,0 +1,128 @@
+; SPDX-FileCopyrightText: 2026 Markus Weissenböck
+; SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial
+;
+; SM0, clkdiv=1. Each packed two-bit L/R pair is duplicated in ISR.
+; MOV PINS commits GP16..19 together, with GP18/19 inverted by IO_BANK0.
+; SE uses the same program with OUT_COUNT=2. No second DMA stream.
+; The labels mark the only instructions patched before starting the SM.
+.program pcm_burst
+.side_set 2
+.wrap_target
+    wait 1 irq 4       side 0
+    set y, 1           side 0
+first:
+    out x, 2           side 0
+    mov isr, x         side 0
+    in x, 2            side 0
+    mov pins, isr      side 0 [4]
+public first_low:
+    nop                side 0
+public first_high:
+    nop                side 1
+    jmp !y body        side 1 [6]
+    jmp y-- first      side 1
+public body:
+    set y, 17          side 1
+more:
+    out x, 2           side 2
+    mov isr, x         side 2
+    in x, 2            side 2
+    mov pins, isr      side 2 [4]
+public more_low:
+    nop                side 2
+public more_high:
+    nop                side 3
+    jmp y-- more       side 3 [7]
+.wrap
+
+.program sim_burst
+.side_set 2
+.wrap_target
+    wait 1 irq 4       side 2
+public word:
+    set y, 15          side 2
+bit:
+    out x, 2           side 0
+    mov isr, x         side 0
+    in x, 2            side 0
+    mov pins, isr      side 0
+public low_count:
+    set x, 0           side 0
+lo:
+    jmp x-- lo         side 0 [1]
+public high_count:
+    set x, 0           side 1
+hi:
+    jmp x-- hi         side 1 [1]
+    jmp y-- bit        side 1
+    nop                side 0 [3]
+.wrap
+
+% c-sdk {
+// A delay slot lasts 1+delay cycles. In the SIM loops, X+1 iterations
+// take two cycles each. Use the SET delay for an odd remainder.
+static inline uint16_t burst_loop_count(uint remaining) {
+    return ((remaining / 2u) - 1u) | ((remaining & 1u) << 8);
+}
+
+static inline void dac_burst_program_init(PIO pio, uint sm, uint offset,
+                                           bool sim, bool slow, bool ad, uint bits, uint period, bool balanced) {
+    _Static_assert(DSPMAX_DAC_OUT_BCKO_PIN == 14 && DSPMAX_DAC_OUT_WCKO_PIN == 15 &&
+                   DSPMAX_DAC_OUT_DOL_PIN == 16 && DSPMAX_DAC_OUT_DOR_PIN == 17 &&
+                   DSPMAX_DAC_OUT_DOL_N_PIN == 18 && DSPMAX_DAC_OUT_DOR_N_PIN == 19,
+                   "burst pin order");
+    pio_sm_config c = slow ? pcm_slow_program_get_default_config(offset)
+                          : sim ? sim_burst_program_get_default_config(offset)
+                          : pcm_burst_program_get_default_config(offset);
+    const uint half = period / 2u;
+    if (slow) {
+        if (period < 14 || period > 132) panic("Slow PCM timing");
+        const uint16_t *ops = pcm_slow_program_instructions;
+        const uint lo = burst_loop_count(period - half - 5u);
+        pio->instr_mem[offset + pcm_slow_offset_first_low] = ops[pcm_slow_offset_first_low] | lo;
+        pio->instr_mem[offset + pcm_slow_offset_more_low] = ops[pcm_slow_offset_more_low] | lo;
+        pio->instr_mem[offset + pcm_slow_offset_first_high] =
+            ops[pcm_slow_offset_first_high] | burst_loop_count(half - 3u);
+        pio->instr_mem[offset + pcm_slow_offset_more_high] =
+            ops[pcm_slow_offset_more_high] | burst_loop_count(half - 2u);
+        pio->instr_mem[offset + pcm_slow_offset_body] =
+            (ops[pcm_slow_offset_body] & ~31u) | (bits - 3u);
+    } else if (sim) {
+        if (period < 14 || period > 132) panic("SIM timing");
+        const uint16_t *ops = sim_burst_program_instructions;
+        pio->instr_mem[offset + sim_burst_offset_word] =
+            (ops[sim_burst_offset_word] & ~31u) | (bits - 1u);
+        if (ad) {
+            // Release active-low LE eight ticks before the first OUT.
+            pio->instr_mem[offset + sim_burst_offset_word] =
+                (ops[sim_burst_offset_word] & ~(31u | 0x1000u)) | (7u << 8) | (bits - 1u);
+        }
+        pio->instr_mem[offset + sim_burst_offset_low_count] =
+            ops[sim_burst_offset_low_count] | burst_loop_count(period - half - 5u);
+        pio->instr_mem[offset + sim_burst_offset_high_count] =
+            ops[sim_burst_offset_high_count] | burst_loop_count(half - 2u);
+    } else {
+        if ((period & 1u) || half < 9 || half > 16) panic("PCM timing");
+        const uint16_t *ops = pcm_burst_program_instructions;
+        const uint slots[] = { pcm_burst_offset_first_low, pcm_burst_offset_first_high,
+                               pcm_burst_offset_more_low, pcm_burst_offset_more_high };
+        for (uint i = 0; i < 4; ++i)
+            pio->instr_mem[offset + slots[i]] = ops[slots[i]] | ((half - 9u) << 8);
+        pio->instr_mem[offset + pcm_burst_offset_body] =
+            (ops[pcm_burst_offset_body] & ~31u) | (bits - 3u);
+    }
+    sm_config_set_out_pins(&c, 16, balanced ? 4 : 2);
+    sm_config_set_sideset_pins(&c, 14);
+    sm_config_set_out_shift(&c, false, true, 32);
+    sm_config_set_in_shift(&c, false, false, 32);
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
+    sm_config_set_clkdiv(&c, 1.0f);
+    if (pio_sm_init(pio, sm, offset, &c) != PICO_OK) panic("DAC burst");
+    const uint mask = (balanced ? 63u : 15u) << 14;
+    pio_sm_set_pins_with_mask(pio, sm, sim ? 1u << 15 : 0u, mask);
+    pio_sm_set_pindirs_with_mask(pio, sm, mask, mask);
+    for (uint pin = 14; pin <= (balanced ? 19u : 17u); ++pin) pio_gpio_init(pio, pin);
+    // AD18xx uses the SIM waveform with active-low LE, complete before MSB.
+    gpio_set_outover(DSPMAX_DAC_OUT_WCKO_PIN, ad ? GPIO_OVERRIDE_INVERT : GPIO_OVERRIDE_NORMAL);
+}
+%}

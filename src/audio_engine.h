@@ -30,6 +30,8 @@ typedef struct {
     dspmax_clk_family_t clk_family;
     bool                ext_tcxo_detected;
     bool                hw_mclk_active;
+    uint32_t            sync_drift_trips;
+    bool                word_sync_ready;
     bool                rx_locked;
     bool                muted;
     bool                relay_on;           /* Hardware-Mute-Relais (GP2) freigegeben */
@@ -49,6 +51,7 @@ typedef struct {
 void audio_engine_init(const dspmax_runtime_config_t *initial_cfg);
 
 /* Laufzeit-Konfiguration lesen / aendern (Interrupt-sicher) */
+bool    audio_engine_sync_ready(void);
 void    audio_engine_get_config(dspmax_runtime_config_t *out_cfg);
 void    audio_engine_set_input(dspmax_input_source_t src);
 void    audio_engine_set_filter(dspmax_filter_mode_t mode);

@@ -18,6 +18,7 @@ program = r"""
 #define XIP_BASE ((uintptr_t)sector)
 #define save_and_disable_interrupts() 0u
 #define restore_interrupts(x) ((void)(x))
+#define __not_in_flash_func(x) x
 #define flash_range_erase(off,n) memset(sector+(off),0xff,n)
 #define flash_range_program(off,p,n) memcpy(sector+(off),p,n)
 _Alignas(16) static unsigned char sector[FLASH_SECTOR_SIZE];
@@ -27,6 +28,14 @@ program += r"""
 int main(void) {
     dspmax_runtime_config_t cfg = DSPMAX_RUNTIME_CONFIG_DEFAULT, loaded;
     volume_pot_cal_t cal = {100,3900,1.5f}, result;
+    assert(!config_store_load(&cfg,&result));
+    assert(cfg.clk_source==DSPMAX_CLK_SRC_EXT_MCLK && cfg.dac_profile==DP_PCM1704);
+    assert(config_store_save(&cfg,&cal));
+    assert(config_store_load(&loaded,&result)==5 && loaded.clk_source==DSPMAX_CLK_SRC_EXT_MCLK);
+    cfg.clk_source = DSPMAX_CLK_SRC_BCLK;
+    assert(config_store_save(&cfg,&cal));
+    assert(config_store_load(&loaded,&result)==5 && loaded.clk_source==DSPMAX_CLK_SRC_BCLK);
+    cfg.clk_source = DSPMAX_CLK_SRC_INTERNAL;
     cfg.latency_profile = 3;
     cfg.dac_profile = 5;
     cfg.dac_bck = 2;
@@ -37,6 +46,7 @@ int main(void) {
     assert(config_store_save(&cfg,&cal));
     assert(config_store_load(&loaded,&result) == 5 && loaded.latency_profile==3);
     assert(loaded.dac_profile==5 && loaded.dac_bck==2);
+    assert(loaded.clk_source==DSPMAX_CLK_SRC_INTERNAL);
     assert(loaded.dem_mode==DSPMAX_DEM_4X && loaded.dem_spread==DSPMAX_DEM_SPREAD_3PCT);
     assert(loaded.menu_hold_100ms == 7);
     config_blob_t blob;

@@ -16,7 +16,7 @@
  *   slew   <off | lim>
  *   dem    <off | 1/8 | 1/4 | 1/2 | 1x | 2x | 3x> | dem spread <off | sin | cos>
  *   fs     <44100 | 48000 | 88200 | 96000 | 176400 | 192000> | fs auto <on | off>
- *   clk    <async | sync>
+ *   clk src <int | bclk | extmclk>
  *   vol    <0..100 | -80..0dB | max | dim | mute>
  *   mute   <on | off>
  *   diag   <on | off>
@@ -385,6 +385,10 @@ static void parse_line(const char *line, uart_cmd_t *cmd) {
             if (strcmp(tok2, dac_profiles[id].token)) continue;
             const dac_format_t *f = dac_format_for(dac_profiles[id].normal);
             bool balanced = tok3 && !strcmp(tok3, "bal");
+            if (balanced && !dac_profile_matches(id, f->balanced)) {
+                cmd->id = UART_CMD_UNKNOWN;
+                return;
+            }
             const char *clock = balanced ? strtok(NULL, " \t") : tok3;
             if (clock) {
                 if (!dac_bck_selectable(id) || strtok(NULL, " \t")) {
@@ -494,9 +498,13 @@ static void parse_line(const char *line, uart_cmd_t *cmd) {
         }
         if ((strcmp(tok2, "src") == 0 || strcmp(tok2, "source") == 0) && tok3 != NULL) {
             static const cmd_map_entry_t k_src_map[] = {
-                { "auto", DSPMAX_CLK_SRC_AUTO },
-                { "int",  DSPMAX_CLK_SRC_INTERNAL }, { "internal", DSPMAX_CLK_SRC_INTERNAL }, { "pll", DSPMAX_CLK_SRC_INTERNAL },
-                { "ext",  DSPMAX_CLK_SRC_EXT_TCXO }, { "tcxo",     DSPMAX_CLK_SRC_EXT_TCXO }
+                { "bclk",     DSPMAX_CLK_SRC_BCLK },
+                { "extmclk",  DSPMAX_CLK_SRC_EXT_MCLK },
+                { "ext_mclk", DSPMAX_CLK_SRC_EXT_MCLK },
+                { "york",     DSPMAX_CLK_SRC_EXT_MCLK },
+                { "auto",     DSPMAX_CLK_SRC_AUTO },
+                { "int",      DSPMAX_CLK_SRC_INTERNAL }, { "internal", DSPMAX_CLK_SRC_INTERNAL }, { "pll", DSPMAX_CLK_SRC_INTERNAL },
+                { "ext",      DSPMAX_CLK_SRC_EXT_TCXO }, { "tcxo",     DSPMAX_CLK_SRC_EXT_TCXO }
             };
             if (lookup_map(k_src_map, sizeof(k_src_map) / sizeof(k_src_map[0]), tok3, &val)) {
                 cmd->id             = UART_CMD_SET_CLK_SOURCE;
@@ -650,7 +658,7 @@ void uart_parser_print_help(void) {
     printf("                               : Select digital filter profile\n");
     printf("  osr    <8|4|2|1>             : Oversampling factor (8x, 4x, 2x, 1x NOS)\n");
     printf("  dac    <bb24|bb20|bb18|bb16|tda1387|tda1541_sim|tda1541_bal|tda1540|tda1541_staggered>\n");
-    printf("  dac <type> [bal] [auto|stopped|continuous] (BCK only for PCM1702/1704)\n  Types:");
+    printf("  dac <type> [bal] [auto|stopped|continuous] (PCM1704 uses hardware inversion, BCK only for PCM1702/1704)\n  Types:");
     for (unsigned i = 1; i < DP_COUNT; ++i) printf(" %s", dac_profiles[i].token);
     printf("\n");
     printf("  bits   <14|16|18|20|24>      : Set output word width\n");
@@ -661,8 +669,9 @@ void uart_parser_print_help(void) {
     printf("                               : Dual DEM clock (relative to Fs) & +/-10 Hz spread\n");
     printf("  fs     <44100|48000|88200|96000|176400|192000> | fs auto <on|off>\n");
     printf("                               : Sample rate + Dual-TCXO family (22.58/24.58 MHz)\n");
-    printf("  clk    <async|sync> | clk src <auto|int|ext> | clk bw <slow|normal|fast>\n");
-    printf("         clk mclk <on|off> | clk fifo <64|128|256|512|768|1024|2048> | clk rescan\n         clk profile <0 manual|1 ultra|2 low|3 reference|4 maximum>\n");
+    printf("  clk src <int|bclk|extmclk> | clk bw <slow|normal|fast>\n");
+    printf("         I2S multibit: bclk GP11 (64x Fs), extmclk GP20 (512x base)\n");
+    printf("         clk mclk <on|off> | clk fifo <64|128|256|512|768|1024|2048> \n         clk profile <0 manual|1 ultra|2 low|3 reference|4 maximum>\n");
     printf("  vol    <0..100|-80..0dB|max|dim|mute> | vol curve <perc|log|lin>\n");
     printf("         vol pot <on|off> | vol filter <steep|med|off> | vol ramp <12|25|50>\n");
     printf("                               : 64-bit volume control, pot filter & taper curve\n");

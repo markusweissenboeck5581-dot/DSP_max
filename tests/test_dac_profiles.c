@@ -13,7 +13,9 @@ int main(void) {
         const dac_profile_t *p=&dac_profiles[id];
         const dac_format_t *f=dac_format_for(p->normal);
         assert(p->name && f->width==widths[id] && f->normal==p->normal);
-        assert(dac_profile_matches(id,f->balanced));
+        assert(dac_profile_matches(id,f->normal));
+        assert(dac_profile_matches(id,f->balanced) == (id != DP_PCM1704));
+        assert(dac_profile_mode(id,f->balanced) == (id == DP_PCM1704 ? f->normal : f->balanced));
         for (unsigned i=0;i<6;++i) {
             unsigned n=dac_limit_osr(id,rates[i],16);
             assert(n*rates[i]<=p->max_rate && (n==16 || 2*n*rates[i]>p->max_rate));

@@ -10,10 +10,11 @@
 ;   in pin 2 : I2S_IN_LRCLK  (GPIO 12)  -> zusaetzlich als JMP-Pin konfiguriert
 ;
 ; Ablauf:
-;   - resync: Einmalige Synchronisation auf die fallende LRCLK-Flanke
+;   - resync: Synchronisation auf die fallende LRCLK-Flanke
 ;     (= Beginn des linken Worts) und Ueberspringen des 1-BCK-I2S-Delays.
-;   - Danach werden pro Frame exakt 2 x 32 BCK-Flanken eingelesen. Nach jedem
-;     Wort wird LRCLK geprueft; stimmt der Pegel nicht, wird neu synchronisiert.
+;   - LRCLK bei jedem Bit pruefen. Wegen des I2S-Vorlaufs muss der Pegel
+;     genau beim LSB wechseln. Eine reine Pegelpruefung am Wortende
+;     wuerde auch um 1..31 BCK verspaetete Worte akzeptieren.
 ;   - Links wird in Y zwischengespeichert und erst NACH erfolgreichem rechten
 ;     Wort werden beide Worte als Paar gepusht -> L/R koennen nie vertauschen.
 ;
@@ -35,8 +36,11 @@ left_bits:
     wait 0 pin 1
     wait 1 pin 1            ; Daten auf steigender BCK-Flanke abtasten
     in pins, 1
+    jmp pin left_end
     jmp x-- left_bits
-    jmp pin left_ok         ; LRCLK muss nach 32 Flanken high sein
+    jmp resync              ; LRCLK beim LSB noch low
+left_end:
+    jmp !x left_ok          ; nur Bit 32 darf high sehen
     jmp resync
 left_ok:
     mov y, isr              ; linkes Wort zwischenspeichern
@@ -45,8 +49,13 @@ right_bits:
     wait 0 pin 1
     wait 1 pin 1
     in pins, 1
+    jmp pin right_high
+    jmp !x right_ok         ; nur Bit 32 darf low sehen
+    jmp resync
+right_high:
     jmp x-- right_bits
-    jmp pin resync          ; LRCLK muss jetzt wieder low sein
+    jmp resync              ; LRCLK beim LSB noch high
+right_ok:
     mov x, isr              ; rechtes Wort sichern
     mov isr, y
     push noblock            ; Links

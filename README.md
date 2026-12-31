@@ -11,12 +11,12 @@ DSPMax is a real-time, ultra-low-latency (`< 4 ms`) digital audio processor insp
 - **Fixed-point FIR Engine:** 3 selectable profiles and up to four stages (351, 51, 35 and 15 taps), dual-core parallel processing (Core 0 = Left, Core 1 = Right).
 - **Configurable latency** via Clocking → Latency. The default manual target remains 64 stereo frames. The controller accounts for the rate, FIR, packed output format and TX depth.
 - **S/PDIF RX** on GP7 (PIO2 SM3) accepts stereo linear PCM at 44.1 or 48 kHz only, up to 24 bits. Use `input spdif` and enable Auto-Fs or match the output rate manually. Other rates, non-audio and invalid frames stay muted. The display reports WAIT (acquisition/prefill), RATE (timing or rate mismatch), DATA (non-PCM), INVL, PAR, SYNC, OVER or FAIL. UART status includes receive errors. Hardware qualification is pending.
-- **6 I²S Input Sample Rates & Auto-Detection:** `44.1 / 48 / 88.2 / 96 / 176.4 / 192 kHz` with hardware `LRCLK` period measurement (`PIO2 SM1`) and adaptive oversampling (`8× / 4× / 2× / 1× NOS`) targeting `352.8 / 384 kHz`.
-- **Flexible Clocking (`INT PLL` Default / `AUTO` / `EXT TCXO`):** Defaults to internal **12 MHz XOSC → 512 MHz** PLL + Soft-VCXO (zero external oscillators required). Optional Dual-TCXO (`22.5792 / 24.5760 MHz`, break-before-make OE, hardware `FC0` verification on `GPIN0`, hardware `clk_gpout0 = GPIN0/2` MCLK) remains selectable via menu/CLI, along with VCXO bandwidth (`Slow / Normal / Fast`) and switchable `MCLK` output (`GPIO 13`).
-- **DAC Type** offers 16 named profiles plus Manual access to the 17 existing output modes. Profiles select the wire format, latch timing and output-rate ceiling. DSP precision can be reduced independently.
+- **6 I²S Input Sample Rates & Auto-Detection:** `44.1 / 48 / 88.2 / 96 / 176.4 / 192 kHz` with hardware `LRCLK` period measurement (`PIO2 SM1`) and adaptive oversampling (`16× / 8× / 4× / 2× / 1× NOS`) within the selected DAC profile limit.
+- **Clocking** offers synchronous word timing from the existing GP20 MCLK or the 64× I²S BCLK on GP11. Select `INT PLL` for asynchronous FIFO tracking. See the [clock and measurement plan](measurements/Taktarchitektur.md).
+- **DAC Type** offers 22 named profiles plus Manual access to the 17 existing output modes. Profiles select the wire format, latch timing and output-rate ceiling. DSP precision can be reduced independently.
 - **64-bit Perceptual Volume & Hard-Wired `-4.0 dB` ISO Headroom:** Selectable volume taper curves (**Perceptual $C^\infty$ / Logarithmic dB / Linear**), configurable gain smoother ramp (`12 / 25 / 50 ms`), instant `-20 dB` Studio Dim, and dedicated **Volume** OLED menu (confirmed rotary encoder level adjustment + **Encoder-only** vs. **Pot+Encoder** source toggle). The **10 kΩ linear potentiometer (`ADC2`)** uses 3-point calibration (`min / max / mid → gamma`) and an **adaptive cascaded 2nd-order low-pass filter** (steep damping below `< 1%` delta to suppress floating/open-wiper display jitter, fast tracking for `≥ 1%` turns), with automatic `-4.0 dB` intersample-over headroom during oversampling (`0.0 dB` headroom attenuation in `1× NOS`).
 - **TPDF Dither & 0/1st/2nd-Order Noise Shaper:** Lee-damped 2nd-order NTF (`c1 = 1.60, c2 = -0.70`) with mandatory pre-quantizer TPDF dither and automatic bypass in `1× NOS`.
-- **Dual DEM Clock Oscillator:** Synchronized outputs (`GPIO 8/9`, permanently locked to `SLOW` slew / `2 mA` drive) at `1/8, 1/4, 1/2, 1×, 2×, 3× Fs` plus optional **Spread-DEM** (`±10 Hz` `SIN` / `COS` modulation).
+- **Dual DEM clock** on GP8/9 (SLOW, 2 mA) counts rising I²S BCLK edges on GP11 (64 per stereo frame). The selected word reference qualifies startup. Without BCLK the outputs stop toggling. The 2×, 4× and 8× modes divide BCLK by 32, 16 and 8. At 6× the half-period sequence is 5, 6, 5, 5, 6, 5 BCLK cycles. Optional spread varies integer counts in six-half-period patterns. The sweep shifts down at the highest ratio. Rate changes clamp the saved selection in RAM to 8×, 4× or 2× for base, double or quad rates.
 - **SSD1322 spectrum:** 56 logarithmic stereo bars from 20 Hz to half the input rate on INPUT and half the oversampled DAC rate on OUTPUT. A 512-point Hann FFT combines multiple filtered rates. Allow 0.34–0.37 seconds for the lowest frequencies after a page, source or rate change. The display is a level indicator, not a calibrated measurement instrument.
 - **Integrated Signal Generator:** `sine`, `sweep`, `white`, `impulse`, `square`, `imd` (CCIF 19+20 kHz), and `jtest` injected directly after the input stage. Generated at the current input sample rate before oversampling, using floating-point phase and 32-bit PCM. Initial settings are off, 1 kHz, -3 dBFS and both channels.
 - **Trouble-Free Setup & Diagnostics:** Persistent CRC32 Flash config store (`save` / `factory` + 3 s boot-button reset), 32-entry SRAM Event/Error Log (OLED viewer + `!` alert indicator + `log` CLI), Power-On Self-Test (TCXO, OLED, Pot), Hardware Mute Relay supervisor (`GPIO 2`, 300 ms lock delay + instant drop on signal loss), RP2350 Hardware Watchdog, on-board LED CPU-load heartbeat (`GPIO 25`: `0–10%` every 2 s, `<50%` every 1 s, `≥50%` 3×/s), and a dynamic **5-page Pico 2 Pinout menu (`P01–P40` + `GP0–GP28`)**.
@@ -43,7 +43,7 @@ Internal Signal Generator               ─┼─► 32 KB SRAM De-Jitter Ring (
                                          │   + LSB Quantizer Margin (1/2/4 LSB)
                                          │        │
                                          │        ▼
-                                         └──► Ping-Pong TX DMA ──► PIO1 SM0 (+ SM1 Balanced) ──► DAC
+                                         └──► Ping-Pong TX DMA ──► PIO1 SM0 (+ SM1 if needed) ──► DAC
 ```
 
 ---
@@ -96,13 +96,20 @@ Press the encoder on **DAC Type → Type**, scroll and press again to apply. Lon
 | ad1862 | 20 bits, AD latch pulse | 384 |
 | ad1852 | I²S, 24 bits in 32-bit slots | 192 |
 | tda1387 | I²S, 16 bits | 192 |
-| tda1541, tda1541a | Simultaneous, 16-bit offset binary | 192 / 384 |
+| tda1541 | Simultaneous, 16-bit offset binary | 192 |
+| tda1541a | Simultaneous, 16-bit offset binary | 192 (384 EXP with GP11 or GP20) |
 | tda1540 | Simultaneous, 14-bit offset binary | 192 |
 | i2s16, i2s24 | Generic Philips I²S, 16 / 32-bit slots | 384 |
 
-Use `dac pcm1702 bal continuous`, `dac pcm1704 stopped` or `dac ad1865`. UART selects normal wiring unless `bal` is present. For TDA1387 dual mono use `dac tda1387 bal`. Manual commands such as `dac bb20_bal` and `dac tda1541_staggered` retain the raw mode IDs and bypass chip-specific limits. Check hardware wiring before changing profiles.
+The TDA1541A profile normally stays at or below 192 kHz. With BCLK Sync or external MCLK configured, **DAC Options → OSR → 8x EXP** or `osr 8` selects 352.8/384 kHz at 44.1/48 kHz input. At double and quad input rates the same experiment is labelled **4x EXP** and **2x EXP**. This applies to single-ended and Balanced wiring. Selecting the profile alone leaves EXP off. Auto-Fs tracks the selected output range across sample rate changes. Select a lower OSR or switch to INT PLL to exit EXP.
 
-For PCM1702/1704 **Auto** selects **Stopped**. LE/WCLK stays low during the pause and the first two bits. **Continuous** skips the pause on both state machines. At 768 kHz the nominal active BCK is 18.432 / 20.736 MHz stopped (48 / 54 PIO cycles), or 15.360 / 18.432 MHz continuous (40 / 48 cycles). 16/18-bit frames use 40 cycles. AD186x ends its latch pulse before the MSB. For AD1864/65 wire both latch inputs to GP15. At 512 MHz the 44.1 kHz family uses a common nominal Q8 period of 371520 at 352.8 kHz. Fractional division and ASYNC tracking affect individual edges.
+**Experimental operation exceeds the [Philips 200 kHz LE limit, pp. 6–7](https://www.audiodesignguide.com/DacNoOverSampling/TDA1541A.pdf#page=6)** even though the calculated BCK stays below 6.4 MHz. Check BCK, LE and both data polarities at the DAC pins before evaluating the analog output. Manual mode bypasses chip-specific limits.
+
+The PCM1704 profile uses GP16/17 only. Use the DAC's hardware inversion option for the opposite polarity. Firmware rejects `dac pcm1704 bal` and loads older PCM1704 balanced settings as normal wiring. Balanced and DEM require a configured GP11 or GP20 reference in I²S slave mode. The !BCLK and !MCLK warnings indicate missing qualification. Options remain editable while waiting. Manual modes cannot enable Balanced. Spread requires active DEM. Losing lock suspends output until requalification. Selecting INT PLL clears Balanced and DEM. A temporary input switch restores the synchronized settings on return to I²S if the profile is unchanged.
+
+Use `dac pcm1702 bal` with either sync source selected, `dac pcm1704 stopped` in INT PLL mode or `dac ad1865`. UART selects normal wiring unless `bal` is present. For TDA1387 dual mono use `dac tda1387 bal`. Manual commands such as `dac bb20` and `dac tda1541_staggered` bypass chip-specific limits. Manual Balanced commands such as `dac bb20_bal` are rejected. Check hardware wiring before changing profiles.
+
+In INT PLL mode, PCM1702/1704 **Auto** selects **Stopped**. LE/WCLK stays low during the pause and the first two bits. **Continuous** skips the pause on both state machines. At 768 kHz the nominal active BCK is 18.432 / 20.736 MHz stopped (48 / 54 PIO cycles), or 15.360 / 18.432 MHz continuous (40 / 48 cycles). 16/18-bit frames use 40 cycles. AD186x ends its latch pulse before the MSB. For AD1864/65 wire both latch inputs to GP15. At 512 MHz the 44.1 kHz family uses a common nominal Q8 period of 371520 at 352.8 kHz. Fractional division and ASYNC tracking affect individual edges.
 
 AD1852 requires the hardware I²S mode, synchronous MCLK and matching interpolation pins or register settings for the actual output rate. Firmware does not program the chip or change those pins. Verify the mode after each rate change. The board limits are design targets. Scope BCK, LE/WS, L/R and inverted data at the DAC under full load before hardware qualification. Compare both clock modes at equal gain with an analog analyzer.
 
@@ -117,9 +124,9 @@ All signals are **3.3 V logic only**. See [`GPIO_PINOUT.md`](GPIO_PINOUT.md) for
 | **I²S Slave Input** | `GPIO 10, 11, 12` | `DATA`, `BCK`, `LRCLK` (`PIO0 SM0` + `PIO2 SM1` Auto-Fs) |
 | **S/PDIF Input** | `GPIO 7` | 3.3 V optical receiver, PCM 44.1/48 kHz (PIO2 SM3) |
 | **DAC Output (`PIO1`)** | `GPIO 16, 17, 14, 15` | `DOL/DATA_L+`, `DOR/DATA_R+`, `BCKO/CL`, `WCKO/WS/LE` |
-| **DAC Balanced `!DATA`** | `GPIO 18, 19` | `!DATA_L`, `!DATA_R` (PIO1 SM1 with GPIO inversion for four-wire Balanced modes, `LOW` otherwise) |
+| **DAC Balanced `!DATA`** | `GPIO 18, 19` | `!DATA_L`, `!DATA_R` (PIO1 SM0 or SM1 with GPIO inversion for four-wire Balanced modes, `LOW` otherwise) |
 | **Dual-TCXO & MCLK** | `GPIO 21, 22, 20, 13` | `OE_44K` (`21`), `OE_48K` (`22`), `GPIN0` (`20`, 3.3 V TTL), `MCLK_OUT` (`13`) |
-| **Dual DEM Clock** | `GPIO 8, 9` | `DEM1`, `DEM2` (`PIO2 SM0`, permanently `SLOW` slew / `2 mA`) |
+| **Dual DEM Clock** | `GPIO 8, 9` | `DEM1`, `DEM2` (`PIO1 SM3`, permanently `SLOW` slew / `2 mA`) |
 | **SSD1309 128×64 OLED** | `GPIO 4, 5` | `I2C0 SDA / SCL` (`400 kHz`, address `0x3C`) |
 | **SSD1322 256×64 OLED** | `GPIO 4, 5, 6` | SDIN, SCLK, RESET# (CS# and D/C# grounded) |
 | **Menu Rotary Encoder** | `GPIO 26, 27, 3` | `A`, `B`, `Pushbutton` (internal pull-ups, active LOW) |
@@ -139,8 +146,9 @@ All signals are **3.3 V logic only**. See [`GPIO_PINOUT.md`](GPIO_PINOUT.md) for
   - Menus scroll vertically. Press a parameter to browse horizontally in its own row. Turn to preview a value and press again to apply. The highlighted value stays centered in the row, with adjacent options shown when space permits. Input, filter, oversampling, slew rate and generator presets use the same inline selection and wrap without a Back row. Hold for 700 ms to cancel or go back. The current value stays active until confirmation, including for ON/OFF options and menu volume.
   - **DAC Type → Manual** exposes I²S slot width, Burr-Brown word width, TDA1541 SIM/STAG and TDA1540. **DSP bits** changes quantization without changing wire width. TDA1540 is fixed at 14 bits.
   - **Balanced** switches output wiring and preserves DSP resolution. It is unavailable for TDA1541 STAG. **Audio Opts → L/R Trim** adjusts relative channel levels. Numbered UART DAC and bit selections remain unchanged.
+  - DAC Options hides FIR and noise shaping at 1×. Pot filtering requires the potentiometer. Clocking shows VCXO bandwidth for asynchronous external inputs, the FIFO target in Manual latency and GP13 only for Manual or MCLK-capable profiles. Only sine and square waves offer frequency and frequency presets.
   - Input, filter, oversampling and slew lists open at the active setting. Sample rate and DEM mode each occupy one row in their parent menu. The encoder only offers supported DAC widths and oversampling factors and limits S/PDIF to 44.1/48 kHz.
-  - Save Config, TCXO rescan and information pages remain direct actions. UART commands and the optional potentiometer remain independent of menu previews.
+  - Save Config and information pages remain direct actions. UART commands and the optional potentiometer remain independent of menu previews.
 - **Volume Potentiometer (`GPIO 28 / ADC2`):** Disabled by default (encoder only). Active in `Pot+Enc` mode independently of the current menu, or disabled via the **Volume** menu / CLI (`vol pot off`) for pure encoder control; current dB / `MUTE` level is continuously displayed in the top-right corner of the OLED.
 
 ### USART Commands (`115200 8N1`)
@@ -156,8 +164,8 @@ shaper <0 | 1 | 2>
 slew   <off | lim>
 dem    <off | 1/8 | 1/4 | 1/2 | 1x | 2x | 3x> | dem spread <off | sin | cos>
 fs     <44100 | 48000 | 88200 | 96000 | 176400 | 192000> | fs auto <on | off>
-clk    <async | sync> | clk src <auto | int | ext> | clk bw <slow | normal | fast>
-clk    mclk <on | off> | clk fifo <64 | 128 | 256 | 512 | 768 | 1024 | 2048> | clk rescan
+clk    src <int | bclk | extmclk> | clk bw <slow | normal | fast>
+clk    mclk <on | off> | clk fifo <64 | 128 | 256 | 512 | 768 | 1024 | 2048>
 clk    profile <0..4>
 vol    <0..100 | -80..0dB | max | dim | mute> | vol curve <perc|log|lin>
 vol    pot <on|off> | vol filter <steep|med|off> | vol ramp <12|25|50>
@@ -170,9 +178,36 @@ gen    freq <Hz> | gen level <dBFS> | gen ch <both | left | right | invert>
 
 ---
 
+## Clock reference and DAC timing
+
+The factory profile remains PCM1704 with I²S slave, Auto-Fs and GP20. Select a named multibit DAC without an MCLK input to access **Clocking → Source** on I²S. Save Config persists the active configuration.
+
+| Source | UART | Behavior |
+|---|---|---|
+| BCLK Sync | `clk src bclk` | Continuous GP11 clocks, two 32-bit slots. SM2 aligns once to falling LRCLK on GP12 and counts 64/OSR BCLK pulses per DAC word. GP20 is unused. |
+| ext MCLK | `clk src extmclk` | GP20 supplies 22.5792 or 24.576 MHz, synchronous with the I²S stream. The legacy `york` alias remains valid. |
+| INT PLL | `clk src int` | Soft-VCXO tracks I²S or S/PDIF. The generator runs locally. GP13 is optional for Manual and DACs with MCLK input. |
+
+Both sync paths require complete I²S frames before TX starts. Auto-Fs preserves the selected output multiple of 44.1/48 kHz within the DAC limit, including explicit NOS. A sustained shift of 12 or more RX frames over four consecutive TX refills drops the relay and starts requalification. UART `status` reports cumulative sync drift trips. The measurement uses buffer occupancy, so delayed refills can also cause trips.
+
+The standard build keeps GP21/22 LOW. Only boards with exclusive local oscillator wiring may use the separate `DSPMAX_LOCAL_TCXO=ON` build option. This enables the matching OE in GP20 mode. The upstream I²S source must share that reference. Legacy AUTO and EXT TCXO selections load as INT PLL. Old fixed-divider SYNC loads as ASYNC. The old clock commands are rejected.
+
+### Integer BCK timing with GP11 or GP20
+
+PIO1 SM2 signals each word via IRQ 4. SM0 runs at `clk_sys` with divider 1 for PCM56/58/61/63/1700/1702/1704, AD1856/1860/1861/1862/1864/1865, TDA1540 and TDA1541(A) Simultaneous. Each BCK half-period uses a fixed integer number of cycles. BCK pauses between words. PCM1704 retains its dedicated 24-bit program at 705.6/768 kHz. AD1862 is limited to 384 kHz for latch margin. DEM continues to count the incoming BCLK on GP11.
+
+| Profile | Input and OSR | Active BCK at nominal external-mode core clock | Pulses per word |
+|---|---|---|---|
+| PCM1702 | 44.1 / 48 kHz ×16 | 15.875 / 16 MHz | 20 |
+| PCM58 | 44.1 / 48 kHz ×16 | 15.875 / 15 MHz | 18 |
+| TDA1541(A) | 44.1 / 48 kHz ×4 | 3.96875 / 4 MHz | 16 |
+| TDA1541A EXP | 44.1 / 48 kHz ×8 | 6.350 / 6.316 MHz | 16 |
+
+These figures assume 508 / 480 MHz respectively. The UART status shows the calculated active BCK. Sampling either reference still quantizes word starts to the system clock. Actual jitter and pin skew require measurements at the DAC.
+
 ## DAC output protection
 
-Each active TX lane chains to one prepared buffer. The return link stays disabled until Core 0 finishes refilling the previous buffer and publishes its read addresses. A completion during refill trips fault 4. On four-wire Balanced outputs, both DMA lanes read the same data and GPIO 18/19 invert the second pair. Two-wire Balanced I²S keeps its in-frame polarity encoding.
+Each active TX lane chains to one prepared buffer. The return link stays disabled until Core 0 finishes refilling the previous buffer and publishes its read addresses. A completion during refill trips fault 4. In the integer BCK program, one DMA lane feeds SM0, which writes all four Balanced data pins in one instruction. Other four-wire Balanced programs use two DMA lanes reading the same data. GPIO 18/19 invert the second pair in both cases. Two-wire Balanced I²S keeps its in-frame polarity encoding.
 
 All three volume curves are initialized in SRAM before audio starts. Switching curves selects an existing gain and dB table with the block configuration. If Core 1 misses its deadline, HDCD status uses only the left decoder until the right decoder is available and any requested reset has been applied.
 
@@ -213,7 +248,7 @@ Select a profile in Clocking → Latency or use `clk profile N`. Choosing a manu
 | 3 | Reference | 15 ms | 16 | 8 ms | 3 ms |
 | 4 | Maximum | 20 ms | 16 | 12 ms | 4 ms |
 
-Profiles 0–1 use the original direct refill path. Profiles 2–4 use a 32 KiB packed TX pool including the two DMA-owned slots. The highest-priority handler publishes completed buffers and arms only ready buffers. A lower-priority software interrupt runs the parallel DSP job and publishes the refill after packing. Empty queues mute and enter bounded recovery. The ASYNC feedback interval changes from 16 to 32 or 64 input frames with deeper buffers. SYNC retains its fixed divider.
+Profiles 0–1 use the original direct refill path. Profiles 2–4 use a 32 KiB packed TX pool including the two DMA-owned slots. The highest-priority handler publishes completed buffers and arms only ready buffers. A lower-priority software interrupt runs the parallel DSP job and publishes the refill after packing. Empty queues mute and enter bounded recovery. The ASYNC feedback interval changes from 16 to 32 or 64 input frames with deeper buffers. The synchronous modes bypass FIFO trim.
 
 The RX target is limited to 2048 frames and reduced if necessary to fit the budget after filter delay, queue, PIO and block margins. Use `status` for the effective target, total TX slots, minimum ready blocks before handoff and cumulative starvation events. The latency display estimates digital streaming delay from the current FIFO fill. The generator bypasses RX. Startup, relay qualification and external converters are excluded. Minimum-phase delay is an estimate. A physical latency guarantee needs independent measurement.
 
@@ -263,12 +298,16 @@ DSP_max/
 ├── pio/
 │   ├── i2s_slave_in.pio       # PIO0 SM0: Philips I2S 64-BCK slave receiver
 │   ├── mclk_out.pio           # PIO0 SM1: Fallback 256x Fs_base MCLK generator
+│   ├── bclk_frame.pio         # PIO1 SM2: GP11 pulse count after LRCLK alignment
+│   ├── dac_out_slow.pio       # PCM56/1700 integer BCK timing
+│   ├── dac_out_burst.pio      # PIO1 SM0: fixed BCK half-periods, optional four-wire output
+│   ├── dac_out_york.pio       # PIO1 SM2: GP20 counter, SM0: fast PCM1704
 │   ├── dac_out_burrbrown.pio  # PIO1 SM0: 24/20/18/16-bit Right-Justified (60/40 cyc)
 │   ├── dac_out_tda1387_bal.pio# PIO1 SM0: TDA1387 Dual-Mono Balanced I2S (64 cyc, 2-pin)
 │   ├── dac_out_tda_sim.pio    # PIO1 SM0: 16/14-bit Offset Binary Simultaneous (40/32 cyc)
 │   ├── dac_out_tda_sim_bal_n.pio # PIO1 SM1: Lock-step inverted !DATA_L/!DATA_R
 │   ├── dac_out_tda1541_staggered.pio # PIO1 SM0: Sony CXD1244S 8Fs Staggered I2S (32 cyc)
-│   ├── dem_clk_out.pio        # PIO2 SM0: Dual DEM clock (fixed SLOW / 2 mA)
+│   ├── dem_clk_out.pio        # PIO1 SM3: Dual DEM clock (fixed SLOW / 2 mA)
 │   └── lrclk_measure.pio      # PIO2 SM1: Hardware LRCLK period meter for Auto-Fs
 └── src/
     ├── dspmax_config.h        # Central hardware pinout, enums & default config macro

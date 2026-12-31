@@ -26,6 +26,7 @@ typedef struct fake_pio { uint32_t fdebug, level[2]; } *PIO;
 #define __not_in_flash_func(x) x
 #define __isr
 #define PIO_FDEBUG_TXSTALL_LSB 24
+enum { SM_EXT_MCLK = 2 };
 #define DMA_CH0_CTRL_TRIG_READ_ERROR_BITS (1u<<30)
 #define DMA_CH0_CTRL_TRIG_WRITE_ERROR_BITS (1u<<29)
 #define DMA_CH0_CTRL_TRIG_BUSY_BITS (1u<<26)
@@ -95,6 +96,15 @@ code += r"""
 #define audio_dma_stop_tx(d) assert(muted && (d)->guard.fault)
 #define event_log_push(sev,ev,reason) do { logged=(reason); if ((ev)==1) ++locks; } while(0)
 enum { EVT_TX_RESTART, EVT_TX_LOCKED };
+static bool ext_mclk;
+static dspmax_runtime_config_t g_cfg=DSPMAX_RUNTIME_CONFIG_DEFAULT;
+static unsigned producer;
+#define audio_dma_rx_producer(p) producer
+static unsigned gp20_khz=24576;
+static void tcxo_gpin_start(void) {}
+static unsigned tcxo_gpin_finish(void) { return gp20_khz; }
+static struct { bool ready; } g_ext_mclk;
+static bool word_sync_selected(void) { return ext_mclk; }
 static void apply_dac_and_dma_reconfig_stopped(bool change_clock) {
     assert(!change_clock && g_muted && g_reset_input && muted && !rt02_pending(&g_right_job));
     ++retries;
@@ -208,6 +218,11 @@ int main(void) {
         assert(history[i].stalled_sms==3 && history[i].reason==TX_OK);
         assert(history[i].slot==(i&1u));
     }
+    setup(false);
+    g_audio_dma.ext_mclk_counter=true;
+    g_audio_dma.tx_pio->fdebug=1u<<24;
+    irq(g_tx.pending);
+    assert(g_audio_dma.guard.fault==TX_STALL_BURST && muted && stopped==5u);
     setup(true);
     PIO p=g_audio_dma.tx_pio;
     p->level[0]=8; p->level[1]=7;
@@ -269,6 +284,28 @@ int main(void) {
     assert(retries==3 && locks==1);
     g_audio_dma.guard.fault=TX_OK;
     assert(supervise_tx());
+    ext_mclk=true;
+    advance_us(TX_PROGRESS_US+1);
+    assert(!supervise_tx() && g_audio_dma.guard.fault==TX_OK && retries==3);
+    g_ext_mclk.ready=true;
+    assert(!supervise_tx() && retries==3);
+    advance_us(3000);
+    assert(!supervise_tx() && retries==4 && logged==TX_NO_PROGRESS);
+    gp20_khz=0;
+    for (unsigned i=0;i<6;i++) {
+        advance_us(TX_PROGRESS_US+1);
+        assert(!supervise_tx());
+        advance_us(3000);
+        assert(!supervise_tx() && retries==5+i);
+    }
+    g_cfg.clk_source=DSPMAX_CLK_SRC_BCLK;
+    gp20_khz=24576;
+    for (unsigned i=0;i<6;i++) {
+        advance_us(TX_PROGRESS_US+1);
+        assert(!supervise_tx());
+        advance_us(3000);
+        assert(!supervise_tx() && retries==11+i);
+    }
     return 0;
 }
 """

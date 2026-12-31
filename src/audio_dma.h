@@ -28,6 +28,7 @@ typedef struct {
     uint     sm_dac_out;
     uint     sm_dac_inv;
     bool     tx_inv_enabled;
+    bool     ext_mclk_counter; /* SM_EXT_MCLK counts GP20 */
     uint32_t tx_block_words;    /* Aktive Blockgroesse (7..48 Worte je nach DAC & OSR) */
     volatile uint32_t late_refills; /* Peer completed before return link was safely armed */
     tx_guard_t guard;
@@ -44,6 +45,7 @@ void     audio_dma_init(audio_dma_t *dma,
                         PIO tx_pio, uint sm_dac_out, uint sm_dac_inv,
                         uint32_t initial_tx_words, bool enable_inv);
 
+void audio_dma_restart_rx(audio_dma_t *dma);
 void     audio_dma_start_tx(audio_dma_t *dma, audio_dma_fill_cb_t fill_cb, void (*mute)(void));
 bool     audio_dma_wait_tx_ready(audio_dma_t *dma);
 tx_fault_t audio_dma_poll_tx(audio_dma_t *dma);
@@ -52,6 +54,7 @@ void     audio_dma_reconfigure_tx(audio_dma_t *dma, PIO tx_pio,
                                   uint sm_dac_out, uint sm_dac_inv,
                                   uint32_t block_words, bool enable_inv);
 
+uint32_t audio_dma_rx_producer(const audio_dma_t *dma);
 uint32_t audio_dma_rx_level_frames(const audio_dma_t *dma);
 int32_t  audio_dma_rx_level_error(const audio_dma_t *dma);
 void     audio_dma_set_rx_target_frames(audio_dma_t *dma, uint32_t target_frames);

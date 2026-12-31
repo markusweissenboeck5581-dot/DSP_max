@@ -1,5 +1,13 @@
 # DSPMax (PMD100-Edition) – GPIO-Belegungsplan (RP2350 / Raspberry Pi Pico 2)
 
+**Taktwahl für Multibit-DACs**
+
+- `ext MCLK` ist die bestehende Werkseinstellung. GP20 benötigt 22,5792 oder 24,576 MHz aus derselben Referenz wie der I²S-Eingang.
+- `BCLK Sync` nutzt GP11 mit 64 BCLK je Stereo-Frame und richtet den Start an GP12 aus. GP20 bleibt unbenutzt.
+- In beiden Fällen treibt der RP2350 GP14 (BCK), GP15 (WCLK/LE/WS), GP16/17 und bei Vierdraht-Balanced auch GP18/19. GP13 bleibt LOW.
+- Im Standard-Build bleiben GP21/22 LOW. Nur bei exklusiver lokaler TCXO-Bestückung ist `DSPMAX_LOCAL_TCXO=ON` zulässig. Keine zweite aktive Quelle an GP20 anschließen.
+- Bei `INT PLL` kann GP13 für Manual und Profile mit MCLK-Eingang eingeschaltet werden.
+
 Quelle der Wahrheit: [`src/dspmax_config.h`](src/dspmax_config.h) & [`CMakeLists.txt`](CMakeLists.txt)  
 Alle Signale arbeiten ausschließlich mit **3,3 V TTL/CMOS-Logikpegeln** (RP2350 ist nicht 5 V-tolerant).
 
@@ -17,19 +25,19 @@ Alle Signale arbeiten ausschließlich mit **3,3 V TTL/CMOS-Logikpegeln** (RP2350
 | **5** | 7 | `DSPMAX_I2C_SCL_PIN` / `DSPMAX_OLED_CLK_PIN` | SSD1322 SCLK oder I²C0 `SCL` → SSD1309 128×64 OLED (`0x3C`, 400 kHz) | I/O | `PIO2 SM2` / `i2c0` | Nur I²C: interner Pull-Up, **fest `FAST` / 12 mA** |
 | **6** | 9 | `DSPMAX_OLED_RESET_PIN` | SSD1322 RESET# (SSD1309 frei) | OUT | GPIO (SIO) | Aktiv LOW |
 | **7** | 10 | `DSPMAX_SPDIF_IN_PIN` | S/PDIF Toslink Eingang (3,3 V Empfänger, z. B. TORX141 / PLR135), PCM 44,1/48 kHz | IN | `PIO2 SM3` | Pull-Down |
-| **8** | 11 | `DSPMAX_DEM_OUT1_PIN` | Dual DEM-Oszillator Ausgang 1 (`DEM1`, z. B. TDA1541 #1) | OUT | `PIO2 SM0` | **Fest `SLOW` / 2 mA** |
-| **9** | 12 | `DSPMAX_DEM_OUT2_PIN` | Dual DEM-Oszillator Ausgang 2 (`DEM2`, `DEM1 + 1`, TDA1541 #2) | OUT | `PIO2 SM0` | **Fest `SLOW` / 2 mA** |
+| **8** | 11 | `DSPMAX_DEM_OUT1_PIN` | Dual DEM-Oszillator Ausgang 1 (`DEM1`, z. B. TDA1541 #1) | OUT | `PIO1 SM3` | **Fest `SLOW` / 2 mA** |
+| **9** | 12 | `DSPMAX_DEM_OUT2_PIN` | Dual DEM-Oszillator Ausgang 2 (`DEM2`, `DEM1 + 1`, TDA1541 #2) | OUT | `PIO1 SM3` | **Fest `SLOW` / 2 mA** |
 | **10** | 14 | `DSPMAX_I2S_IN_DATA_PIN` | I²S-Slave Eingang `DATA` (64 BCK/Frame, MSB first) | IN | `PIO0 SM0` | Standard-Input |
-| **11** | 15 | `DSPMAX_I2S_IN_BCK_PIN` | I²S-Slave Eingang `BCK` (`DATA + 1`) | IN | `PIO0 SM0` | Standard-Input |
-| **12** | 16 | `DSPMAX_I2S_IN_LRCLK_PIN` | I²S-Slave Eingang `LRCLK` (`DATA + 2`, auch `JMP`-Pin & Auto-Fs) | IN | `PIO0 SM0` + `PIO2 SM1` | Standard-Input |
-| **13** | 17 | `DSPMAX_MCLK_OUT_PIN` | Master-Clock `256× Fs_base` (`11,2896` / `12,2880 MHz`, abschaltbar) | OUT | `clk_gpout0` (`GPIN0/2`) oder `PIO0 SM1` | Menü `LIM`: `SLOW` 4 mA · `OFF`: `FAST` 12 mA |
+| **11** | 15 | `DSPMAX_I2S_IN_BCK_PIN` | I²S-Slave Eingang `BCK` (`DATA + 1`) | IN | `PIO0 SM0` + `PIO1 SM2/SM3` | Standard-Input |
+| **12** | 16 | `DSPMAX_I2S_IN_LRCLK_PIN` | I²S-Slave Eingang `LRCLK` (`DATA + 2`, auch `JMP`-Pin & Auto-Fs) | IN | `PIO0 SM0` + `PIO2 SM1` + `PIO1 SM2` | Standard-Input |
+| **13** | 17 | `DSPMAX_MCLK_OUT_PIN` | Master-Clock `256× Fs_base` (`11,2896` / `12,2880 MHz`, abschaltbar) | OUT | `PIO0 SM1` | Menü `LIM`: `SLOW` 4 mA · `OFF`: `FAST` 12 mA |
 | **14** | 19 | `DSPMAX_DAC_OUT_BCKO_PIN` | DAC-Bittakt `BCKO` / `BCK` / `CL` | OUT | `PIO1 SM0` | Menü `LIM`: `SLOW` 4 mA · `OFF`: `FAST` 12 mA |
 | **15** | 20 | `DSPMAX_DAC_OUT_WCKO_PIN` | DAC-Wordclock / Latch `WCKO` / `WS` / `LE` (`BCKO + 1`) | OUT | `PIO1 SM0` | Menü `LIM`: `SLOW` 2 mA · `OFF`: `FAST` 12 mA |
 | **16** | 21 | `DSPMAX_DAC_OUT_DOL_PIN` | DAC-Ausgang `DOL` / `DATA_L+` / `DL` / `I2S-DATA` | OUT | `PIO1 SM0` | Menü `LIM`: `SLOW` 2 mA · `OFF`: `FAST` 12 mA |
 | **17** | 22 | `DSPMAX_DAC_OUT_DOR_PIN` | DAC-Ausgang `DOR` / `DATA_R+` / `DR` (`DOL + 1`) | OUT | `PIO1 SM0` | Menü `LIM`: `SLOW` 2 mA · `OFF`: `FAST` 12 mA |
-| **18** | 24 | `DSPMAX_DAC_OUT_DOL_N_PIN` | Invertierter Ausgang `!DATA_L` für `TDA1541_SIM_BAL` (Chip 1 Pin 4) | OUT | `PIO1 SM1` (sonst LOW) | Menü `LIM`: `SLOW` 2 mA · `OFF`: `FAST` 12 mA |
-| **19** | 25 | `DSPMAX_DAC_OUT_DOR_N_PIN` | Invertierter Ausgang `!DATA_R` für `TDA1541_SIM_BAL` (Chip 2 Pin 4) | OUT | `PIO1 SM1` (sonst LOW) | Menü `LIM`: `SLOW` 2 mA · `OFF`: `FAST` 12 mA |
-| **20** | 26 | `DSPMAX_EXT_MCLK_GPIN0_PIN` | Externer 3,3 V TTL Dual-TCXO Eingang (`512× Fs_base`, RP2350 `GPIN0`) | IN | `GPIO_FUNC_GPCK` (`GPIN0`, `FC0`) | Interner Pull-Down |
+| **18** | 24 | `DSPMAX_DAC_OUT_DOL_N_PIN` | Invertierter Ausgang `!DATA_L` bei Vierdraht-Balanced (TDA1541 Chip 1 Pin 4) | OUT | `PIO1 SM0` oder `SM1` (sonst LOW) | Menü `LIM`: `SLOW` 2 mA · `OFF`: `FAST` 12 mA |
+| **19** | 25 | `DSPMAX_DAC_OUT_DOR_N_PIN` | Invertierter Ausgang `!DATA_R` bei Vierdraht-Balanced (TDA1541 Chip 2 Pin 4) | OUT | `PIO1 SM0` oder `SM1` (sonst LOW) | Menü `LIM`: `SLOW` 2 mA · `OFF`: `FAST` 12 mA |
+| **20** | 26 | `DSPMAX_EXT_MCLK_GPIN0_PIN` | Externer 3,3 V TTL Dual-TCXO Eingang (`512× Fs_base`, RP2350 `GPIN0`) | IN | `GPIO_FUNC_GPCK` (`GPIN0`, `FC0`) und `PIO1 SM2` bei ext MCLK | Interner Pull-Down |
 | **21** | 27 | `DSPMAX_TCXO_44K_OE_PIN` | Enable (OE, aktiv HIGH) für **22,5792 MHz TCXO** (44,1k-Familie) | OUT | GPIO (SIO) | `SLOW` / 2 mA (Break-Before-Make) |
 | **22** | 29 | `DSPMAX_TCXO_48K_OE_PIN` | Enable (OE, aktiv HIGH) für **24,5760 MHz TCXO** (48k-Familie) | OUT | GPIO (SIO) | `SLOW` / 2 mA (Break-Before-Make) |
 | **26** | 31 | `DSPMAX_ENC_A_PIN` | Menü-Drehencoder Phase A (gegen GND) | IN | GPIO (SIO) | Interner Pull-Up, **`FAST` / 12 mA (Pad-Max)** |
@@ -60,15 +68,16 @@ Alle Signale arbeiten ausschließlich mit **3,3 V TTL/CMOS-Logikpegeln** (RP2350
 | PIO-Block | State Machine | Programm | Genutzte GPIOs | Aufgabe |
 | :--- | :---: | :--- | :--- | :--- |
 | **`PIO0`** | `SM0` | `i2s_slave_in.pio` | GPIO 10, 11, 12 | I²S-Slave RX (64 BCK/Frame, 44,1–192 kHz) → 32-KB-DMA-Ring (4096 Frames) |
-| **`PIO0`** | `SM1` | `mclk_out.pio` | GPIO 13 | Fallback-MCLK (`256× Fs_base`), falls kein ext. TCXO an `GPIN0` aktiv |
-| **`PIO1`** | `SM0` | Dynamisch (je DAC-Modus) | GPIO 16, 17, 14, 15 | Primärer DAC-Ausgang (alle 9 Formate, ganzzahlige Teiler) |
-| **`PIO1`** | `SM1` | `dac_out_tda_sim_bal_n.pio` | GPIO 18, 19 | Lock-Step `!DATA_L` / `!DATA_R` im Modus `TDA1541 BAL` |
-| **`PIO2`** | `SM0` | `dem_clk_out.pio` | GPIO 8, 9 | Dual-DEM-Takt (`1/8..3× Fs`) + Spread-DEM (`±10 Hz` SIN/COS) |
+| **`PIO0`** | `SM1` | `mclk_out.pio` | GPIO 13 | Optionale MCLK (`256× Fs_base`) bei `INT PLL` |
+| **`PIO1`** | `SM0` | Dynamisch (je DAC-Modus) | GPIO 14–17, optional 18/19 | DAC-Ausgang, bei `dac_out_burst.pio` auch beide invertierten Datenleitungen |
+| **`PIO1`** | `SM1` | Je nach DAC-Modus | GPIO 18, 19 | Zweite Datenspur für Vierdraht-Balanced außerhalb von `dac_out_burst.pio` |
+| **`PIO1`** | `SM2` | `dac_out_york.pio` oder `bclk_frame.pio` | GPIO 20 oder 11/12 | Zählt MCLK- oder BCLK-Impulse je Wort und setzt IRQ 4 |
+| **`PIO1`** | `SM3` | `dem_clk_out.pio` | GPIO 8, 9 | DEM aus GP11 (64 BCLK je Stereo-Frame), 2/4/6/8× Fs, optional Spread |
 | **`PIO2`** | `SM1` | `lrclk_measure.pio` | GPIO 12 *(nur lesend)* | Auto-Fs |
 | **`PIO2`** | `SM2` | `oled_spi.pio` | GPIO 4, 5 | Nur SSD1322, 9 Bit pro Wort |
 | **`PIO2`** | `SM3` | `spdif_rx.pio` | GPIO 7 | S/PDIF PCM 44,1/48 kHz |
 
-> **Cross-PIO-Synchronisation:** `PIO0 SM1` (MCLK), `PIO1 SM0/SM1` (DAC) und `PIO2 SM0` (DEM) werden über `pio_enable_sm_multi_mask_in_sync(pio1, ...)` im exakt selben `clk_sys`-Takt gestartet und zurückgesetzt.
+> Bei beiden Synchronquellen gibt `PIO1 SM2` den Wortbeginn vor. Für PCM56/58/61/63/1700/1702, AD18xx, TDA1540 und TDA1541(A) SIM schreibt `SM0` im Balanced-Betrieb GP16–19 mit einem einzigen Befehl. Die Invertierung von GP18/19 erfolgt im GPIO-Block. DEM zählt die eingehende BCLK an GP11.
 
 ---
 
@@ -77,6 +86,7 @@ Alle Signale arbeiten ausschließlich mit **3,3 V TTL/CMOS-Logikpegeln** (RP2350
 | DAC-Modus | GPIO 16 | GPIO 17 | GPIO 18 | GPIO 19 | GPIO 14 | GPIO 15 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `BurrBrown 24/20/18/16` | `DOL` (Links) | `DOR` (Rechts) | `LOW` | `LOW` | `BCKO` | `WCKO` |
+| `BurrBrown BAL` (außer PCM1704) | `DOL` | `DOR` | `!DOL` | `!DOR` | `BCKO` | `WCKO` |
 | `TDA1387 BAL` (2× Mono I²S) | `DATA_L` (`+L/!L` #1) | `DATA_R` (`+R/!R` #2) | `LOW` | `LOW` | `BCK` (256× Fs @ 8×) | `WS` (8× Fs) |
 | `TDA1541 SIM` (16 Bit OB) | `DATA_L` (Pin 3) | `DATA_R` (Pin 4) | `LOW` | `LOW` | `BCK` (Pin 2) | `LE` (Pin 1) |
 | `TDA1541 BAL` (2× Mono OB) | `DATA_L+` (#1 Pin 3) | `DATA_R+` (#2 Pin 3) | `!DATA_L` (#1 Pin 4) | `!DATA_R` (#2 Pin 4) | `BCK` (#1/#2 Pin 2) | `LE` (#1/#2 Pin 1) |

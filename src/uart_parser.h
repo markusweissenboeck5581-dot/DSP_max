@@ -49,7 +49,7 @@ typedef enum {
     UART_CMD_SET_FS,            /* fs <44100|48000|88200|96000|176400|192000> */
     UART_CMD_SET_AUTO_FS,       /* fs auto <on|off> */
     UART_CMD_SET_CLK_MODE,      /* clk <async|sync> */
-    UART_CMD_SET_CLK_SOURCE,    /* clk src <auto|int|ext> */
+    UART_CMD_SET_CLK_SOURCE,    /* clk src <auto|int|ext|extmclk> */
     UART_CMD_SET_VCXO_BW,       /* clk bw <slow|normal|fast> */
     UART_CMD_SET_MCLK_OUT,      /* clk mclk <on|off> */
     UART_CMD_PROFILE,

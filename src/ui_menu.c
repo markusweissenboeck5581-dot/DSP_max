@@ -16,6 +16,7 @@
 #include "ui_menu.h"
 #include "ui_choice.h"
 #include "dac_format.h"
+#include "york_sync.h"
 #include "filter_profiles.h"
 #include <math.h>
 #include <stdio.h>
@@ -256,19 +257,27 @@ static const char *dem_short(dspmax_dem_mode_t m) {
     switch (m) {
         case DSPMAX_DEM_2X: return "2x Fs";
         case DSPMAX_DEM_4X: return "4x Fs";
-        case DSPMAX_DEM_6X: return "6x Fs";
+        case DSPMAX_DEM_6X: return "6x EXP";
         case DSPMAX_DEM_8X: return "8x Fs";
         default:            return "OFF";
     }
 }
 
 static const char *dem_spread_short(dspmax_dem_spread_t s) {
+    if (s != DSPMAX_DEM_SPREAD_OFF) {
+        dspmax_runtime_config_t cfg;
+        audio_engine_get_config(&cfg);
+        if (cfg.dem_mode == dem_max_mode(cfg.sample_rate_hz))
+            return s == DSPMAX_DEM_SPREAD_3PCT ? "-6..0%" : "-10..0%";
+    }
     if (s == DSPMAX_DEM_SPREAD_3PCT) return "+-3% Tri";
     if (s == DSPMAX_DEM_SPREAD_5PCT) return "+-5% Tri";
     return "Sync";
 }
 
 static const char *clk_src_short(dspmax_clk_source_t s) {
+    if (s == DSPMAX_CLK_SRC_BCLK) return "BCLK Sync";
+    if (s == DSPMAX_CLK_SRC_EXT_MCLK) return DSPMAX_LOCAL_TCXO ? "TCXO Sync" : "ext MCLK";
     if (s == DSPMAX_CLK_SRC_INTERNAL) return "INT PLL";
     if (s == DSPMAX_CLK_SRC_EXT_TCXO) return "EXT TCXO";
     return "AUTO";
@@ -333,6 +342,22 @@ static const uint8_t k_dac_menu_order[] = {
     DP_TDA1387, DP_TDA1540, DP_TDA1541, DP_TDA1541A, DP_TDA1543, DP_TDA1545A
 };
 #define DAC_MENU_COUNT (sizeof(k_dac_menu_order) / sizeof(k_dac_menu_order[0]))
+
+static bool word_sync_menu(void) {
+    dspmax_runtime_config_t cfg;
+    audio_engine_get_config(&cfg);
+    return word_sync_source(cfg.clk_source);
+}
+
+static const char *clock_warning(void) {
+    dspmax_runtime_config_t cfg;
+    audio_engine_get_config(&cfg);
+    return cfg.clk_source == DSPMAX_CLK_SRC_BCLK ? "!BCLK" : "!MCLK";
+}
+
+// Keep UART numbering stable. In either synchronized mode only the source, FIFO,
+// latency profile, measured clock and Back are relevant on the OLED.
+static const uint8_t ext_mclk_main_rows[] = {0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14};
 
 static uint8_t menu_item_count(menu_state_t s) {
     switch (s) {
@@ -415,9 +440,11 @@ enum {
     OPT_BACK         = 23u
 };
 
-static bool dac_supports_dem(dspmax_dac_mode_t mode) {
-    const dac_format_t *f = dac_format_for(mode);
-    return f->family == DAC_SIM || f->family == DAC_STAG || f->family == DAC_1540;
+static bool sync_dem_available(bool spread) {
+    dspmax_runtime_config_t cfg;
+    audio_engine_get_config(&cfg);
+    return word_sync_menu() && gp20_dem_profile(cfg.dac_profile) &&
+           (!spread || cfg.dem_mode != DSPMAX_DEM_OFF);
 }
 
 // OLED fields for DAC Options, dynamically tailored to the selected DAC Type.
@@ -426,21 +453,22 @@ static uint8_t audio_opts_rows(uint8_t rows[20]) {
     audio_engine_get_config(&cfg);
     const dac_format_t *f = dac_format_for(cfg.dac_mode);
     uint8_t n = 0u;
-    rows[n++] = OPT_FILTER;
+    if (cfg.osr_factor > 1u) rows[n++] = OPT_FILTER;
+    const bool ext_mclk = word_sync_source(cfg.clk_source);
     rows[n++] = OPT_OSR;
     if (!cfg.dac_profile) {
         rows[n++] = OPT_DAC_TYPE;
         if (f->family == DAC_I2S || f->family == DAC_BB) rows[n++] = OPT_DAC_WIDTH;
     }
-    if (dac_bck_selectable(cfg.dac_profile)) rows[n++] = OPT_DAC_BCK;
-    if (f->normal != f->balanced) rows[n++] = OPT_DAC_BALANCED;
+    if (!ext_mclk && dac_bck_selectable(cfg.dac_profile)) rows[n++] = OPT_DAC_BCK;
+    if (word_sync_menu() && f->normal != f->balanced && dac_profile_matches(cfg.dac_profile, f->balanced)) rows[n++] = OPT_DAC_BALANCED;
     if (audio_engine_max_bits_for(cfg.dac_mode) > 14u) rows[n++] = OPT_DAC_BITS;
-    if (dac_supports_dem(cfg.dac_mode)) {
+    if (sync_dem_available(false)) {
         rows[n++] = OPT_DEM;
-        rows[n++] = OPT_DEM_SPREAD;
+        if (cfg.dem_mode != DSPMAX_DEM_OFF) rows[n++] = OPT_DEM_SPREAD;
     }
     for (uint8_t i = 5u; i <= 13u; ++i) {
-        if (i == 6u && dac_no_shaper(cfg.dac_profile)) continue; /* SAA7350: no RP2350 shaper */
+        if (i == 6u && (cfg.osr_factor <= 1u || dac_no_shaper(cfg.dac_profile))) continue; /* SAA7350: no RP2350 shaper */
         rows[n++] = i;
     }
     rows[n++] = OPT_BACK;
@@ -459,7 +487,49 @@ static dspmax_dac_mode_t dac_selection(dspmax_dac_mode_t mode, uint8_t field, un
     return mode;
 }
 
+static bool contextual_menu(menu_state_t s) {
+    return s == MENU_STATE_VOLUME || s == MENU_STATE_CLOCKING ||
+           s == MENU_STATE_SIGGEN || s == MENU_STATE_SIGGEN_PARAMS;
+}
+
+// Map both the displayed list and its action IDs from one snapshot.
+static uint8_t contextual_rows(menu_state_t s, uint8_t rows[14]) {
+    dspmax_runtime_config_t cfg;
+    audio_engine_get_config(&cfg);
+    const bool ext = word_sync_source(cfg.clk_source);
+    bool adjustable = false;
+    if (s == MENU_STATE_SIGGEN || s == MENU_STATE_SIGGEN_PARAMS) {
+        siggen_config_t sg;
+        audio_engine_get_siggen_config(&sg);
+        siggen_wave_t wave = cfg.input_source == DSPMAX_INPUT_SIGGEN && sg.wave != SIGGEN_WAVE_OFF
+                           ? sg.wave : g_siggen_last_wave;
+        adjustable = wave == SIGGEN_WAVE_SINE || wave == SIGGEN_WAVE_SQUARE;
+    }
+    uint8_t n = 0;
+    for (uint8_t i = 0; i < menu_item_count(s); ++i) {
+        if (s == MENU_STATE_VOLUME && i == 5 && !cfg.vol_pot_enabled) continue;
+        if (s == MENU_STATE_CLOCKING) {
+            if (i == 0 && !ext_mclk_supported(&cfg)) continue;
+            if (i == 1 || i == 7) continue; // legacy fixed divider and TCXO probe
+            if (i == 4 && !gp13_available(&cfg)) continue;
+            if ((ext || cfg.input_source == DSPMAX_INPUT_SIGGEN) && (i == 2 || i == 5)) continue;
+            if (i == 2 && cfg.clk_mode != DSPMAX_CLK_ASYNC_VCXO) continue;
+            if (i == 3 && cfg.latency_profile != 0) continue;
+        }
+        if (!adjustable && s == MENU_STATE_SIGGEN && i == 2) continue;
+        if (!adjustable && s == MENU_STATE_SIGGEN_PARAMS && i < 13 &&
+            k_siggen_presets[i].kind == 0) continue;
+        rows[n++] = i;
+    }
+    return n;
+}
+
 static uint8_t gui_count(menu_state_t s) {
+    if (contextual_menu(s)) {
+        uint8_t rows[14];
+        return contextual_rows(s, rows);
+    }
+    if (s == MENU_STATE_MAIN && word_sync_menu()) return sizeof(ext_mclk_main_rows);
     if (s == MENU_STATE_AUDIO_OPTS) {
         uint8_t rows[20];
         return audio_opts_rows(rows);
@@ -480,6 +550,12 @@ static uint8_t option_count(menu_state_t s) {
 }
 
 static uint8_t gui_item(menu_state_t s, uint8_t row) {
+    if (contextual_menu(s)) {
+        uint8_t rows[14];
+        return row < contextual_rows(s, rows) ? rows[row] : menu_item_count(s) - 1u;
+    }
+    if (s == MENU_STATE_MAIN && word_sync_menu())
+        return row < sizeof(ext_mclk_main_rows) ? ext_mclk_main_rows[row] : 14;
     if (s == MENU_STATE_AUDIO_OPTS) {
         uint8_t rows[20];
         return row < audio_opts_rows(rows) ? rows[row] : OPT_BACK;
@@ -538,7 +614,7 @@ static ui_choice_t menu_parameter(menu_state_t s, uint8_t idx) {
             break;
         case OPT_DAC_BCK: return ui_range(UI_DAC_BCK, "BCK", cfg.dac_bck, BCK_AUTO, BCK_CONTINUOUS);
         case OPT_DAC_BALANCED:
-            if (f->normal != f->balanced)
+            if (word_sync_menu() && f->normal != f->balanced && dac_profile_matches(cfg.dac_profile, f->balanced))
                 return ui_range(UI_DAC_BAL, "Balanced", cfg.dac_mode != f->normal, 0, 1);
             break;
         case OPT_DAC_BITS: {
@@ -546,7 +622,7 @@ static ui_choice_t menu_parameter(menu_state_t s, uint8_t idx) {
             while (n > 1 && bits[n-1] > audio_engine_max_bits_for(cfg.dac_mode)) --n;
             return ui_options(UI_BITS, "DSP bits", cfg.output_bits, bits, n);
         }
-        case OPT_DEM: return ui_range(UI_DEM, "DEM Clock", cfg.dem_mode, 0, DSPMAX_DEM_8X);
+        case OPT_DEM: return ui_range(UI_DEM, "DEM Clock", cfg.dem_mode, 0, dem_max_mode(cfg.sample_rate_hz));
         case OPT_DEM_SPREAD: return ui_range(UI_SPREAD, "DEM Mode", cfg.dem_spread, 0, DSPMAX_DEM_SPREAD_5PCT);
         case 5: return ui_range(UI_DITHER, "Dither", cfg.dither_enabled,
                                 cfg.shaper_order >= DSPMAX_SHAPER_2ND ? DSPMAX_DITHER_HP_TPDF : DSPMAX_DITHER_OFF,
@@ -567,7 +643,7 @@ static ui_choice_t menu_parameter(menu_state_t s, uint8_t idx) {
         if (idx == 6) return ui_range(UI_BOOL, "Auto-Fs", cfg.auto_fs, 0, 1);
         break;
     case MENU_STATE_DEM:
-        if (idx == 0) return ui_range(UI_DEM, "DEM Clock", cfg.dem_mode, 0, DSPMAX_DEM_8X);
+        if (idx == 0) return ui_range(UI_DEM, "DEM Clock", cfg.dem_mode, 0, dem_max_mode(cfg.sample_rate_hz));
         if (idx == 5) return ui_range(UI_SPREAD, "DEM Mode", cfg.dem_spread, 0, DSPMAX_DEM_SPREAD_5PCT);
         break;
     case MENU_STATE_SIGGEN: {
@@ -586,7 +662,11 @@ static ui_choice_t menu_parameter(menu_state_t s, uint8_t idx) {
     }
     case MENU_STATE_CLOCKING:
         switch (idx) {
-        case 0: return ui_range(UI_CLOCK, "Source", cfg.clk_source, 0, 2);
+        case 0: {
+            static const uint32_t wired[] = {DSPMAX_CLK_SRC_INTERNAL, DSPMAX_CLK_SRC_EXT_MCLK,
+                                             DSPMAX_CLK_SRC_BCLK};
+            return ui_options(UI_CLOCK, "Source", cfg.clk_source, wired, ext_mclk_supported(&cfg) ? 3 : 1);
+        }
         case 1: return ui_range(UI_SYNC, "Mode", cfg.clk_mode, 0, 1);
         case 2: return ui_range(UI_BW, "VCXO BW", cfg.vcxo_bw, 0, 2);
         case 3: return ui_options(UI_FIFO, "Manual FIFO", cfg.fifo_target_frames, fifo, 7);
@@ -627,7 +707,12 @@ static void format_choice(const ui_choice_t *c, float value, char *buf, size_t l
         format_filter_name(filter_profiles[v].id, cfg.dac_mode, buf, len);
         return;
     }
-    case UI_OSR: snprintf(buf, len, "%dx%s", v, v == 1 ? " NOS" : ""); return;
+    case UI_OSR: {
+        dspmax_runtime_config_t cfg;
+        audio_engine_get_config(&cfg);
+        snprintf(buf, len, "%dx%s", v, tda1541a_experimental(&cfg, v) ? " EXP" : v == 1 ? " NOS" : "");
+        return;
+    }
     case UI_DITHER: name = dither_short(v); break;
     case UI_POT: name = v ? "Pot + Encoder" : "Encoder"; break;
     case UI_CURVE: name = vol_curve_short(v); break;
@@ -639,7 +724,7 @@ static void format_choice(const ui_choice_t *c, float value, char *buf, size_t l
     case UI_WAVE: name = siggen_wave_short(v); break;
     case UI_CHANNEL: name = siggen_ch_short(v); break;
     case UI_CLOCK: name = clk_src_short(v); break;
-    case UI_SYNC: name = v == DSPMAX_CLK_SYNC_SLAVE ? "SYNC Int" : "ASYNC VCXO"; break;
+    case UI_SYNC: name = v == DSPMAX_CLK_SYNC_SLAVE ? "Fixed (old)" : "ASYNC VCXO"; break;
     case UI_BW: name = vcxo_bw_short(v); break;
     case UI_BURN: name = v ? "Orbit" : "OFF"; break;
     case UI_SPREAD: name = dem_spread_short(v); break;
@@ -816,7 +901,12 @@ static void menu_item_label(menu_state_t s, uint8_t idx, char *buf, size_t len) 
             static const char *const k_lbl[5] = {
                 "16x Oversamp.", "8x Oversamp.", "4x Oversamp.", "2x Oversamp.", "1x NOS"
             };
-            snprintf(buf, len, "%c%s", (cfg.osr_factor == k_osr_factors[idx]) ? '*' : ' ', k_lbl[idx]);
+            const unsigned osr = k_osr_factors[idx];
+            const char marker = cfg.osr_factor == osr ? '*' : ' ';
+            if (tda1541a_experimental(&cfg, osr))
+                snprintf(buf, len, "%c%ux EXP", marker, osr);
+            else
+                snprintf(buf, len, "%c%s", marker, k_lbl[idx]);
             break;
         }
         case MENU_STATE_SIGGEN: {
@@ -875,7 +965,7 @@ static void menu_item_label(menu_state_t s, uint8_t idx, char *buf, size_t len) 
                     break;
                 case 1u:
                     snprintf(buf, len, " Mode: %s",
-                             (cfg.clk_mode == DSPMAX_CLK_SYNC_SLAVE) ? "SYNC Int" : "ASYNC VCXO");
+                             (cfg.clk_mode == DSPMAX_CLK_SYNC_SLAVE) ? "Fixed (old)" : "ASYNC VCXO");
                     break;
                 case 2u:
                     snprintf(buf, len, " VCXO BW: %s", vcxo_bw_short(cfg.vcxo_bw));
@@ -896,7 +986,12 @@ static void menu_item_label(menu_state_t s, uint8_t idx, char *buf, size_t len) 
                     snprintf(buf, len, " > TCXO Re-Scan");
                     break;
                 default:
-                    if (cfg.clk_source == DSPMAX_CLK_SRC_INTERNAL) {
+                    if (cfg.clk_source == DSPMAX_CLK_SRC_BCLK) {
+                        snprintf(buf, len, " GP11 64xFs %s", st.word_sync_ready ? "OK" : "WAIT");
+                    } else if (cfg.clk_source == DSPMAX_CLK_SRC_EXT_MCLK) {
+                        snprintf(buf, len, " GP20 %lu kHz %s", (unsigned long)st.measured_tcxo_khz,
+                                 st.word_sync_ready ? "OK" : "WAIT");
+                    } else if (cfg.clk_source == DSPMAX_CLK_SRC_INTERNAL) {
                         snprintf(buf, len, " [IntPLL %+.0fppm]", (double)st.vcxo_trim_ppm);
                     } else if (st.ext_tcxo_detected) {
                         snprintf(buf, len, " [TCXO %.2fMHz]", (double)st.measured_tcxo_khz / 1000.0);
@@ -980,6 +1075,19 @@ static void print_uart_status(void) {
                (unsigned long)bck_mul, (unsigned long)(out_fs * bck_mul));
         if (cfg.dac_profile == DP_AD1852)
             printf("  AD1852    : check external I2S mode, interpolation pins and synchronous MCLK\n");
+    } else if (dac_common_burst(&cfg)) {
+        const uint32_t sys = clock_get_hz(clk_sys);
+        const unsigned div = dac_burst_period(&cfg, sys);
+        if (tda1541a_experimental(&cfg, cfg.osr_factor))
+            printf("  TDA1541A  : EXP - LE exceeds 200 kHz\n");
+        printf("  DAC Clock : GP14 BCK x%u, %.3f MHz active, SYS /%u, %lu Hz word rate (%s)\n",
+               (unsigned)dac_format_for(cfg.dac_mode)->width, sys / (div * 1e6), div,
+               (unsigned long)out_fs, st.word_sync_ready ? "OK" : "WAIT");
+    } else if (word_sync_source(cfg.clk_source) && ext_mclk_use_fast_pcm1704(&cfg)) {
+        const uint32_t sys = clock_get_hz(clk_sys);
+        const unsigned div = 2u * ext_mclk_half_cycles(sys, tcxo_family_for_fs(cfg.sample_rate_hz));
+        printf("  DAC Clock : GP14 BCK x24, %.3f MHz active, SYS /%u, %lu Hz word rate (%s)\n",
+               sys / (div * 1e6), div, (unsigned long)out_fs, st.word_sync_ready ? "OK" : "WAIT");
     } else if (dac_format_for(cfg.dac_mode)->family == DAC_BB) {
         unsigned word = dac_format_for(cfg.dac_mode)->width;
         unsigned cycles = dac_bb_cycles(word, cfg.dac_profile, cfg.dac_bck);
@@ -1030,14 +1138,17 @@ static void print_uart_status(void) {
            (unsigned long)cfg.sample_rate_hz,
            cfg.auto_fs ? "ON" : "OFF",
            (unsigned long)st.detected_fs_hz,
-           (cfg.clk_mode == DSPMAX_CLK_SYNC_SLAVE) ? "SYNC (Integer)" : "ASYNC (Soft-VCXO)");
-    printf("  Dual-TCXO : %s (%s, MCLK=%lu Hz via %s, OE=GPIO%u/%u)\n",
-           (st.clk_family == DSPMAX_CLK_FAMILY_44K) ? "22.5792 MHz (44.1k)" : "24.5760 MHz (48k)",
-           st.ext_tcxo_detected ? "GPIN0 OK" : "Int-PLL Fallback",
-           (unsigned long)mclk_hz,
-           st.hw_mclk_active ? "HW-GPOUT0/2" : "PIO0-SM1",
-           (unsigned)DSPMAX_TCXO_44K_OE_PIN,
-           (unsigned)DSPMAX_TCXO_48K_OE_PIN);
+           word_sync_source(cfg.clk_source) ? clk_src_short(cfg.clk_source) :
+           (cfg.clk_mode == DSPMAX_CLK_SYNC_SLAVE) ? "Fixed (old)" : "ASYNC (Soft-VCXO)");
+    if (cfg.clk_source == DSPMAX_CLK_SRC_BCLK)
+        printf("  GP11      : 64 BCLK/frame %s, GP13 and TCXOs OFF\n", st.word_sync_ready ? "qualified" : "WAIT");
+    else if (cfg.clk_source == DSPMAX_CLK_SRC_EXT_MCLK)
+        printf("  GP20      : %lu kHz %s, GP13 OFF, %s\n", (unsigned long)st.measured_tcxo_khz,
+               st.word_sync_ready ? "qualified" : "WAIT", DSPMAX_LOCAL_TCXO ? "local TCXO" : "both TCXOs OFF");
+    else if (gp13_available(&cfg) && cfg.mclk_out_enabled)
+        printf("  GP13      : %lu Hz nominal via PIO0-SM1\n", (unsigned long)mclk_hz);
+    else printf("  GP13      : OFF\n");
+    printf("  Sync drift trips: %lu\n", (unsigned long)st.sync_drift_trips);
     printf("  Core 1 timeouts: %lu | Late DMA refills (RT-01): %lu\n",
            (unsigned long)st.core1_timeouts, (unsigned long)st.late_refills);
     printf("  %s RX target=%lu TX slots=%lu min-ready=%lu misses=%lu\n",
@@ -1053,16 +1164,22 @@ static void print_uart_status(void) {
            (g_oled && g_oled->present) ? OLED_READY : "not detected");
 }
 
+static bool uart_dynamic_rows(menu_state_t s) {
+    return s == MENU_STATE_DAC || contextual_menu(s) || s == MENU_STATE_AUDIO_OPTS ||
+           (word_sync_menu() && s == MENU_STATE_MAIN);
+}
+
 static void print_uart_menu(menu_state_t s) {
     if (s == MENU_STATE_IDLE) {
         printf("[Menu closed - use 'menu', 'help' or rotary encoder]\n");
         return;
     }
-    const uint8_t count = menu_item_count(s);
+    const bool dynamic = uart_dynamic_rows(s);
+    const uint8_t count = dynamic ? gui_count(s) : menu_item_count(s);
     printf("\n=== %s ===\n", menu_title(s));
     for (uint8_t i = 0u; i < count; ++i) {
         char lbl[28];
-        menu_item_label(s, (s == MENU_STATE_DAC) ? gui_item(s, i) : i, lbl, sizeof(lbl));
+        menu_item_label(s, dynamic ? gui_item(s, i) : i, lbl, sizeof(lbl));
         if (i == (uint8_t)(count - 1u)) {
             printf("  [0] %s\n> ", lbl);
         } else {
@@ -1165,7 +1282,8 @@ static void compact_header(const char *title, bool show_volume) {
     if (show_volume) {
         char volume[16];
         format_vol_header(volume, sizeof(volume));
-        oled_draw_str(g_oled, 84u, 1u, volume, true);
+        const bool wait = word_sync_menu() && !audio_engine_sync_ready();
+        oled_draw_str(g_oled, 84u, 1u, wait ? clock_warning() : volume, true);
     }
 }
 
@@ -1218,7 +1336,8 @@ static void wide_header(const char *title, const char *badge) {
     format_vol_header(volume, sizeof(volume));
     const uint8_t sub = wide_gray_subtle();
     oled_text(g_oled, 3, 2, title, 15, 0);
-    oled_text(g_oled, 100, 2, badge, wide_gray_mid(), 0);
+    const bool wait = word_sync_menu() && !audio_engine_sync_ready();
+    oled_text(g_oled, 100, 2, wait ? clock_warning() : badge, wait ? 15 : wide_gray_mid(), 0);
     draw_header_temp(140, 2, false);
     if (event_log_has_alert()) oled_text(g_oled, 131, 2, "!", 15, 0);
     wide_meter(169, 3, 13, strstr(volume, "MUTE") ? 0 : audio_engine_get_volume_step());
@@ -1606,11 +1725,13 @@ static void wide_status(const dspmax_runtime_config_t *cfg, const audio_engine_s
     } else if (pg == 3u) {
         /* Seite 4/5: Taktung, DEM & RX-Puffer */
         wide_divider(127);
-        wide_field(0, 0, "CLOCK", st->ext_tcxo_detected ? "EXT TCXO" : "INT PLL");
-        wide_field(0, 1, "MCLK", !cfg->mclk_out_enabled ? "OFF" :
+        const bool ext_mclk = word_sync_source(cfg->clk_source);
+        wide_field(0, 0, "CLOCK", clk_src_short(cfg->clk_source));
+        wide_field(0, 1, "MCLK", !gp13_available(cfg) || !cfg->mclk_out_enabled ? "OFF" :
                    st->clk_family == DSPMAX_CLK_FAMILY_44K ? "11.2896 MHz" : "12.288 MHz");
         snprintf(value, sizeof(value), "%+.1f ppm", (double)st->vcxo_trim_ppm);
-        wide_field(0, 2, cfg->clk_mode == DSPMAX_CLK_SYNC_SLAVE ? "SYNC" : "VCXO", value);
+        if (ext_mclk) wide_field(0, 2, cfg->clk_source == DSPMAX_CLK_SRC_BCLK ? "GP11" : "GP20", st->word_sync_ready ? "OK" : "WAIT");
+        else wide_field(0, 2, cfg->clk_mode == DSPMAX_CLK_SYNC_SLAVE ? "SYNC" : "VCXO", value);
         snprintf(value, sizeof(value), "%s %s", dem_short(cfg->dem_mode),
                  cfg->dem_mode == DSPMAX_DEM_OFF ? "" : dem_spread_short(cfg->dem_spread));
         wide_field(0, 3, "DEM", value);
@@ -1736,7 +1857,9 @@ static void oled_render_home(void) {
         oled_draw_str(g_oled, 0u, 54u, line, false);
     } else if (g_home_page == 1u) {
         const char *tcxo_lbl = (st.clk_family == DSPMAX_CLK_FAMILY_44K) ? "22.58M" : "24.58M";
-        snprintf(line, sizeof(line), "TCXO:%s %s",
+        if (word_sync_source(cfg.clk_source))
+            snprintf(line, sizeof(line), "%s %s", clk_src_short(cfg.clk_source), st.word_sync_ready ? "OK" : "WAIT");
+        else snprintf(line, sizeof(line), "TCXO:%s %s",
                  tcxo_lbl, st.ext_tcxo_detected ? "EXT" : "PLL");
         oled_draw_str(g_oled, 0u, 12u, line, false);
 
@@ -1747,7 +1870,7 @@ static void oled_render_home(void) {
         oled_draw_str(g_oled, 0u, 22u, line, false);
 
         snprintf(line, sizeof(line), "%s:%+.0fppm CPU:%u%%",
-                 (cfg.clk_mode == DSPMAX_CLK_SYNC_SLAVE) ? "SYNC" : "VCXO",
+                 (word_sync_source(cfg.clk_source) || cfg.clk_mode == DSPMAX_CLK_SYNC_SLAVE) ? "SYNC" : "VCXO",
                  (double)st.vcxo_trim_ppm,
                  (unsigned)st.cpu_load_pct);
         oled_draw_str(g_oled, 0u, 32u, line, false);
@@ -1762,14 +1885,10 @@ static void oled_render_home(void) {
             snprintf(line, sizeof(line), "SG:%.0fHz %.0fdB %s",
                      (double)sg.freq_hz, (double)sg.level_dbfs, siggen_ch_short(sg.channel));
         } else if (cfg.dem_mode != DSPMAX_DEM_OFF) {
-            snprintf(line, sizeof(line), "DEM:%-6s %.1fk %s",
-                     dem_short(cfg.dem_mode),
-                     (double)(audio_engine_get_dem_hz() / 1000.0f),
-                     (cfg.dem_spread == DSPMAX_DEM_SPREAD_3PCT) ? "3%" :
-                     (cfg.dem_spread == DSPMAX_DEM_SPREAD_5PCT) ? "5%" : "");
+            snprintf(line, sizeof(line), "DEM:%.6s %.8s", dem_short(cfg.dem_mode), dem_spread_short(cfg.dem_spread));
         } else {
-            snprintf(line, sizeof(line), "ExtMCLK:GPIO%u 3V3",
-                     (unsigned)DSPMAX_EXT_MCLK_GPIN0_PIN);
+            snprintf(line, sizeof(line), "%s", cfg.clk_source == DSPMAX_CLK_SRC_BCLK ? "GP11 64 BCLK/frame" :
+                     cfg.clk_source == DSPMAX_CLK_SRC_EXT_MCLK ? "GP20 MCLK 3V3" : "INT PLL");
         }
         oled_draw_str(g_oled, 0u, 54u, line, false);
     } else {
@@ -1783,7 +1902,7 @@ static void oled_render_home(void) {
 
         snprintf(line, sizeof(line), "SYS: %.1fMHz %s",
                  (double)sys_hz / 1e6,
-                 (sys_hz >= DSPMAX_SYS_CLOCK_HZ) ? DSPMAX_VREG_LABEL : "1.20V");
+                 sys_hz == DSPMAX_FB_SYS_CLOCK_HZ ? "1.20V" : DSPMAX_VREG_LABEL);
         oled_draw_str(g_oled, 0u, 12u, line, false);
 
         snprintf(line, sizeof(line), "FLS: %.1fMHz (/%lu)",
@@ -1815,9 +1934,11 @@ static void list_value(uint8_t row, char *out, size_t len) {
     uint8_t idx = gui_item(g_state, row);
     switch (g_state) {
     case MENU_STATE_INPUT: snprintf(out, len, "%s", input_name(idx)); break;
-    case MENU_STATE_OSR:
-        snprintf(out, len, "%ux%s", k_osr_factors[idx], k_osr_factors[idx] == 1 ? " NOS" : "");
+    case MENU_STATE_OSR: {
+        const ui_choice_t osr = menu_parameter(MENU_STATE_AUDIO_OPTS, OPT_OSR);
+        format_choice(&osr, k_osr_factors[idx], out, len);
         break;
+    }
     case MENU_STATE_FILTER: {
         dspmax_runtime_config_t cfg;
         audio_engine_get_config(&cfg);
@@ -1876,7 +1997,7 @@ static void oled_render_menu(void) {
     const bool list = is_option_list(g_state);
     const bool presets = g_state == MENU_STATE_SIGGEN_PARAMS;
     const menu_state_t page = !list ? g_state : (presets ? MENU_STATE_SIGGEN : MENU_STATE_MAIN);
-    const uint8_t cursor = !list ? g_cursor : (presets ? 5u : g_main_row);
+    const uint8_t cursor = !list ? g_cursor : (presets ? gui_count(MENU_STATE_SIGGEN) - 2u : g_main_row);
     const uint8_t count = gui_count(page);
     /* Scroll-Fenster nachfuehren, damit cursor immer sichtbar bleibt */
     if (cursor < g_scroll) {
@@ -1983,10 +2104,11 @@ static void print_uart_pinout(void) {
     printf("  -- DAC Output --\n");
     printf("  P21 | GP16 : %s\n", left_fn);
     printf("  P22 | GP17 : %s\n", right_fn);
-    printf("  P19 | GP14 : %s\n", gp14_fn);
+    printf("  P19 | GP14 : %s\n", (word_sync_source(cfg.clk_source) && ext_mclk_use_fast_pcm1704(&cfg))
+                                      ? "BCK, 24 pulses per DAC word" : gp14_fn);
     printf("  P20 | GP15 : %s\n", gp15_fn);
     printf("  P17 | GP13 : MCLK OUT (%.4f MHz) [%s]\n",
-           (double)mclk_mhz, cfg.mclk_out_enabled ? "ON" : "OFF");
+           (double)mclk_mhz, cfg.mclk_out_enabled && gp13_available(&cfg) ? "ON" : "OFF");
     printf("  P24 | GP18 : %s\n", bal_4pin   ? "!DATA_L (Balanced Inv)" : "UNUSED (LOW)");
     printf("  P25 | GP19 : %s\n", bal_4pin   ? "!DATA_R (Balanced Inv)" : "UNUSED (LOW)");
     printf("  P11 | GP8  : %s\n", dem_active ? "DEM Clock A (TDA1541)"  : "DEM A (OFF)");
@@ -1996,7 +2118,12 @@ static void print_uart_pinout(void) {
     printf("  P15 | GP11 : I2S BCK IN\n");
     printf("  P16 | GP12 : I2S LRCLK IN (+Auto-Fs)\n");
     printf("  P10 | GP7  : S/PDIF RX (PCM 44.1/48 kHz)\n");
-    if (cfg.clk_source == DSPMAX_CLK_SRC_INTERNAL) {
+    if (cfg.clk_source == DSPMAX_CLK_SRC_BCLK) {
+        printf("  GP11 BCLK Sync | GP20 unused | TCXOs OFF\n");
+    } else if (cfg.clk_source == DSPMAX_CLK_SRC_EXT_MCLK) {
+        printf("  P27/29 TCXOs %s | P26 GP20 MCLK %lu kHz\n", DSPMAX_LOCAL_TCXO ? "local" : "OFF",
+               (unsigned long)st.measured_tcxo_khz);
+    } else if (cfg.clk_source == DSPMAX_CLK_SRC_INTERNAL) {
         printf("  P27 | GP21 : TCXO 44.1k OE [OFF (INT PLL)]\n");
         printf("  P29 | GP22 : TCXO 48.0k OE [OFF (INT PLL)]\n");
         printf("  P26 | GP20 : EXT MCLK IN (GPIN0) [UNUSED - INT PLL]\n");
@@ -2041,7 +2168,7 @@ static void oled_render_pinout(void) {
     const bool bal_4pin   = dac_is_4pin_bal(cfg.dac_mode);
     const bool dem_active = (cfg.dem_mode != DSPMAX_DEM_OFF);
     const bool is_44k     = (tcxo_family_for_fs(cfg.sample_rate_hz) == DSPMAX_CLK_FAMILY_44K);
-    const char *mclk_lbl  = cfg.mclk_out_enabled
+    const char *mclk_lbl  = cfg.mclk_out_enabled && gp13_available(&cfg)
                                 ? (is_44k ? "MCLK 11.29M" : "MCLK 12.29M")
                                 : "MCLK OFF";
 
@@ -2088,7 +2215,11 @@ static void oled_render_pinout(void) {
             unsigned cycles = dac_bb_cycles(width, cfg.dac_profile, cfg.dac_bck);
             snprintf(dyn[0], sizeof(dyn[0]), "P21 GP16:DOL (%ub)", width);
             snprintf(dyn[1], sizeof(dyn[1]), "P22 GP17:DOR (%ub)", width);
-            snprintf(dyn[2], sizeof(dyn[2]), "P19 GP14:BCK %.2fM", out_fs * cycles / 2e6);
+            if (word_sync_source(cfg.clk_source) && ext_mclk_use_fast_pcm1704(&cfg))
+                snprintf(dyn[2], sizeof(dyn[2]), "P19 GP14:BCK x24");
+            else if (dac_common_burst(&cfg))
+                snprintf(dyn[2], sizeof(dyn[2]), "P19 GP14:BCK x%u", width);
+            else snprintf(dyn[2], sizeof(dyn[2]), "P19 GP14:BCK %.2fM", out_fs * cycles / 2e6);
             snprintf(dyn[3], sizeof(dyn[3]), "P20 GP15:WCKO / LE");
             snprintf(dyn[4], sizeof(dyn[4]), "P17 GP13:%s", mclk_lbl);
         }
@@ -2100,7 +2231,13 @@ static void oled_render_pinout(void) {
         snprintf(dyn[1], sizeof(dyn[1]), "P16 GP12:%cI2S LRCLK", is_i2s ? '*' : ' ');
         snprintf(dyn[2], sizeof(dyn[2]), "P10 GP7 :%cSPDIF RX",
                  (cfg.input_source == DSPMAX_INPUT_SPDIF) ? '*' : ' ');
-        if (cfg.clk_source == DSPMAX_CLK_SRC_INTERNAL) {
+        if (cfg.clk_source == DSPMAX_CLK_SRC_BCLK) {
+            snprintf(dyn[3], sizeof(dyn[3]), "P27/29  :TCXO OFF");
+            snprintf(dyn[4], sizeof(dyn[4]), "GP11:BCLK Sync %s", st.word_sync_ready ? "OK" : "WAIT");
+        } else if (cfg.clk_source == DSPMAX_CLK_SRC_EXT_MCLK) {
+            snprintf(dyn[3], sizeof(dyn[3]), "P27/29  :TCXO %s", DSPMAX_LOCAL_TCXO ? "ON" : "OFF");
+            snprintf(dyn[4], sizeof(dyn[4]), "P26 GP20:extMCLK %s", st.word_sync_ready ? "OK" : "WAIT");
+        } else if (cfg.clk_source == DSPMAX_CLK_SRC_INTERNAL) {
             snprintf(dyn[3], sizeof(dyn[3]), "P27/29  :TCXO OFF");
             snprintf(dyn[4], sizeof(dyn[4]), "P26 GP20:UNUSED(PLL)");
         } else {
@@ -2345,7 +2482,7 @@ static void menu_transition(menu_state_t next, bool echo_uart) {
     if (next == MENU_STATE_MAIN)
         g_cursor = (previous == MENU_STATE_IDLE || echo_uart) ? 0 : g_main_row;
     if (next == MENU_STATE_SIGGEN && previous == MENU_STATE_SIGGEN_PARAMS)
-        g_cursor = 5;
+        g_cursor = gui_count(MENU_STATE_SIGGEN) - 2u;
     if (!is_option_list(next) && !is_option_list(previous)) g_scroll = 0;
     g_oled_dirty = true;
     if (echo_uart) {
@@ -2365,7 +2502,10 @@ static void menu_go_back(bool echo_uart) {
 
 static void apply_osr_with_feedback(uint8_t osr) {
     if (audio_engine_set_osr(osr)) {
-        printf("OK: Oversampling = %ux\n", (unsigned)osr);
+        dspmax_runtime_config_t cfg;
+        audio_engine_get_config(&cfg);
+        printf("OK: Oversampling = %ux%s\n", (unsigned)osr,
+               tda1541a_experimental(&cfg, osr) ? " EXP - TDA1541A LE exceeds 200 kHz" : "");
     } else {
         dspmax_runtime_config_t cfg;
         audio_engine_get_config(&cfg);
@@ -2429,6 +2569,16 @@ static void apply_slew_with_feedback(bool limited) {
 }
 
 static void apply_dem_with_feedback(dspmax_dem_mode_t mode) {
+    dspmax_runtime_config_t cfg;
+    audio_engine_get_config(&cfg);
+    if (mode > dem_max_mode(cfg.sample_rate_hz)) {
+        printf("DEM ratio exceeds the limit for this input rate.\n");
+        return;
+    }
+    if (!sync_dem_available(false)) {
+        printf("DEM requires a compatible DAC and BCLK or MCLK Sync.\n");
+        return;
+    }
     audio_engine_set_dem_mode(mode);
     printf("OK: DEM Clock = %s (%.2f kHz, GPIO%u/%u)\n",
            dem_short(mode), (double)(audio_engine_get_dem_hz() / 1000.0f),
@@ -2437,6 +2587,10 @@ static void apply_dem_with_feedback(dspmax_dem_mode_t mode) {
 }
 
 static void apply_dem_spread_with_feedback(dspmax_dem_spread_t spread) {
+    if (!sync_dem_available(true)) {
+        printf("Spread requires active DEM and BCLK or MCLK Sync.\n");
+        return;
+    }
     audio_engine_set_dem_spread(spread);
     printf("OK: DEM Mode = %s (1 Hz Tri, <=384 kHz)\n", dem_spread_short(spread));
     g_oled_dirty = true;
@@ -2465,7 +2619,11 @@ static void menu_activate_item(uint8_t idx, bool echo_uart, float selected) {
                 MENU_STATE_DAC, MENU_STATE_AUDIO_OPTS, MENU_STATE_SAMPLERATE,
                 MENU_STATE_CLOCKING, MENU_STATE_SLEW, MENU_STATE_DISPLAY
             };
-            g_main_row = idx;
+            g_main_row = echo_uart ? 0u : g_cursor;
+            if (word_sync_menu() && idx == 5) {
+                printf("Sync: Auto-Fs is active; select INT PLL to set manual rate.\n");
+                return;
+            }
             if (idx < 9u) {
                 menu_transition(k_sub[idx], echo_uart);
             } else if (idx == 9u) {
@@ -2591,10 +2749,12 @@ static void menu_activate_item(uint8_t idx, bool echo_uart, float selected) {
                 unsigned bck = BCK_AUTO;
                 dspmax_dac_mode_t mode = cfg.dac_mode;
                 if (id) {
-                    const bool bal = mode != dac_format_for(mode)->normal;
+                    const bool bal = word_sync_menu() && dac_is_multibit_no_mclk(id) &&
+                                     mode != dac_format_for(mode)->normal;
                     const dac_format_t *f = dac_format_for(dac_profiles[id].normal);
-                    mode = bal ? f->balanced : f->normal;
+                    mode = dac_profile_mode(id, bal ? f->balanced : f->normal);
                 }
+                if (!id) mode = dac_format_for(mode)->normal;
                 audio_engine_set_dac_profile(mode, id, bck);
                 dspmax_runtime_config_t after;
                 audio_engine_get_config(&after);
@@ -2685,11 +2845,10 @@ static void menu_activate_item(uint8_t idx, bool echo_uart, float selected) {
                 audio_engine_set_sample_rate(echo_uart ? k_sample_rates[idx] : (uint32_t)selected);
                 dspmax_runtime_config_t after;
                 audio_engine_get_config(&after);
-                printf("OK: Fs = %lu Hz (OSR = %ux, TCXO = %s)\n",
+                printf("OK: Fs = %lu Hz (OSR = %ux, Clock = %s)\n",
                        (unsigned long)after.sample_rate_hz,
                        (unsigned)after.osr_factor,
-                       (tcxo_family_for_fs(after.sample_rate_hz) == DSPMAX_CLK_FAMILY_44K)
-                           ? "22.5792 MHz" : "24.5760 MHz");
+                       clk_src_short(after.clk_source));
                 if (echo_uart) menu_transition(MENU_STATE_MAIN, true);
             } else {
                 audio_engine_set_auto_fs((bool)selected);
@@ -2718,7 +2877,7 @@ static void menu_activate_item(uint8_t idx, bool echo_uart, float selected) {
                 if (sg_on) {
                     g_siggen_last_wave = sg.wave;
                     audio_engine_set_siggen_wave(SIGGEN_WAVE_OFF);
-                    printf("OK: Signal Generator = OFF (Input = I2S-Slave)\n");
+                    printf("OK: Signal Generator = OFF\n");
                 } else {
                     audio_engine_set_siggen_wave(g_siggen_last_wave);
                     printf("OK: Signal Generator = ON (%s)\n", siggen_wave_short(g_siggen_last_wave));
@@ -2789,12 +2948,13 @@ static void menu_activate_item(uint8_t idx, bool echo_uart, float selected) {
             if (idx == 0u) {
                 const dspmax_clk_source_t next = (dspmax_clk_source_t)selected;
                 audio_engine_set_clk_source(next);
+                g_main_row = word_sync_menu() ? 5 : 6;
                 printf("OK: Clock Source = %s\n", clk_src_short(next));
             } else if (idx == 1u) {
                 const dspmax_clk_mode_t next = (dspmax_clk_mode_t)selected;
                 audio_engine_set_clk_mode(next);
                 printf("OK: Clock Mode = %s\n",
-                       (next == DSPMAX_CLK_SYNC_SLAVE) ? "SYNC Int" : "ASYNC VCXO");
+                       (next == DSPMAX_CLK_SYNC_SLAVE) ? "Fixed (old)" : "ASYNC VCXO");
             } else if (idx == 2u) {
                 const dspmax_vcxo_bw_t next = (dspmax_vcxo_bw_t)selected;
                 audio_engine_set_vcxo_bw(next);
@@ -2954,7 +3114,12 @@ static void handle_encoder_event(rotary_event_t ev) {
                 ui_choice_t live = menu_parameter(g_state, idx);
                 if (live.title && live.original == g_edit.original && live.kind == g_edit.kind &&
                     live.min == g_edit.min && live.max == g_edit.max && live.count == g_edit.count)
+                {
                     menu_activate_item(idx, false, g_edit.value);
+                    // An option above the active row may have appeared or disappeared.
+                    for (uint8_t r = 0; r < gui_count(g_state); ++r)
+                        if (gui_item(g_state, r) == idx) { g_cursor = r; break; }
+                }
             }
             g_edit = (ui_choice_t){0};
         }
@@ -2991,6 +3156,29 @@ static void handle_encoder_event(rotary_event_t ev) {
  * USART Command Handling (Synchronized with Encoder State Machine)
  * ============================================================================ */
 static void handle_uart_cmd(const uart_cmd_t *cmd) {
+    if (cmd->id == UART_CMD_TCXO_RESCAN || (cmd->id == UART_CMD_SET_CLK_MODE &&
+        cmd->arg.clk_mode != DSPMAX_CLK_ASYNC_VCXO)) {
+        printf("Legacy clock option unavailable. Select clk src int, bclk or extmclk.\n");
+        return;
+    }
+    if (cmd->id == UART_CMD_SET_MCLK_OUT || cmd->id == UART_CMD_SET_VCXO_BW || cmd->id == UART_CMD_SET_AUTO_FS) {
+        dspmax_runtime_config_t cfg;
+        audio_engine_get_config(&cfg);
+        if (cmd->id == UART_CMD_SET_MCLK_OUT ? !gp13_available(&cfg) : cfg.input_source == DSPMAX_INPUT_SIGGEN) {
+            printf("Clock option inactive for this input or DAC.\n");
+            return;
+        }
+    }
+    if (word_sync_menu()) {
+        switch (cmd->id) {
+        case UART_CMD_SET_FS: case UART_CMD_SET_AUTO_FS:
+        case UART_CMD_SET_CLK_MODE: case UART_CMD_SET_VCXO_BW: case UART_CMD_SET_MCLK_OUT:
+        case UART_CMD_TCXO_RESCAN:
+            printf("Sync: select clk src int first.\n");
+            return;
+        default: break;
+        }
+    }
     switch (cmd->id) {
         case UART_CMD_HELP:
             uart_parser_print_help();
@@ -3046,8 +3234,10 @@ static void handle_uart_cmd(const uart_cmd_t *cmd) {
                 menu_go_back(true);
             } else {
                 const uint8_t idx = (uint8_t)(cmd->arg.digit - 1u);
-                if (idx < (uint8_t)(menu_item_count(g_state) - 1u)) {
-                    menu_activate_item((g_state == MENU_STATE_DAC) ? gui_item(g_state, idx) : idx, true, 0);
+                const bool dynamic = uart_dynamic_rows(g_state);
+                const uint8_t count = dynamic ? gui_count(g_state) : menu_item_count(g_state);
+                if (idx < (uint8_t)(count - 1u)) {
+                    menu_activate_item(dynamic ? gui_item(g_state, idx) : idx, true, 0);
                 }
             }
             break;
@@ -3065,6 +3255,15 @@ static void handle_uart_cmd(const uart_cmd_t *cmd) {
             apply_osr_with_feedback(cmd->arg.osr);
             break;
         case UART_CMD_SET_DAC:
+            if (cmd->dac_profile && cmd->dac_bck != BCK_AUTO && word_sync_menu()) {
+                printf("BCK selection requires INT PLL. Sync uses stopped BCK.\n");
+                break;
+            }
+            if (cmd->arg.dac_mode != dac_format_for(cmd->arg.dac_mode)->normal &&
+                (!word_sync_menu() || !dac_is_multibit_no_mclk(cmd->dac_profile))) {
+                printf("Balanced requires a compatible DAC and BCLK or MCLK Sync.\n");
+                break;
+            }
             if (cmd->dac_profile) {
                 audio_engine_set_dac_profile(cmd->arg.dac_mode, cmd->dac_profile, cmd->dac_bck);
                 printf("OK: %s / %s\n", dac_profiles[cmd->dac_profile].name, dac_short(cmd->arg.dac_mode));
@@ -3126,11 +3325,10 @@ static void handle_uart_cmd(const uart_cmd_t *cmd) {
             audio_engine_set_sample_rate(cmd->arg.fs_hz);
             dspmax_runtime_config_t after;
             audio_engine_get_config(&after);
-            printf("OK: Sample Rate = %lu Hz (OSR = %ux, TCXO = %s)\n",
+            printf("OK: Sample Rate = %lu Hz (OSR = %ux, Clock = %s)\n",
                    (unsigned long)after.sample_rate_hz,
                    (unsigned)after.osr_factor,
-                   (tcxo_family_for_fs(after.sample_rate_hz) == DSPMAX_CLK_FAMILY_44K)
-                       ? "22.5792 MHz" : "24.5760 MHz");
+                   clk_src_short(after.clk_source));
             g_oled_dirty = true;
             break;
         }
@@ -3143,14 +3341,22 @@ static void handle_uart_cmd(const uart_cmd_t *cmd) {
             audio_engine_set_clk_mode(cmd->arg.clk_mode);
             printf("OK: Clock Mode = %s\n",
                    (cmd->arg.clk_mode == DSPMAX_CLK_SYNC_SLAVE)
-                       ? "SYNC (Integer Divider)" : "ASYNC (Soft-VCXO)");
+                       ? "Fixed (old)" : "ASYNC (Soft-VCXO)");
             g_oled_dirty = true;
             break;
-        case UART_CMD_SET_CLK_SOURCE:
+        case UART_CMD_SET_CLK_SOURCE: {
+            dspmax_runtime_config_t cfg;
+            audio_engine_get_config(&cfg);
+            if (!clock_source_allowed(&cfg, cmd->arg.clk_source)) {
+                printf("Use clk src int, or bclk/extmclk with I2S and a compatible DAC.\n");
+                break;
+            }
             audio_engine_set_clk_source(cmd->arg.clk_source);
+            menu_transition(MENU_STATE_IDLE, false);
             printf("OK: Clock Source = %s\n", clk_src_short(cmd->arg.clk_source));
             g_oled_dirty = true;
             break;
+        }
         case UART_CMD_SET_VCXO_BW:
             audio_engine_set_vcxo_bw(cmd->arg.vcxo_bw);
             printf("OK: VCXO Bandwidth = %s\n", vcxo_bw_short(cmd->arg.vcxo_bw));
@@ -3342,18 +3548,28 @@ void ui_menu_poll(void) {
     /* 0. Non-time-critical control task: Auto-Fs detection & TCXO family switch */
     if (audio_engine_poll_control()) {
         if (g_state == MENU_STATE_OSR) g_cursor = current_row(g_state);
+        if (g_state == MENU_STATE_AUDIO_OPTS) {
+            g_edit = (ui_choice_t){0};
+            if (g_cursor >= gui_count(g_state)) g_cursor = 0;
+        }
         if (g_edit.title && (g_edit.kind == UI_RATE || g_edit.kind == UI_FREQ))
             g_edit = (ui_choice_t){0};
         dspmax_runtime_config_t cfg;
         audio_engine_status_t   st;
         audio_engine_get_config(&cfg);
         audio_engine_get_status(&st);
-        printf("[Auto-Fs] %lu Hz | OSR=%ux | TCXO=%s (%s) | Latency=%.2f ms\n",
+        printf("[Auto-Fs] %lu Hz | OSR=%ux | Clock=%s | Latency=%.2f ms\n",
                (unsigned long)cfg.sample_rate_hz,
                (unsigned)cfg.osr_factor,
-               (st.clk_family == DSPMAX_CLK_FAMILY_44K) ? "22.5792M" : "24.5760M",
-               st.ext_tcxo_detected ? "EXT" : "PLL",
+               clk_src_short(cfg.clk_source),
                (double)st.latency_ms);
+        g_oled_dirty = true;
+    }
+
+    static bool previous_ready;
+    const bool ready = audio_engine_sync_ready();
+    if (ready != previous_ready) {
+        previous_ready = ready;
         g_oled_dirty = true;
     }
 

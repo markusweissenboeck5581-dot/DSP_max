@@ -1,0 +1,75 @@
+; SPDX-FileCopyrightText: 2026 Markus Weissenböck
+; SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial
+; SM2 (SM_EXT_MCLK) counts complete external MCLK pulses on GP20 without waiting
+; on the serializer. Both synchronous serializers sample IRQ 4 on the same clock enable.
+.program york_frame
+.wrap_target
+    mov x, y
+pulse:
+    wait 1 gpio 20
+    wait 0 gpio 20
+    jmp x-- pulse
+    irq nowait 4
+.wrap
+
+; SM0: GP14 BCK, GP15 WCLK, GP16/17 stereo data, MSB first (fast 24b @ 16x PCM1704).
+; WCLK falls after the LSB and stays low across the gap and first two bits.
+; Each half-cycle consists of seven cycles plus one adjustable NOP.
+.program dac_out_york
+.side_set 2
+.wrap_target
+    wait 1 irq 4    side 0
+    out pins, 2     side 0 [6]
+    nop             side 0 [5]
+    set x, 21       side 1 [6]
+    nop             side 1 [5]
+    out pins, 2     side 0 [6]
+    nop             side 0 [5]
+    nop             side 1 [6]
+    nop             side 1 [5]
+bits:
+    out pins, 2     side 2 [6]
+    nop             side 2 [5]
+    nop             side 3 [5]
+    jmp x-- bits    side 3 [6]
+.wrap
+
+% c-sdk {
+static inline void ext_mclk_frame_program_init(PIO pio, uint counter,
+                                               uint frame_offset, uint32_t pulses) {
+    _Static_assert(DSPMAX_EXT_MCLK_GPIN0_PIN == 20, "ext MCLK WAIT GPIO");
+    if (pulses == 0u) panic("ext MCLK pulses");
+    pio_interrupt_clear(pio, 4);
+    pio_sm_config f = york_frame_program_get_default_config(frame_offset);
+    sm_config_set_clkdiv(&f, 1.0f);
+    if (pio_sm_init(pio, counter, frame_offset, &f) != PICO_OK) panic("ext MCLK frame counter");
+    pio_sm_put_blocking(pio, counter, pulses - 1u);
+    pio_sm_exec(pio, counter, pio_encode_pull(false, true));
+    pio_sm_exec(pio, counter, pio_encode_mov(pio_y, pio_osr));
+}
+
+static inline void dac_out_york_program_init(PIO pio, uint sm, uint offset,
+                                             uint half) {
+    _Static_assert(DSPMAX_EXT_MCLK_GPIN0_PIN == 20, "ext MCLK WAIT GPIO");
+    _Static_assert(DSPMAX_DAC_OUT_BCKO_PIN == 14 && DSPMAX_DAC_OUT_WCKO_PIN == 15 &&
+                   DSPMAX_DAC_OUT_DOL_PIN == 16 && DSPMAX_DAC_OUT_DOR_PIN == 17, "ext MCLK bus");
+    if (half < 8 || half > 15) panic("ext MCLK BCK timing");
+    // Patch only tagged NOPs while both SMs are stopped. Leave relocated JMPs intact.
+    for (uint i = 0; i < dac_out_york_program.length; ++i) {
+        const uint op = dac_out_york_program_instructions[i];
+        if ((op & 0x700u) == 0x500u)
+            pio->instr_mem[offset+i] = (op & ~0x700u) | ((half-8u) << 8);
+    }
+    pio_sm_config c = dac_out_york_program_get_default_config(offset);
+    sm_config_set_out_pins(&c, DSPMAX_DAC_OUT_DOL_PIN, 2);
+    sm_config_set_sideset_pins(&c, DSPMAX_DAC_OUT_BCKO_PIN);
+    sm_config_set_out_shift(&c, false, true, 32);
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
+    sm_config_set_clkdiv(&c, 1.0f);
+    if (pio_sm_init(pio, sm, offset, &c) != PICO_OK) panic("ext MCLK serializer");
+    const uint32_t mask = 15u << DSPMAX_DAC_OUT_BCKO_PIN;
+    pio_sm_set_pins_with_mask(pio, sm, 0, mask);
+    pio_sm_set_pindirs_with_mask(pio, sm, mask, mask);
+    for (uint pin = 14; pin <= 17; ++pin) pio_gpio_init(pio, pin);
+}
+%}

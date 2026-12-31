@@ -1,0 +1,30 @@
+; SPDX-FileCopyrightText: 2026 Markus Weissenböck
+; SPDX-License-Identifier: LicenseRef-AllRightsReserved-NonCommercial
+; SM2 starts once on the right-to-left LRCLK transition. The receiver
+; validates both 32-bit slots. Count complete BCLK pulses independently
+; of serializer stalls, and signal every 64 / OSR falling edges.
+.program bclk_frame
+    wait 1 gpio 12
+    wait 0 gpio 12
+.wrap_target
+    mov x, y
+pulse:
+    wait 1 gpio 11
+    wait 0 gpio 11
+    jmp x-- pulse
+    irq nowait 4
+.wrap
+
+% c-sdk {
+static inline void bclk_frame_program_init(PIO pio, uint sm, uint offset, uint pulses) {
+    _Static_assert(DSPMAX_I2S_IN_BCK_PIN == 11u && DSPMAX_I2S_IN_LRCLK_PIN == 12u, "I2S sync pins");
+    if (pulses < 4 || pulses > 64) panic("BCLK count");
+    pio_interrupt_clear(pio, 4);
+    pio_sm_config c = bclk_frame_program_get_default_config(offset);
+    sm_config_set_clkdiv(&c, 1.0f);
+    if (pio_sm_init(pio, sm, offset, &c) != PICO_OK) panic("BCLK counter");
+    pio_sm_put_blocking(pio, sm, pulses - 1u);
+    pio_sm_exec(pio, sm, pio_encode_pull(false, true));
+    pio_sm_exec(pio, sm, pio_encode_mov(pio_y, pio_osr));
+}
+%}

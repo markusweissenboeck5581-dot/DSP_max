@@ -39,6 +39,10 @@ uint32_t tcxo_nominal_hz_for_family(dspmax_clk_family_t family);
 /* Initialisiert OE-Pins (beide LOW / Tri-State) und GPIN0 (GPIO 20) */
 void tcxo_ctrl_init(void);
 
+// Passive GP20 measurement. Never select a local TCXO for ext MCLK mode.
+void tcxo_gpin_start(void);
+uint32_t tcxo_gpin_finish(void);
+
 /* Schaltet im Mute-Zustand Break-Before-Make auf die Ziel-Taktfamilie um
  * (inkl. Tri-State-Totzeit, TCXO-Einschwingzeit & Hardware-FC0-Pruefung auf GPIN0).
  * Gibt true zurueck, wenn ein gueltiger externer TCXO auf GPIN0 erkannt wurde. */
